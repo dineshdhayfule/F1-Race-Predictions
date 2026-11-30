@@ -522,6 +522,99 @@ def validate_and_format_practice_laps(
     return True, "VALID", practice_df
 
 
+
+def validate_and_format_session_laps(
+    session,
+    expected_year: int,
+    expected_round: int,
+    event_name: str,
+    circuit_name: str,
+    country: str,
+    canonical_type: str,
+    original_session_name: str = "",
+) -> Tuple[bool, str, Optional[pd.DataFrame]]:
+    """
+    Extract and validate individual FastF1 laps for qualifying and race sessions.
+
+    All available FastF1 lap columns are retained. This function deliberately
+    does not fall back to driver-level session results when lap data is missing.
+    """
+    try:
+        laps = getattr(session, "laps", None)
+    except Exception as exc:
+        return False, f"Lap data unavailable for {canonical_type}: {exc}", None
+
+    if laps is None or not isinstance(laps, pd.DataFrame) or laps.empty:
+        return False, f"No lap-level records available for {canonical_type}.", None
+
+    laps = laps.copy().reset_index(drop=True)
+
+    lap_observation_columns = {"LapNumber", "LapTime", "LapTimeSeconds"}
+    if not lap_observation_columns.intersection(laps.columns):
+        return False, f"{canonical_type} data does not contain lap-level fields.", None
+
+    driver_columns = {
+        "Abbreviation", "Driver", "FullName", "BroadcastName",
+        "DriverId", "DriverNumber", "driver", "code",
+    }
+    if not driver_columns.intersection(laps.columns):
+        return False, f"No driver identifier column found in {canonical_type} laps.", None
+
+    # normalize_driver() filters course vehicles internally. Its filter can
+    # re-rank Position, so omit Position during normalization and retain the
+    # original per-lap position values from the untouched frame.
+    position_values = laps["Position"].copy() if "Position" in laps.columns else None
+    normalized_input = laps.drop(columns=["Position"], errors="ignore")
+    try:
+        normalized = normalize_driver(normalized_input)
+    except (TypeError, ValueError) as exc:
+        return False, f"Could not normalize {canonical_type} lap drivers: {exc}", None
+
+    if normalized is None or normalized.empty:
+        return False, f"No competing driver laps found for {canonical_type}.", None
+
+    laps = laps.loc[normalized.index].copy()
+    laps["Abbreviation"] = normalized["Abbreviation"]
+
+    if position_values is not None:
+        laps["Position"] = position_values.loc[laps.index]
+
+    if laps["Abbreviation"].fillna("").astype(str).str.strip().eq("").all():
+        return False, f"No valid driver identifiers in {canonical_type} laps.", None
+
+    # Derive numeric lap time while preserving the original LapTime column.
+    if "LapTime" in laps.columns:
+        from apexgrid.utils.timing import timedelta_to_seconds
+
+        if pd.api.types.is_timedelta64_dtype(laps["LapTime"]):
+            laps["LapTimeSeconds"] = laps["LapTime"].dt.total_seconds()
+        else:
+            laps["LapTimeSeconds"] = laps["LapTime"].apply(timedelta_to_seconds)
+    elif "LapTimeSeconds" not in laps.columns:
+        laps["LapTimeSeconds"] = np.nan
+
+    session_date = None
+    try:
+        session_date = getattr(session, "date", None)
+        if session_date is None:
+            event = getattr(session, "event", None)
+            session_date = getattr(event, "EventDate", None) if event is not None else None
+    except Exception as exc:
+        logger.debug(f"Could not resolve session date for {canonical_type}: {exc}")
+
+    laps["Year"] = expected_year
+    laps["Round"] = expected_round
+    laps["Race"] = event_name
+    laps["Circuit"] = circuit_name
+    laps["Country"] = country
+    laps["Session"] = canonical_type
+    laps["OriginalSessionName"] = original_session_name or canonical_type
+    laps["SessionDate"] = str(session_date) if session_date is not None else ""
+    laps["DataSource"] = "FastF1"
+    laps["CollectedAt"] = datetime.now(timezone.utc).isoformat()
+
+    return True, "VALID", laps
+
 def collect_round_data(
     year: int,
     round_num: int,
@@ -652,6 +745,7 @@ def collect_round_data(
                     break
 
                 if slug in ("fp1", "fp2", "fp3"):
+                    # Preserve the existing Practice extraction behaviour.
                     valid, msg, df = validate_and_format_practice_laps(
                         session=sess,
                         expected_year=year,
@@ -662,7 +756,20 @@ def collect_round_data(
                         canonical_type=c_type,
                         original_session_name=cand,
                     )
+                elif has_f1_support:
+                    # Modern FastF1 sessions: save individual Q/R and sprint laps.
+                    valid, msg, df = validate_and_format_session_laps(
+                        session=sess,
+                        expected_year=year,
+                        expected_round=round_num,
+                        event_name=event_name,
+                        circuit_name=circuit_name,
+                        country=country,
+                        canonical_type=c_type,
+                        original_session_name=cand,
+                    )
                 else:
+                    # Historical sources without FastF1 lap support retain results.
                     valid, msg, df = validate_and_format_session_results(
                         session=sess,
                         expected_year=year,
