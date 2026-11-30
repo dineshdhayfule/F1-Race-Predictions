@@ -50,6 +50,14 @@ def validate_session_dataframe(
         if not {"LapTimeSeconds", "LapTime", "LapNumber"}.intersection(df.columns):
             errors.append("Practice dataset requires LapTimeSeconds, LapTime, or LapNumber.")
     elif slug in RESULT_SLUGS:
+        # These sessions may be exported either as historical driver-level
+        # results or as modern lap-level observations.
+        lap_columns = {"LapNumber", "LapTime", "LapTimeSeconds"}
+        has_lap_schema = (
+            "LapNumber" in df.columns
+            and bool({"LapTime", "LapTimeSeconds"}.intersection(df.columns))
+        )
+
         result_columns = {
             "Position",
             "ClassifiedPosition",
@@ -57,8 +65,15 @@ def validate_session_dataframe(
             "GridPosition",
             "Status",
         }
-        if not result_columns.intersection(df.columns):
-            errors.append("Result dataset requires a position, grid, or status column.")
+        if has_lap_schema:
+            usable_laps = pd.to_numeric(df["LapNumber"], errors="coerce").notna()
+            if not usable_laps.any():
+                errors.append("Lap dataset contains no usable lap numbers.")
+        elif not result_columns.intersection(df.columns):
+            errors.append(
+                "Dataset requires lap fields (LapNumber and LapTime/LapTimeSeconds) "
+                "or a position, grid, or status result column."
+            )
         else:
             usable_result = pd.Series(False, index=df.index)
             for column in result_columns.intersection(df.columns):
