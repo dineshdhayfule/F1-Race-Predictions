@@ -151,13 +151,13 @@ class MonteCarloSimulator:
         if shrunk_team_sigmas:
             logger.info(f"Constructor-shrunk sigmas active ({len(shrunk_team_sigmas)} teams): {shrunk_team_sigmas}")
 
-        sim_scores = np.empty((num_sims, n))
-        dnf_matrix = np.zeros((num_sims, n), dtype=bool)
-        dnf_counts = np.zeros(n, dtype=np.int64)
-
+        # Vectorized batch simulation over (S, N)
         if n == 0:
             p_sc = 0.50
             rain_prob = 0.15
+            dnf_matrix = np.zeros((num_sims, 0), dtype=bool)
+            dnf_counts = np.zeros(0, dtype=np.int64)
+            sim_finishes = np.empty((num_sims, 0), dtype=np.int64)
             active_result = pd.DataFrame()
         else:
             # Extract circuit event probabilities for race control
@@ -168,71 +168,66 @@ class MonteCarloSimulator:
             # Extract rain probability
             rain_prob = float(active_df["rain_probability"].iloc[0]) if "rain_probability" in active_df.columns and pd.notna(active_df["rain_probability"].iloc[0]) else 0.15
 
-        # Vector of wet skill bonuses
-        wet_skill_bonuses = np.zeros(n)
-        for idx, drv in enumerate(active_df["Abbreviation"]):
-            wet_skill_bonuses[idx] = self.weather_model.driver_wet_bonuses.get(str(drv).upper(), 0.0)
+            # Vector of wet skill bonuses
+            wet_skill_bonuses = np.array(
+                [self.weather_model.driver_wet_bonuses.get(str(drv).upper(), 0.0) for drv in active_df["Abbreviation"]],
+                dtype=float,
+            )
 
-        # Vector of strategy time loss deltas (converted from seconds to finishing-position score deficit)
-        strat_time_loss = np.zeros(n)
-        if "strategy_time_loss_sec" in active_df.columns:
-            # Approximate conversion: ~20 seconds strategy race deficit = 1.0 position on finishing score
-            strat_time_loss = np.maximum(0.0, pd.to_numeric(active_df["strategy_time_loss_sec"], errors="coerce").fillna(0.0).values * 0.05)
+            # Vector of strategy time loss deltas (converted from seconds to finishing-position score deficit)
+            strat_time_loss = np.zeros(n, dtype=float)
+            if "strategy_time_loss_sec" in active_df.columns:
+                strat_time_loss = np.maximum(
+                    0.0,
+                    pd.to_numeric(active_df["strategy_time_loss_sec"], errors="coerce").fillna(0.0).values * 0.05,
+                )
 
-        # Vectorized batch simulation
-        for i in range(num_sims):
-            iter_sigma_vec = driver_sigmas.copy()
-            iter_dnf_prob = per_driver_probs.copy() if per_driver_probs is not None else dnf_prob
-            iter_scores = active_scores.copy()
+            # Weather scenario sampling (S, 1)
+            if self.enable_weather:
+                is_wet = rng.random((num_sims, 1)) < rain_prob
+            else:
+                is_wet = np.zeros((num_sims, 1), dtype=bool)
 
-            # Weather scenario sampling
-            if self.enable_weather and (rng.random() < rain_prob):
-                # Wet race scenario: increased pace volatility, higher DNF hazard
-                iter_sigma_vec *= 1.35
-                if per_driver_probs is not None:
-                    iter_dnf_prob = np.clip(per_driver_probs * 1.40, 0.0, 1.0)
-                else:
-                    iter_dnf_prob = min(0.35, dnf_prob * 1.40)
-                # Apply wet driver skill differentials
-                iter_scores = iter_scores + wet_skill_bonuses
+            sigma_mat = np.where(is_wet, driver_sigmas[None, :] * 1.35, driver_sigmas[None, :])
+            if per_driver_probs is not None:
+                base_dnf = per_driver_probs[None, :]
+                wet_dnf = np.clip(base_dnf * 1.40, 0.0, 1.0)
+            else:
+                base_dnf = np.full((1, n), dnf_prob, dtype=float)
+                wet_dnf = np.minimum(0.35, base_dnf * 1.40)
+            dnf_prob_mat = np.where(is_wet, wet_dnf, base_dnf)
 
-            # Baseline pace noise
-            noise = rng.normal(0.0, iter_sigma_vec)
+            # Stochastic DNF indicator (S, N)
+            dnf_matrix = rng.random((num_sims, n)) < dnf_prob_mat
+            dnf_counts = dnf_matrix.sum(axis=0, dtype=np.int64)
 
-            # Strategy execution noise (pit stop execution variation: +-0.75s).
-            # A strategy disadvantage (strat_time_loss >= 0) increases (worsens) the simulated finishing score (lower is better).
-            # Zero strategy loss leaves the baseline score unchanged (mean adjustment is 0).
+            # Baseline pace + strategy execution noise (S, N)
+            noise = rng.normal(0.0, sigma_mat)
             if self.enable_pit_strategy:
-                strat_noise = rng.normal(0, 0.75, n) + strat_time_loss
+                strat_noise = rng.normal(0.0, 0.75, size=(num_sims, n)) + strat_time_loss[None, :]
             else:
                 strat_noise = 0.0
 
-            # Stochastic DNF indicator
-            is_dnf = rng.binomial(1, iter_dnf_prob, n).astype(bool)
-            dnf_matrix[i] = is_dnf
-            dnf_counts += is_dnf
-
-            iter_scores = iter_scores + noise + strat_noise
+            wet_offset = np.where(is_wet, wet_skill_bonuses[None, :], 0.0)
+            sim_scores = active_scores[None, :] + wet_offset + noise + strat_noise
 
             # Race control disruption sampling (Safety Car / VSC / Red Flag) for running cars only
-            # so retired (DNF) cars cannot receive Safety Car pit-stop gains.
-            if self.enable_race_control and (~is_dnf).any():
-                rc_scores, _ = self.race_control_model.simulate_race_control_disruptions(
-                    base_scores=iter_scores[~is_dnf],
+            if self.enable_race_control:
+                sim_scores = self.race_control_model.simulate_race_control_disruptions_batch(
+                    base_scores=sim_scores,
+                    running_mask=~dnf_matrix,
                     p_sc=p_sc,
                     p_vsc=p_vsc,
                     p_red_flag=p_rf,
                     rng=rng,
                 )
-                iter_scores[~is_dnf] = rc_scores
 
             # Apply deterministic massive DNF penalty so retired cars never rank ahead of finishers
-            iter_scores[is_dnf] += 1000.0
+            sim_scores = np.where(dnf_matrix, sim_scores + 1000.0, sim_scores)
 
-            sim_scores[i] = iter_scores
-
-        # Convert scores to finishing ranks (1 to n)
-        sim_finishes = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
+            # Convert scores to finishing ranks (1 to n)
+            sim_finishes = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
+            self.last_sim_finishes = sim_finishes
 
         rows = []
         for idx, row in active_df.iterrows():
@@ -310,12 +305,23 @@ class MonteCarloSimulator:
 
             rows.append(rec_dict)
 
-        active_result = (
-            pd.DataFrame(rows)
-            .sort_values("ExpectedFinish")
-            .reset_index(drop=True)
-        )
-        active_result["PredictedPosition"] = np.arange(1, len(active_result) + 1)
+        if rows:
+            active_result = (
+                pd.DataFrame(rows)
+                .sort_values("ExpectedFinish")
+                .reset_index(drop=True)
+            )
+            active_result["PredictedPosition"] = np.arange(1, len(active_result) + 1)
+        else:
+            active_result = pd.DataFrame(columns=[
+                "Abbreviation", "TeamName", "QualifyingPosition", "GridPenalty",
+                "grid_penalty_places", "grid_vs_quali_delta", "ActualStartingGrid",
+                "provisional_grid_position", "simulation_start_rank", "is_pit_lane_start",
+                "StartingGridStatus", "ExpectedFinish", "ExpFinishClassified", "MedianFinish",
+                "WinProbability", "Top3Probability", "Top5Probability", "PointsProbability",
+                "DNFProbability", "P5", "P25", "P50", "P75", "P95", "MLExpectedFinish",
+                "PredictedPosition",
+            ])
 
         excluded_rows = []
         if not active_mask.all():

@@ -127,9 +127,12 @@ class TeammateAnalyticsService:
             e1_classified = e1.status == "Finished" or "+" in e1.status or (e1.position is not None and e1.position_text.isdigit())
             e2_classified = e2.status == "Finished" or "+" in e2.status or (e2.position is not None and e2.position_text.isdigit())
 
-            if not e1_classified:
+            e1_status_lower = str(e1.status or "").strip().lower()
+            e2_status_lower = str(e2.status or "").strip().lower()
+            non_dnf_tokens = ("did not start", "dns", "disqualified", "dsq", "withdrawn")
+            if not e1_classified and not any(tok in e1_status_lower for tok in non_dnf_tokens):
                 d1_dnfs += 1
-            if not e2_classified:
+            if not e2_classified and not any(tok in e2_status_lower for tok in non_dnf_tokens):
                 d2_dnfs += 1
 
             # Race finish head-to-head

@@ -1,0 +1,107 @@
+"""
+Post-Race Prediction Evaluation Module
+======================================
+Compares Monte Carlo race predictions against official race classifications,
+evaluating classified-finisher accuracy separately from DNF/DNS outcomes.
+"""
+
+from typing import Any, Dict
+
+import numpy as np
+import pandas as pd
+from scipy.stats import spearmanr
+
+from apexgrid.features.season_features import classify_race_status
+
+
+class PostRaceEvaluator:
+    """Evaluates simulated race predictions against official race results."""
+
+    def evaluate(self, sim_results: pd.DataFrame, actual_race_df: pd.DataFrame) -> Dict[str, Any]:
+        """
+        Calculates out-of-sample evaluation metrics comparing predictions against actual race finish.
+        Preserves classified-finisher MAE and rank correlation metrics, while evaluating
+        DNF retirements separately (DNF Brier score, classification metrics) and handling
+        DNS non-starters distinctly from in-race retirements.
+        """
+        act = actual_race_df.copy()
+        pos_col = "Position" if "Position" in act.columns else "ActualFinish"
+        status_col = "Status" if "Status" in act.columns else "RaceStatus"
+
+        act["NumericFinish"] = pd.to_numeric(act[pos_col], errors="coerce")
+        act["RawStatus"] = act[status_col].astype(str).str.strip() if status_col in act.columns else ""
+
+        merged = pd.merge(
+            sim_results,
+            act[["Abbreviation", "NumericFinish", "RawStatus"] + [c for c in ["Points"] if c in act.columns]],
+            on="Abbreviation",
+        )
+        status_cats = merged["RawStatus"].apply(classify_race_status)
+        merged["IsDNS"] = status_cats == "DNS"
+        merged["IsClassified"] = merged["NumericFinish"].notna()
+        merged["IsDNF"] = status_cats == "RETIRED"
+
+        starters = merged[~merged["IsDNS"]].copy()
+        classified = merged[merged["IsClassified"]].copy().sort_values("NumericFinish").reset_index(drop=True)
+        retirements = merged[merged["IsDNF"]].copy()
+        dns_drivers = merged[merged["IsDNS"]].copy()
+
+        if not classified.empty:
+            mae_exp = float(np.mean(np.abs(classified["ExpectedFinish"] - classified["NumericFinish"])))
+            mae_pred = float(np.mean(np.abs(classified["PredictedPosition"] - classified["NumericFinish"])))
+            if (
+                len(classified) >= 2
+                and classified["ExpectedFinish"].nunique() >= 2
+                and classified["NumericFinish"].nunique() >= 2
+            ):
+                spearman_stat = float(spearmanr(classified["ExpectedFinish"], classified["NumericFinish"]).statistic)
+            else:
+                spearman_stat = np.nan
+            top1_act = set(classified.sort_values("NumericFinish").head(1)["Abbreviation"])
+            top3_act = set(classified.sort_values("NumericFinish").head(3)["Abbreviation"])
+            top5_act = set(classified.sort_values("NumericFinish").head(5)["Abbreviation"])
+            top10_act = set(classified.sort_values("NumericFinish").head(10)["Abbreviation"])
+        else:
+            mae_exp, mae_pred, spearman_stat = np.nan, np.nan, np.nan
+            top1_act, top3_act, top5_act, top10_act = set(), set(), set(), set()
+
+        top1_pred = set(sim_results.sort_values("PredictedPosition").head(1)["Abbreviation"])
+        top3_pred = set(sim_results.sort_values("PredictedPosition").head(3)["Abbreviation"])
+        top5_pred = set(sim_results.sort_values("PredictedPosition").head(5)["Abbreviation"])
+        top10_pred = set(sim_results.sort_values("PredictedPosition").head(10)["Abbreviation"])
+
+        if not classified.empty:
+            y_true_podium = (classified["NumericFinish"] <= 3).astype(int)
+            p_pred_podium = classified["Top3Probability"] / 100.0
+            brier_podium = float(np.mean((p_pred_podium - y_true_podium) ** 2))
+        else:
+            brier_podium = np.nan
+
+        dnf_brier_score = np.nan
+        dnf_accuracy = np.nan
+        if not starters.empty and "DNFProbability" in starters.columns:
+            p_pred_dnf = starters["DNFProbability"] / 100.0
+            y_actual_dnf = starters["IsDNF"].astype(int)
+            dnf_brier_score = float(np.mean((p_pred_dnf - y_actual_dnf) ** 2))
+            dnf_accuracy = float(np.mean((p_pred_dnf >= 0.5) == y_actual_dnf))
+
+        retiring_top_predicted = retirements[retirements["PredictedPosition"] <= 3]["Abbreviation"].tolist()
+
+        return {
+            "mae_expected": mae_exp,
+            "mae_predicted": mae_pred,
+            "spearman_rank_corr": spearman_stat,
+            "top1_overlap": len(top1_pred & top1_act),
+            "top3_overlap": len(top3_pred & top3_act),
+            "top5_overlap": len(top5_pred & top5_act),
+            "top10_overlap": len(top10_pred & top10_act),
+            "podium_brier_score": brier_podium,
+            "dnf_brier_score": dnf_brier_score,
+            "dnf_accuracy": dnf_accuracy,
+            "starters_count": len(starters),
+            "classified_count": len(classified),
+            "retirements_count": len(retirements),
+            "dns_count": len(dns_drivers),
+            "evaluated_drivers": len(merged),
+            "retiring_top_predicted": retiring_top_predicted,
+        }

@@ -127,6 +127,8 @@ class QualifyingAnalyticsService:
             pos = driver_q.position
             q_positions.append(pos)
 
+            if pos <= 0:
+                continue
             if pos == 1:
                 poles += 1
                 pos_distribution["P1"] += 1

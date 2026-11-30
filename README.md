@@ -2,22 +2,22 @@
 
 # ApexGrid
 
-**Formula 1 race outcome prediction engine using FastF1 telemetry, a calibrated ML ensemble, and 25,000-iteration Monte Carlo simulation.**
+**Formula 1 race outcome prediction engine using FastF1 telemetry, a calibrated ML ensemble, and Monte Carlo simulation.**
 
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-197%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-219%20total-brightgreen.svg)](tests/)
 
 </div>
 
 ---
 
-ApexGrid forecasts finishing positions, win probabilities, and podium chances across all 23 Formula 1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 40 configured race-pace and degradation features (stage-gated from 15 at `pre_fp1` up to 40 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs 25,000 Monte Carlo race simulations under strict stage-gated temporal cutoffs.
+ApexGrid forecasts finishing positions, win probabilities, and podium chances across all 23 Formula 1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 40 configured race-pace and degradation features (stage-gated from 15 at `pre_fp1` up to 40 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs vectorized Monte Carlo race simulations (`10,000` default draws / `25,000` precision mode) under strict stage-gated temporal cutoffs.
 
 ```
-FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► 25,000 Monte Carlo ──► Predictions
-  (FP1–Quali)       (40 features, gated)   (RF+XGB+Ridge)    (DNF, SC, weather)     (Win%, Podium%, EF)
+FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Vectorized Monte Carlo ──► Predictions
+  (FP1–Quali)       (40 features, gated)   (RF+XGB+Ridge)    (10k–25k: DNF, SC)       (Win%, Podium%, EF)
 ```
 
 ---
@@ -40,8 +40,8 @@ FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► 25
 - **3-Way ML Ensemble:** 40% Random Forest + 30% XGBoost + 30% Ridge Regression, calibrated via chronological walk-forward validation. Supports 2-way hybrid (`60/40` RF/XGB) and custom weight splits.
 - **Circuit-Aware Grid Blending:** Adjusts grid vs. ML weights by circuit topology: street (`50/50`), permanent (`35/65`), temporary (`45/55`).
 - **Stage-Gated Anti-Leakage:** Seven temporal cutoffs (`pre_fp1` through `after_qualifying`) block future-session qualifying or race data from leaking into earlier forecasts.
-- **25,000-Run Monte Carlo:** Residual-calibrated pace variance, empirical DNF hazard draws, wet-skill scaling, and venue-specific Safety Car disruption priors.
-- **Walk-Forward Validation:** Expanding-window chronological validation (`{1…r−1} → r`). Shuffled k-fold is disabled.
+- **Vectorized Monte Carlo (`10,000` default / `25,000` precision):** Residual-calibrated pace variance, empirical DNF hazard draws, venue-specific Safety Car disruption priors, and opt-in wet-weather / pit-strategy sub-models (`capabilities` in `model_config.json`).
+- **Walk-Forward Validation:** Expanding-window chronological validation (`{1…r−1} → r`) with out-of-fold MAE, Spearman, Brier Score, and Ranked Probability Score (RPS). Shuffled k-fold is disabled.
 - **Historical Analytics (1950–2026):** 11 CLI modules covering driver stats, teammate H2H, qualifying, race craft, circuits, standings, sessions, dominance, records, reliability, and eras.
 
 ---
@@ -77,8 +77,7 @@ git clone https://github.com/dineshdhayfule/F1-Race-Predictions.git
 cd F1-Race-Predictions
 python -m venv .venv
 source .venv/bin/activate  # Windows: .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-pip install -e .
+pip install -e ".[dev]"
 ```
 
 Both `apexgrid` and `python main.py` work inside the cloned repository.
@@ -168,7 +167,7 @@ $$
 \sigma = \max\!\left(1.5,\; 1.4826 \cdot \text{MAD}(\text{residuals})\right)
 $$
 
-Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, and constructors with $\ge 8$ out-of-fold residuals use shrunk team volatility $\text{clip}(0.70 \cdot \sigma_{\text{team}} + 0.30 \cdot \sigma_{\text{global}},\, 1.20,\, 1.5 \cdot \sigma_{\text{global}})$. Wet-weather draws scale volatility by `1.35×`, Safety Car probability by `1.40×`, and DNF hazard by `1.50×`.
+Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, and constructors with $\ge 8$ out-of-fold residuals use shrunk team volatility $\text{clip}(0.70 \cdot \sigma_{\text{team}} + 0.30 \cdot \sigma_{\text{global}},\, 1.20,\, 1.5 \cdot \sigma_{\text{global}})$. When `weather_aware_prediction` is enabled in `model_config.json`, wet-weather draws scale volatility by `1.35×`, Safety Car probability by `1.40×`, and DNF hazard by `1.40×` (capped at `0.35` for scalar fallback). By default, `race_pace_intelligence` and `race_control_model` are active while `tire_degradation_modeling`, `pit_strategy_simulator`, and `weather_aware_prediction` are opt-in (`false`).
 
 ### Decoupled Modeling & Ranking
 
@@ -194,7 +193,7 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 
 ## Testing
 
-**218 tests** across `25 test_*.py` files (`214` fast tests + `4` `@pytest.mark.slow` tests):
+**219+ tests** across `test_*.py` files (`215`+ fast tests + `4` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite

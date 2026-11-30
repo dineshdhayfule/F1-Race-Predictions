@@ -17,9 +17,21 @@ def test_exact_session_validation_states_are_distinct():
 
 
 def test_missing_fastf1_cache_is_not_exported_dataset(tmp_path):
+    from apexgrid.cli.menu import InteractiveMenu
     cache = tmp_path / "fastf1_cache"
     cache.mkdir()
-    assert not any(cache.glob("*.csv"))
+    menu = InteractiveMenu(root_dir=tmp_path)
+    status = menu._check_session_dataset_availability(
+        year=2024,
+        round_num=1,
+        circuit_key="bahrain",
+        event_name="Bahrain Grand Prix",
+        circuit_name="Bahrain International Circuit",
+        session_name="Practice 1",
+        session_date_raw="2024-02-29 11:30:00+00:00",
+        event_date_raw="2024-03-02",
+    )
+    assert status == "NO"
 
 
 def test_session_date_future_is_future(tmp_path):

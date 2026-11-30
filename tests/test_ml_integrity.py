@@ -114,7 +114,7 @@ def test_stage_masking_is_lossless_at_after_qualifying():
 def test_monte_carlo_draw_depth():
     config = _config()
     assert config["monte_carlo"]["default_simulations"] == 10000
-    assert config["monte_carlo"]["precision_simulations"] == 25000
+    assert "precision_simulations" not in config["monte_carlo"]
 
 
 def test_custom_weight_pair_must_sum_to_one_hundred_percent():

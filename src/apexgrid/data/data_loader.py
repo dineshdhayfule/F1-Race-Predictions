@@ -215,12 +215,13 @@ class DataLoader:
         Determines whether a track is configured as a Sprint weekend for the given year.
         Checks 'sprint_weekend_{year}' first, then falls back to 'sprint_weekend'.
         """
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
         if year < 2021:
             return False
         try:
-            info = self.get_track_info(track_id)
+            info = self.get_track_info(resolve_circuit_key(track_id))
         except KeyError:
             return False
 
@@ -307,15 +308,23 @@ class DataLoader:
         """
         Loads race and qualifying results for an explicit list of round numbers.
         """
-        season_dir = self.raw_data_dir / "season" / str(year)
-        if not season_dir.exists():
-            season_dir = self.processed_data_dir / "season" / str(year)
+        raw_season_dir = self.raw_data_dir / "season" / str(year)
+        proc_season_dir = self.processed_data_dir / "season" / str(year)
+        season_dir = raw_season_dir if raw_season_dir.exists() else proc_season_dir
 
         races = []
         qualis = []
         for r_num in rounds:
             rf = season_dir / f"{year}_round_{r_num}_race.csv"
+            if not rf.exists() and proc_season_dir.exists():
+                rf_proc = proc_season_dir / f"{year}_round_{r_num}_race.csv"
+                if rf_proc.exists():
+                    rf = rf_proc
             qf = season_dir / f"{year}_round_{r_num}_qualifying.csv"
+            if not qf.exists() and proc_season_dir.exists():
+                qf_proc = proc_season_dir / f"{year}_round_{r_num}_qualifying.csv"
+                if qf_proc.exists():
+                    qf = qf_proc
 
             if not rf.exists():
                 for tk, tinfo in self.tracks_config.items():
@@ -375,7 +384,7 @@ class DataLoader:
         """
         season_dir = self.raw_data_dir / "season" / str(year)
         if not season_dir.exists():
-            season_dir = self.processed_data_dir / "season" / str(year) / "season" / str(year)
+            season_dir = self.processed_data_dir / "season" / str(year)
         if not season_dir.exists():
             season_dir = self.processed_data_dir
 
@@ -450,7 +459,8 @@ class DataLoader:
         if not track_id:
             return None
 
-        track_k = str(track_id).lower().strip()
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+        track_k = resolve_circuit_key(str(track_id))
         for cfg in (
             kwargs.get("historical_tracks") or kwargs.get("historical_rounds") or kwargs.get("tracks"),
             self.tracks_config,
@@ -774,7 +784,8 @@ class DataLoader:
         if expected_grid_size is None or expected_grid_size <= 0:
             expected_grid_size = RosterResolver.get_expected_grid_size(year, round_num)
 
-        track_k = track_id.lower()
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+        track_k = resolve_circuit_key(track_id)
         retriever = StartingGridRetriever(self.root_dir)
         return retriever.get_starting_grid(
             track_key=track_k,

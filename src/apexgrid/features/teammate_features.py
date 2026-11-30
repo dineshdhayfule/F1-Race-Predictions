@@ -16,14 +16,9 @@ from typing import Dict, List, Optional, Any
 import numpy as np
 import pandas as pd
 
+from apexgrid.features.season_features import is_dnf
 from apexgrid.utils.driver_mapping import normalize_driver_series
 from apexgrid.utils.timing import timedelta_to_seconds
-
-
-TERMINAL_STATUSES = {
-    "Retired", "Collision", "Accident", "Engine", "Gearbox",
-    "Brakes", "Suspension", "Did not start", "Withdrew"
-}
 
 
 def compute_teammate_quali_gap(
@@ -232,8 +227,8 @@ def compute_rolling_teammate_h2h(
             status_drv = str(row.get("Status_drv", ""))
             status_tm = str(row.get("Status_tm", ""))
 
-            dnf_drv = status_drv in TERMINAL_STATUSES
-            dnf_tm = status_tm in TERMINAL_STATUSES
+            dnf_drv = is_dnf(status_drv)
+            dnf_tm = is_dnf(status_tm)
 
             # Both DNF: neutral, not counted
             if dnf_drv and dnf_tm:

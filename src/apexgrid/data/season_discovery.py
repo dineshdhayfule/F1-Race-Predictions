@@ -91,7 +91,8 @@ class SeasonDiscovery:
         race_files = {
             int(p.stem.split("_")[2]): p
             for p in valid_files
-            if "_race" in p.stem and len(p.stem.split("_")) >= 3 and p.stem.split("_")[2].isdigit()
+            if p.stem.endswith("_race") and not p.stem.endswith("_sprint_race")
+            and len(p.stem.split("_")) >= 3 and p.stem.split("_")[2].isdigit()
         }
         quali_files = {
             int(p.stem.split("_")[2]): p

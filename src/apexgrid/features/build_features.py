@@ -262,6 +262,10 @@ def _known_generated_features() -> set:
         "recent_grid", "recent_points", "avg_finish", "avg_grid", "total_points",
         "races_completed", "team_finish_ewma", "team_points_rate", "team_avg_finish",
         "team_points", "sprint_finish_pos", "sprint_pos_delta", "driver_teammate_h2h_ratio",
+        "p_safety_car", "p_vsc", "p_red_flag",
+        "air_temperature", "track_temperature", "humidity", "wind_speed", "rain_probability",
+        "recommended_strategy", "alternative_strategy", "strategy_delta_seconds", "strategy_confidence",
+        "optimal_strategy_stops", "strategy_time_loss_sec",
     })
     return known_generated
 
@@ -337,6 +341,13 @@ def validate_stage_feature_contract(
             f"Features unavailable at stage '{stage_clean}': {sorted(invalid)}"
         )
 
+    if df is not None and not df.empty and stage_clean != "post_race":
+        unmasked = [c for c in unavailable if c in df.columns and df[c].notna().any()]
+        if unmasked:
+            raise ValueError(
+                f"DataFrame contains unmasked values for stage-unavailable features at stage '{stage_clean}': {sorted(unmasked)}"
+            )
+
 
 def apply_stage_feature_mask(df: pd.DataFrame, stage: Optional[str]) -> pd.DataFrame:
     """
@@ -367,9 +378,41 @@ class FeatureEngineer:
         self.ewma_alpha = ewma_alpha
         self.expected_grid_size = expected_grid_size
         caps = capabilities or {}
-        self.enable_tire_degradation = caps.get("tire_degradation_modeling", True)
-        self.enable_pit_strategy = caps.get("pit_strategy_simulator", True)
-        self.enable_weather = caps.get("weather_aware_prediction", True)
+        self.enable_race_pace = caps.get("race_pace_intelligence", True)
+        self.enable_tire_degradation = caps.get("tire_degradation_modeling", False)
+        self.enable_pit_strategy = caps.get("pit_strategy_simulator", False)
+        self.enable_weather = caps.get("weather_aware_prediction", False)
+
+    @staticmethod
+    def _extract_weather_dataframes(
+        sessions: Optional[Dict[str, Optional[pd.DataFrame]]],
+    ) -> Optional[List[pd.DataFrame]]:
+        if not sessions:
+            return None
+        weather_cols = {"AirTemp", "TrackTemp", "Humidity", "WindSpeed", "Rainfall"}
+        dfs = [
+            s_df for s_df in sessions.values()
+            if isinstance(s_df, pd.DataFrame) and not s_df.empty and (weather_cols & set(s_df.columns))
+        ]
+        return dfs or None
+
+    @staticmethod
+    def _get_track_total_laps(circuit_key: Optional[str]) -> int:
+        if not circuit_key:
+            return 56
+        try:
+            tracks_path = get_config_path("tracks.json")
+            if tracks_path.exists():
+                with open(tracks_path, "r", encoding="utf-8") as f:
+                    tracks = json.load(f).get("tracks", {})
+                canon = resolve_circuit_key(circuit_key)
+                info = tracks.get(canon) or tracks.get(str(circuit_key).lower().strip()) or {}
+                laps = info.get("laps")
+                if laps is not None:
+                    return int(laps)
+        except Exception:
+            pass
+        return 56
 
     def build_training_dataset(
         self,
@@ -492,6 +535,7 @@ class FeatureEngineer:
                 build_weather_features(
                     drivers=drivers,
                     circuit_key=circuit_key,
+                    session_weather_list=self._extract_weather_dataframes(round_sessions),
                     stage=stage or "after_qualifying",
                 )
                 if self.enable_weather
@@ -653,8 +697,8 @@ class FeatureEngineer:
                     "tyre_deg_confidence": td_dict.get("tyre_deg_confidence", 0.20),
 
                     # Capability 3: Pit Stop Strategy Features
-                    "optimal_strategy_stops": 1.0,
-                    "strategy_time_loss_sec": 3.5,
+                    "optimal_strategy_stops": np.nan,
+                    "strategy_time_loss_sec": np.nan,
 
                     # Capability 4: Race Control Probabilities
                     "p_safety_car": rc_dict.get("p_safety_car", 0.50),
@@ -674,6 +718,34 @@ class FeatureEngineer:
         df = pd.DataFrame(rows)
         if df.empty:
             raise ValueError("Training dataset generation produced 0 rows.")
+
+        if self.enable_pit_strategy:
+            for rnd_val, rnd_group in df.groupby("Round"):
+                try:
+                    rnd_race = races_df[races_df["Round"] == rnd_val] if "Round" in races_df.columns else pd.DataFrame()
+                    rnd_ckey = None
+                    if not rnd_race.empty:
+                        for c in ("Circuit", "Track", "EventName", "Race"):
+                            if c in rnd_race.columns and pd.notna(rnd_race[c].iloc[0]):
+                                rnd_ckey = resolve_circuit_key(str(rnd_race[c].iloc[0]))
+                                break
+                    is_wet_rnd = bool(
+                        "wet_conditions_indicator" in rnd_group.columns
+                        and pd.to_numeric(rnd_group["wet_conditions_indicator"], errors="coerce").max() >= 0.5
+                    )
+                    strat_rnd = build_pit_strategy_features(
+                        target_df=rnd_group,
+                        total_laps=self._get_track_total_laps(rnd_ckey),
+                        circuit_key=rnd_ckey,
+                        is_wet=is_wet_rnd,
+                    )
+                    if not strat_rnd.empty:
+                        for col in ("optimal_strategy_stops", "strategy_time_loss_sec"):
+                            if col in strat_rnd.columns:
+                                cmap = dict(zip(strat_rnd["Abbreviation"], strat_rnd[col]))
+                                df.loc[rnd_group.index, col] = df.loc[rnd_group.index, "Abbreviation"].map(cmap)
+                except Exception as exc:
+                    logger.debug(f"Training pit strategy fallback for round {rnd_val}: {exc}")
 
         if stage is not None:
             df = apply_stage_feature_mask(df, stage)
@@ -746,6 +818,43 @@ class FeatureEngineer:
             if "Abbreviation" not in q_sess.columns and "Driver" in q_sess.columns:
                 q_sess["Abbreviation"] = q_sess["Driver"]
             q_sess["Abbreviation"] = normalize_driver_series(q_sess["Abbreviation"])
+        elif weekend_only and practice_sessions:
+            # Build provisional lineup from weekend practice sessions when qualifying is unpublished
+            driver_best: Dict[str, Tuple[float, str]] = {}
+            for s_df in practice_sessions.values():
+                if s_df is None or s_df.empty:
+                    continue
+                s_copy = s_df.copy()
+                if "Abbreviation" not in s_copy.columns and "Driver" in s_copy.columns:
+                    s_copy["Abbreviation"] = s_copy["Driver"]
+                if "Abbreviation" not in s_copy.columns:
+                    continue
+                s_copy["Abbreviation"] = normalize_driver_series(s_copy["Abbreviation"])
+                s_copy = filter_competing_drivers(s_copy)
+                team_col = "TeamName" if "TeamName" in s_copy.columns else ("Team" if "Team" in s_copy.columns else None)
+                lt_col = "LapTimeSeconds" if "LapTimeSeconds" in s_copy.columns else None
+                for _, srow in s_copy.iterrows():
+                    abbr = str(srow.get("Abbreviation", "")).strip()
+                    if not abbr:
+                        continue
+                    team_val = str(srow.get(team_col, "Unknown")) if team_col else "Unknown"
+                    lt_val = pd.to_numeric(srow.get(lt_col), errors="coerce") if lt_col else np.nan
+                    best_lt = float(lt_val) if pd.notna(lt_val) else float("inf")
+                    if abbr not in driver_best or best_lt < driver_best[abbr][0]:
+                        prev_team = driver_best[abbr][1] if abbr in driver_best and driver_best[abbr][1] != "Unknown" else team_val
+                        driver_best[abbr] = (best_lt, team_val if team_val != "Unknown" else prev_team)
+            if not driver_best:
+                raise ValueError(f"Target qualifying or starting grid data is required for {track_name}.")
+            ordered = sorted(driver_best.items(), key=lambda kv: (kv[1][0], kv[0]))
+            q_sess = pd.DataFrame([
+                {
+                    "Abbreviation": abbr,
+                    "TeamName": meta[1],
+                    "Position": idx,
+                    "provisional_grid_position": float(idx),
+                }
+                for idx, (abbr, meta) in enumerate(ordered, start=1)
+            ])
         else:
             raise ValueError(f"Target qualifying or starting grid data is required for {track_name}.")
 
@@ -863,6 +972,7 @@ class FeatureEngineer:
                 filtered_sessions,
                 drivers,
                 circuit_key=canonical_key,
+                team_map=team_map,
             )
             if self.enable_tire_degradation
             else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
@@ -882,6 +992,7 @@ class FeatureEngineer:
             build_weather_features(
                 drivers=drivers,
                 circuit_key=canonical_key,
+                session_weather_list=self._extract_weather_dataframes(practice_sessions),
                 stage=stage,
             )
             if self.enable_weather
@@ -1028,9 +1139,9 @@ class FeatureEngineer:
                 "compound_pace_delta": td_dict.get("compound_pace_delta", 0.65),
                 "tyre_deg_confidence": td_dict.get("tyre_deg_confidence", 0.20),
 
-                # Capability 3: Pit Stop Strategy Features (defaults, will be refined below)
-                "optimal_strategy_stops": 1.0,
-                "strategy_time_loss_sec": 3.5,
+                # Capability 3: Pit Stop Strategy Features (defaults, will be refined below if enabled)
+                "optimal_strategy_stops": np.nan,
+                "strategy_time_loss_sec": np.nan,
 
                 # Capability 4: Race Control Probabilities
                 "p_safety_car": rc_dict.get("p_safety_car", 0.50),
@@ -1059,10 +1170,16 @@ class FeatureEngineer:
 
         # Capability 3: Grid Strategy Simulation
         try:
+            is_wet_target = bool(
+                "wet_conditions_indicator" in target_df.columns
+                and pd.to_numeric(target_df["wet_conditions_indicator"], errors="coerce").max() >= 0.5
+            )
             strat_df = (
                 build_pit_strategy_features(
                     target_df=target_df,
+                    total_laps=self._get_track_total_laps(canonical_key),
                     circuit_key=canonical_key,
+                    is_wet=is_wet_target,
                 )
                 if self.enable_pit_strategy
                 else pd.DataFrame()
@@ -1092,8 +1209,10 @@ class FeatureEngineer:
         stage_clean = str(stage).lower().strip() if stage else ""
         if stage_clean in _PRE_QUALIFYING_STAGES and quali_df is not None and not quali_df.empty:
             pos_col = "Position" if "Position" in quali_df.columns else "QualifyingPosition"
-            if pos_col in quali_df.columns:
-                q_map = dict(zip(quali_df["Abbreviation"], pd.to_numeric(quali_df[pos_col], errors="coerce")))
+            abbr_col = "Abbreviation" if "Abbreviation" in quali_df.columns else ("Driver" if "Driver" in quali_df.columns else None)
+            if pos_col in quali_df.columns and abbr_col is not None:
+                norm_abbr = normalize_driver_series(quali_df[abbr_col])
+                q_map = dict(zip(norm_abbr, pd.to_numeric(quali_df[pos_col], errors="coerce")))
                 target_df["provisional_grid_position"] = target_df["Abbreviation"].map(q_map)
 
         if weekend_only:

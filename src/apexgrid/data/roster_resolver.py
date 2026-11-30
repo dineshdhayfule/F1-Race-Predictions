@@ -405,14 +405,25 @@ class RosterResolver:
                 return pd.DataFrame(list(entries_by_driver.values()))
             return None
 
+        def _ensure_team_name(df: pd.DataFrame) -> pd.DataFrame:
+            if df.empty or "TeamName" in df.columns:
+                return df
+            out = df.copy()
+            if "Team" in out.columns:
+                out["TeamName"] = out["Team"]
+            elif "Constructor" in out.columns:
+                out["TeamName"] = out["Constructor"]
+            else:
+                out["TeamName"] = "Unknown"
+            return out
+
+        prior_qualis = _ensure_team_name(prior_qualis)
+        prior_races = _ensure_team_name(prior_races)
+
         # Determine all teams active in the season
         all_prior = pd.concat([prior_qualis, prior_races], ignore_index=True)
         all_prior = filter_competing_drivers(all_prior)
-        if "TeamName" not in all_prior.columns:
-            if "Team" in all_prior.columns:
-                all_prior["TeamName"] = all_prior["Team"]
-            else:
-                all_prior["TeamName"] = "Unknown"
+        all_prior = _ensure_team_name(all_prior)
 
         active_teams = [t for t in all_prior["TeamName"].dropna().unique() if t not in ["Unknown", "nan", ""]]
 
@@ -527,30 +538,6 @@ class RosterResolver:
             confidence="fallback",
             year=year,
         )
-
-    def _build_catalog_baseline(self, year: int, expected_grid_size: int) -> pd.DataFrame:
-        """Constructs a deterministic catalog baseline for a season when no files exist."""
-        rows = []
-        count = 0
-        for abbr, meta in DRIVER_CATALOG.items():
-            team = meta.get("default_team", "Unknown")
-            # Exclude historical inactive drivers
-            if team in ["Alfa Romeo", "AlphaTauri", "Kick Sauber", "RB", "Renault", "Toro Rosso", "Sauber"]:
-                if year >= 2025:
-                    continue
-            rows.append({
-                "Abbreviation": abbr,
-                "FullName": meta.get("full_name", abbr),
-                "TeamName": team,
-                "DriverNumber": meta.get("number"),
-                "EntryStatus": "active",
-                "Source": "catalog_baseline",
-                "Confidence": "provisional",
-            })
-            count += 1
-            if count >= expected_grid_size:
-                break
-        return pd.DataFrame(rows)
 
     def _finalize_roster(
         self,

@@ -11,53 +11,29 @@ import json
 import numpy as np
 import pandas as pd
 
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.impute import SimpleImputer
-from sklearn.metrics import mean_absolute_error, median_absolute_error, mean_squared_error
-from scipy.stats import spearmanr, median_abs_deviation
-import xgboost as xgb
-
 from apexgrid.data.data_loader import DataLoader
 from apexgrid.data.data_validator import DataValidator
 from apexgrid.features.build_features import (
     FeatureEngineer,
-    apply_stage_feature_mask,
     get_effective_feature_columns,
     validate_stage_feature_contract,
     WEEKEND_ONLY_FEATURES,
-    HISTORICAL_FORM_FEATURES,
 )
 from apexgrid.features.grid_features import GridProvenance
-from apexgrid.features.weekend_features import (
-    build_practice_features,
-    build_sprint_qualifying_features,
-    build_sprint_race_features,
-)
-from apexgrid.features.season_features import build_season_form
-from apexgrid.features.teammate_features import compute_rolling_teammate_h2h
-from apexgrid.models.train import ModelTrainer, create_feature_imputer
+from apexgrid.models.train import ModelTrainer
 from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.predict import Predictor
 from apexgrid.models.dnf_hazard import DNFHazardModel
+from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
+from apexgrid.pipeline.qualifying_pipeline import QualifyingPredictor
+from apexgrid.pipeline.report_writer import PredictionReportWriter
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
-from apexgrid.utils.driver_mapping import filter_competing_drivers, normalize_driver_series
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import get_runtime_root, resolve_config_file
 from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
 
 logger = get_logger("pipeline")
-
-
-def _format_optional_metric(value: Any, precision: int = 3) -> str:
-    """Format a report metric without turning unavailable values into numbers."""
-    try:
-        numeric = float(value)
-    except (TypeError, ValueError):
-        return "N/A"
-    if not np.isfinite(numeric):
-        return "N/A"
-    return f"{numeric:.{precision}f}"
 
 
 class RacePredictionPipeline:
@@ -94,6 +70,18 @@ class RacePredictionPipeline:
         self.predictor = Predictor(self.model_config)
         self.simulator = MonteCarloSimulator(self.model_config)
         self.dnf_hazard_model: Optional[DNFHazardModel] = None
+        self.report_writer = PredictionReportWriter(self.model_config)
+        self.post_race_evaluator = PostRaceEvaluator()
+        self.qualifying_predictor = QualifyingPredictor(
+            root_dir=self.root_dir,
+            output_dir=self.output_dir,
+            tracks_config=self.tracks_config,
+            model_config=self.model_config,
+            data_loader=self.data_loader,
+            feature_engineer=self.feature_engineer,
+            model_trainer=self.model_trainer,
+            report_writer=self.report_writer,
+        )
 
     def run(
         self,
@@ -353,6 +341,13 @@ class RacePredictionPipeline:
                     f"To generate provisional predictions prior to official qualifying, "
                     f"use an appropriate pre-qualifying stage ('pre_fp1', 'after_fp1', 'after_fp2', 'after_fp3')."
                 )
+            elif weekend_only:
+                logger.info(
+                    f"Weekend-only mode active for {track_name} {year} (Round {target_round}, stage '{stage}'): "
+                    "using practice/roster-based provisional grid ranking instead of season-trained qualifying model."
+                )
+                is_provisional_quali = True
+                quali_df = None
             else:
                 if stage in ["before_race", "post_race"]:
                     logger.warning(
@@ -567,8 +562,21 @@ class RacePredictionPipeline:
                 selection_method = "User Selected (Ridge Regression)"
                 residuals = eval_results.get("ridge_residuals", eval_results.get("selected_residuals", np.array([])))
             elif model_choice in {"ensemble", "multi"}:
-                selected_rf_weight, selected_xgb_weight, selected_ridge_weight = 0.40, 0.30, 0.30
-                selected_model_name = "Validated Multi-Model Ensemble (40% RF / 30% XGB / 30% Ridge)"
+                promoted = sel_cfg.get("promoted_ensemble", {})
+                selected_rf_weight = float(promoted.get("rf_weight", 0.40))
+                selected_xgb_weight = float(promoted.get("xgb_weight", 0.30))
+                selected_ridge_weight = float(promoted.get("ridge_weight", 0.30))
+                tot_w = selected_rf_weight + selected_xgb_weight + selected_ridge_weight
+                if tot_w > 0:
+                    selected_rf_weight /= tot_w
+                    selected_xgb_weight /= tot_w
+                    selected_ridge_weight /= tot_w
+                else:
+                    selected_rf_weight, selected_xgb_weight, selected_ridge_weight = 0.40, 0.30, 0.30
+                selected_model_name = (
+                    f"Validated Multi-Model Ensemble ({int(round(selected_rf_weight * 100))}% RF / "
+                    f"{int(round(selected_xgb_weight * 100))}% XGB / {int(round(selected_ridge_weight * 100))}% Ridge)"
+                )
                 selected_mae = eval_results.get("multi_mae", eval_results.get("best_mae"))
                 selection_method = "Validated Multi-Model Ensemble (Phase 4)"
                 residuals = eval_results.get("multi_residuals", eval_results.get("selected_residuals", np.array([])))
@@ -586,6 +594,14 @@ class RacePredictionPipeline:
                     residuals = eval_results.get("custom_residuals")
                     if residuals is None:
                         residuals = eval_results.get("selected_residuals", np.array([]))
+                else:
+                    selected_rf_weight = 0.60
+                    selected_xgb_weight = 0.40
+                    selected_model_name = "Hybrid Ensemble (60% RF / 40% XGB)"
+                    selection_method = "User Selected Hybrid (60% RF / 40% XGB)"
+                    match = next((x for x in eval_results.get("ensemble_comparisons", []) if abs(x["rf_weight"] - selected_rf_weight) < 1e-4), None)
+                    selected_mae = match["mae"] if match else eval_results.get("best_mae")
+                    residuals = eval_results.get("selected_residuals", np.array([]))
             else:
                 selected_rf_weight = 0.60
                 selected_xgb_weight = 0.40
@@ -889,372 +905,15 @@ class RacePredictionPipeline:
         stage: str = "after_sprint_race",
         round_num: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """
-        Predicts Race Qualifying outcome when qualifying has not yet occurred.
-        Trains on completed season rounds using practice, sprint, season form,
-        and teammate head-to-head features. Calibrates residual uncertainty
-        and runs 25,000 Monte Carlo simulations.
-        """
-        year = year or get_active_season()
-        track_key_clean = track_key.lower().strip()
-        tracks = self.tracks_config.get("tracks", {})
-        default_track_info = {
-            "display_name": track_key_clean.replace("_", " ").title(),
-            "circuit_type": "permanent",
-            "track_length_km": 5.0,
-            "straightness": 0.50,
-            "speed_bias": 0.50,
-            "overtaking_ease": 0.50,
-            "historical_data_available": False,
-        }
-        track_info = tracks.get(track_key_clean, default_track_info)
-        if round_num is not None:
-            try:
-                target_round = int(round_num)
-            except (ValueError, TypeError):
-                target_round = None
-        else:
-            target_round = track_info.get(f"round_{year}")
-            if target_round is None:
-                from apexgrid.data.calendar_service import CalendarService
-                try:
-                    ev = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, track_key_clean)
-                    if ev is not None:
-                        target_round = ev.round_number
-                except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
-                    logger.debug("CalendarService round lookup failed for %s %s: %s", track_key_clean, year, exc)
-                    target_round = None
-
-        if target_round is None:
-            raise MissingSessionTelemetryError(year=year, round_num=None)
-        track_name = track_info.get("display_name", track_key_clean.title())
-
-        stage = str(stage or "after_sprint_race").lower().strip()
-        if stage == "after_sprint":
-            stage = "after_sprint_race"
-
-        if stage == "after_qualifying":
-            raise ValueError(
-                f"Provisional qualifying prediction model cannot be executed for stage 'after_qualifying'. "
-                f"Stage 'after_qualifying' strictly requires actual observed qualifying results."
-            )
-
-        train_rounds = [r for r in range(1, target_round)]
-        if target_round <= 1 or not train_rounds:
-            raise ValueError(
-                f"Cannot generate qualifying prediction for Round {target_round} ({track_name} {year}): "
-                f"No prior same-season historical rounds exist to train qualifying models. "
-                f"The qualifying prediction pipeline requires at least 1 completed round."
-            )
-        races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
-        sessions_by_round = self.data_loader.load_all_practice_sessions(year, train_rounds)
-
-        train_features = self.feature_engineer.build_training_dataset(
-            races_df=races_df,
-            qualis_df=qualis_df,
-            practice_sessions_by_round=sessions_by_round,
-            train_rounds=train_rounds,
-            stage=stage,
-        )
-
-        # Preserve historical QualifyingPosition/GridPosition as supervised target y
-        # since stage-masked training features hide QualifyingPosition/GridPosition at pre-qualifying stages.
-        fallback_grid_pos = float(self.feature_engineer.expected_grid_size)
-        quali_target_map = {}
-        if races_df is not None and not races_df.empty and "Round" in races_df.columns and "Abbreviation" in races_df.columns:
-            r_norm = races_df.copy()
-            r_norm["Abbreviation"] = normalize_driver_series(r_norm["Abbreviation"])
-            for _, row in r_norm.iterrows():
-                gp = pd.to_numeric(row.get("GridPosition"), errors="coerce")
-                if pd.notna(gp):
-                    quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(gp) if gp > 0 else fallback_grid_pos
-        if qualis_df is not None and not qualis_df.empty and "Round" in qualis_df.columns and "Abbreviation" in qualis_df.columns:
-            q_norm = qualis_df.copy()
-            q_norm["Abbreviation"] = normalize_driver_series(q_norm["Abbreviation"])
-            pos_col = "Position" if "Position" in q_norm.columns else "QualifyingPosition"
-            if pos_col in q_norm.columns:
-                for _, row in q_norm.iterrows():
-                    qp = pd.to_numeric(row.get(pos_col), errors="coerce")
-                    if pd.notna(qp):
-                        quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(qp)
-
-        train_features["TargetQualifyingPosition"] = [
-            quali_target_map.get((int(r_val), drv), fallback_grid_pos)
-            for r_val, drv in zip(train_features["Round"], train_features["Abbreviation"])
-        ]
-
-        quali_feature_cols = [
-            "practice_gap_pct", "practice_rank", "practice_laps_norm",
-            "fp1_gap_pct", "fp2_gap_pct", "fp3_gap_pct",
-            "driver_quali_ewma", "driver_finish_ewma", "driver_dnf_rate", "recent_grid",
-            "avg_grid", "recent_finish", "avg_finish", "team_finish_ewma", "team_points_rate",
-            "team_avg_finish", "sprint_quali_pos", "sprint_finish_pos", "sprint_pos_delta",
-            "driver_teammate_h2h_ratio"
-        ]
-
-        weekend_sessions = self.data_loader.load_weekend_sessions(
-            track_key=track_key_clean,
+        """Delegate provisional qualifying prediction to QualifyingPredictor."""
+        self.qualifying_predictor.output_dir = self.output_dir
+        self.qualifying_predictor.data_loader = self.data_loader
+        return self.qualifying_predictor.predict(
+            track_key=track_key,
             year=year,
             stage=stage,
-            round_num=target_round,
-            historical_rounds=tracks
+            round_num=round_num,
         )
-
-        from apexgrid.data.roster_resolver import RosterResolver
-        expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
-        roster_resolver = RosterResolver(self.root_dir)
-        roster_df = roster_resolver.resolve_roster(
-            year=year,
-            round_num=target_round,
-            track_id=track_key_clean,
-            stage=stage,
-            weekend_sessions=weekend_sessions,
-            season_races_df=races_df,
-            season_qualis_df=qualis_df,
-            expected_grid_size=expected_grid_size,
-        )
-        drivers = roster_df["Abbreviation"].tolist()
-        team_map = roster_df.set_index("Abbreviation")["TeamName"].to_dict()
-        driver_teams_df = roster_df[["Abbreviation", "TeamName"]].copy()
-
-        p_feats = build_practice_features(weekend_sessions, drivers)
-        sq_feats = build_sprint_qualifying_features(weekend_sessions.get("sprint_qualifying"), drivers)
-        sr_feats = build_sprint_race_features(weekend_sessions.get("sprint_race"), drivers)
-        if races_df is None or races_df.empty:
-            raise MissingSessionTelemetryError(year=year, round_num=target_round)
-
-        dform, tform = build_season_form(target_round, races_df, qualis_df, alpha=0.3)
-        tm_h2h = compute_rolling_teammate_h2h(
-            races_df[races_df["Round"] < target_round],
-            driver_teams_df
-        )
-
-        target_rows = []
-        for drv in drivers:
-            team = team_map.get(drv, "Unknown")
-            pf = p_feats[p_feats["Abbreviation"] == drv].iloc[0].to_dict() if not p_feats[p_feats["Abbreviation"] == drv].empty else {}
-            sqf = sq_feats[sq_feats["Abbreviation"] == drv].iloc[0].to_dict() if not sq_feats[sq_feats["Abbreviation"] == drv].empty else {}
-            srf = sr_feats[sr_feats["Abbreviation"] == drv].iloc[0].to_dict() if not sr_feats[sr_feats["Abbreviation"] == drv].empty else {}
-            dfv = dform.get(drv, {})
-            tfv = tform.get(team, {})
-
-            target_rows.append({
-                "Abbreviation": drv,
-                "TeamName": team,
-                "practice_gap_pct": pf.get("practice_gap_pct", np.nan),
-                "practice_rank": pf.get("practice_rank", np.nan),
-                "practice_laps_norm": pf.get("practice_laps_norm", 0.0),
-                "fp1_gap_pct": pf.get("fp1_gap_pct", np.nan),
-                "fp2_gap_pct": pf.get("fp2_gap_pct", np.nan),
-                "fp3_gap_pct": pf.get("fp3_gap_pct", np.nan),
-                "driver_quali_ewma": dfv.get("driver_quali_ewma", 12.0),
-                "driver_finish_ewma": dfv.get("driver_finish_ewma", 12.0),
-                "driver_dnf_rate": dfv.get("driver_dnf_rate", 0.0),
-                "recent_grid": dfv.get("recent_grid", 12.0),
-                "avg_grid": dfv.get("avg_grid", 12.0),
-                "recent_finish": dfv.get("recent_finish", 12.0),
-                "avg_finish": dfv.get("avg_finish", 12.0),
-                "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
-                "team_points_rate": tfv.get("team_points_rate", 0.0),
-                "team_avg_finish": tfv.get("team_avg_finish", 12.0),
-                "sprint_quali_pos": sqf.get("sprint_quali_pos", np.nan),
-                "sprint_finish_pos": srf.get("sprint_finish_pos", np.nan),
-                "sprint_pos_delta": srf.get("sprint_pos_delta", np.nan),
-                "driver_teammate_h2h_ratio": tm_h2h.get(drv, 0.50)
-            })
-
-        target_df = apply_stage_feature_mask(pd.DataFrame(target_rows), stage)
-        if target_df.empty:
-            raise ValueError(
-                f"Cannot generate provisional qualifying prediction for {track_name} {year} "
-                f"(Round {target_round}): no target roster rows were resolved."
-            )
-
-        # Walk-forward validation over prior rounds (Rounds 4 .. target_round - 1)
-        val_rounds = [r for r in train_rounds if r >= 4]
-        rf_res, xgb_res, ridge_res, actuals = [], [], [], []
-
-        models_cfg = self.model_config.get("models", {})
-        rf_cfg = models_cfg.get("random_forest", {})
-        xgb_cfg = models_cfg.get("xgboost", {})
-        seed = int(self.model_config.get("random_seed", 42))
-
-        for r in val_rounds:
-            tr = train_features[train_features["Round"] < r]
-            te = train_features[train_features["Round"] == r]
-            if tr.empty or te.empty:
-                missing_part = "training" if tr.empty else "validation"
-                raise ValueError(
-                    f"Cannot run chronological qualifying validation for Round {r}: "
-                    f"{missing_part} fold is empty. Required historical race-result data is missing "
-                    f"or unusable; collect the completed prior rounds before retrying."
-                )
-            imp = create_feature_imputer(strategy="median")
-            X_tr = imp.fit_transform(tr[quali_feature_cols])
-            X_te = imp.transform(te[quali_feature_cols])
-            y_tr = tr["TargetQualifyingPosition"].values
-            y_te = te["TargetQualifyingPosition"].values
-
-            rf = RandomForestRegressor(
-                n_estimators=int(rf_cfg.get("n_estimators", 500)),
-                max_depth=rf_cfg.get("max_depth", 8),
-                min_samples_leaf=int(rf_cfg.get("min_samples_leaf", 2)),
-                random_state=seed,
-                n_jobs=int(rf_cfg.get("n_jobs", -1)),
-            )
-            rf.fit(X_tr, y_tr)
-            p_rf = rf.predict(X_te)
-
-            model_xgb = xgb.XGBRegressor(
-                n_estimators=int(xgb_cfg.get("n_estimators", 250)),
-                max_depth=int(xgb_cfg.get("max_depth", 3)),
-                learning_rate=float(xgb_cfg.get("learning_rate", 0.015)),
-                subsample=float(xgb_cfg.get("subsample", 0.8)),
-                colsample_bytree=float(xgb_cfg.get("colsample_bytree", 0.8)),
-                min_child_weight=int(xgb_cfg.get("min_child_weight", 2)),
-                reg_alpha=float(xgb_cfg.get("reg_alpha", 1.0)),
-                reg_lambda=float(xgb_cfg.get("reg_lambda", 2.0)),
-                random_state=seed,
-                objective=xgb_cfg.get("objective", "reg:squarederror"),
-            )
-            model_xgb.fit(X_tr, y_tr)
-            p_xgb = model_xgb.predict(X_te)
-
-            ridge_fold = self.model_trainer.fit_ridge(X_tr, y_tr)
-            p_ridge = ridge_fold.predict(X_te)
-
-            rf_res.extend(p_rf)
-            xgb_res.extend(p_xgb)
-            ridge_res.extend(p_ridge)
-            actuals.extend(y_te)
-
-        team_residuals: Dict[str, np.ndarray] = {}
-        if val_rounds and len(actuals) > 0:
-            actuals_arr = np.array(actuals)
-            ens_arr = 0.40 * np.array(rf_res) + 0.30 * np.array(xgb_res) + 0.30 * np.array(ridge_res)
-            mae = float(mean_absolute_error(actuals_arr, ens_arr))
-            residuals = actuals_arr - ens_arr
-            sigma = float(median_abs_deviation(residuals) * 1.4826)
-            corr, _ = spearmanr(actuals_arr, ens_arr)
-            calibration_source = "walk_forward_oof"
-        else:
-            # Early season (Rounds 2-3): Fewer than 4 completed rounds, so walk-forward splits are unavailable.
-            # Use conservative prior fallback_sigma and keep team_residuals empty to prevent in-sample leakage.
-            fallback_sigma = float(self.model_config.get("monte_carlo", {}).get("fallback_sigma", 2.85))
-            sigma = fallback_sigma
-            mae = None
-            corr = None
-            calibration_source = "prior_fallback"
-            logger.info(
-                f"Early-season qualifying calibration (Round {target_round}): Walk-forward validation unavailable "
-                f"({len(train_rounds)} rounds < 4). Using prior fallback_sigma={sigma:.2f} with empty team_residuals."
-            )
-
-        # Train final models on all prior season data
-        imp_full = create_feature_imputer(strategy="median")
-        X_tr_full = imp_full.fit_transform(train_features[quali_feature_cols])
-        y_tr_full = train_features["TargetQualifyingPosition"].values
-        X_tgt = imp_full.transform(target_df[quali_feature_cols])
-
-        rf_final = RandomForestRegressor(
-            n_estimators=int(rf_cfg.get("n_estimators", 500)),
-            max_depth=rf_cfg.get("max_depth", 8),
-            min_samples_leaf=int(rf_cfg.get("min_samples_leaf", 2)),
-            random_state=seed,
-            n_jobs=int(rf_cfg.get("n_jobs", -1)),
-        )
-        rf_final.fit(X_tr_full, y_tr_full)
-        p_rf_final = rf_final.predict(X_tgt)
-
-        xgb_final = xgb.XGBRegressor(
-            n_estimators=int(xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250))),
-            max_depth=int(xgb_cfg.get("max_depth", 3)),
-            learning_rate=float(xgb_cfg.get("learning_rate", 0.015)),
-            subsample=float(xgb_cfg.get("subsample", 0.8)),
-            colsample_bytree=float(xgb_cfg.get("colsample_bytree", 0.8)),
-            min_child_weight=int(xgb_cfg.get("min_child_weight", 2)),
-            reg_alpha=float(xgb_cfg.get("reg_alpha", 1.0)),
-            reg_lambda=float(xgb_cfg.get("reg_lambda", 2.0)),
-            random_state=seed,
-            objective=xgb_cfg.get("objective", "reg:squarederror"),
-        )
-        xgb_final.fit(X_tr_full, y_tr_full)
-        p_xgb_final = xgb_final.predict(X_tgt)
-
-        ridge_final = self.model_trainer.fit_ridge(X_tr_full, y_tr_full)
-        p_ridge_final = ridge_final.predict(X_tgt)
-
-        scores = 0.40 * p_rf_final + 0.30 * p_xgb_final + 0.30 * p_ridge_final
-        logger.info("Qualifying ensemble weights: 40% RF / 30% XGB / 30% Ridge")
-
-        # Monte Carlo Simulation
-        rng = np.random.default_rng(seed)
-        n_sims = int(self.model_config.get("monte_carlo", {}).get("default_simulations", 10000))
-        n_drivers = len(target_df)
-        sim_scores = np.empty((n_sims, n_drivers))
-        for i in range(n_sims):
-            noise = rng.normal(0, sigma, n_drivers)
-            sim_scores[i] = scores + noise
-
-        sim_ranks = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
-
-        target_df = target_df.reset_index(drop=True)
-        res_rows = []
-        for idx, row in target_df.iterrows():
-            ranks = sim_ranks[:, idx]
-            res_rows.append({
-                "Abbreviation": row["Abbreviation"],
-                "TeamName": row["TeamName"],
-                "ExpectedQualifyingPosition": round(float(ranks.mean()), 2),
-                "MedianPosition": int(np.median(ranks)),
-                "PoleProbability": round(float(np.mean(ranks == 1) * 100), 1),
-                "Top3Probability": round(float(np.mean(ranks <= 3) * 100), 1),
-                "Top5Probability": round(float(np.mean(ranks <= 5) * 100), 1),
-                "P5": int(np.percentile(ranks, 5)),
-                "P95": int(np.percentile(ranks, 95)),
-                "DeterministicScore": round(float(scores[idx]), 2),
-            })
-
-        res_df = pd.DataFrame(res_rows).sort_values("ExpectedQualifyingPosition").reset_index(drop=True)
-        res_df["PredictedPosition"] = np.arange(1, len(res_df) + 1)
-
-        track_output_dir = self.output_dir / track_key_clean
-        track_output_dir.mkdir(parents=True, exist_ok=True)
-
-        pred_csv = track_output_dir / f"{track_key_clean}_{year}_qualifying_predictions.csv"
-        res_df.to_csv(pred_csv, index=False)
-        logger.info(f"Saved qualifying predictions to: {pred_csv}")
-
-        top3_report = track_output_dir / f"{track_key_clean}_{year}_qualifying_top3_report.md"
-        self._write_qualifying_top3_report(
-            report_path=top3_report,
-            track_name=track_name,
-            year=year,
-            stage=stage,
-            target_round=target_round,
-            res_df=res_df,
-            mae=mae,
-            sigma=sigma,
-            spearman=corr
-        )
-        logger.info(f"Saved Top 3 qualifying report to: {top3_report}")
-
-        return {
-            "track_key": track_key_clean,
-            "track_name": track_name,
-            "year": year,
-            "stage": stage,
-            "target_round": target_round,
-            "selected_model": "Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)",
-            "selected_mae": mae,
-            "spearman": corr,
-            "calibrated_sigma": sigma,
-            "calibration_source": calibration_source,
-            "team_residuals": team_residuals,
-            "predictions": res_df,
-            "top3": res_df.iloc[:3].copy(),
-            "output_dir": str(track_output_dir)
-        }
 
     def _audit_prediction_integrity(
         self,
@@ -1342,190 +1001,20 @@ class RacePredictionPipeline:
         penalties: Dict[str, int],
         sim_results: pd.DataFrame,
         comp_df: pd.DataFrame,
-        sim_meta: Dict[str, Any]
-    ):
-        """Generates a clean markdown report of the prediction outcomes."""
-        top_driver = sim_results.iloc[0]["Abbreviation"]
-        top_prob = sim_results.iloc[0]["WinProbability"]
-        title_name = track_name if track_name.endswith("Grand Prix") else f"{track_name} Grand Prix"
-        is_oos = sim_meta.get("is_out_of_sample", True)
-
-        lines = [
-            f"# F1 {year} {title_name} — Race Prediction Report",
-            f"**Round**: {target_round} | **Stage**: `{stage}` | **Simulations**: {sim_meta.get('n_simulations', 25000):,}",
-            f"**Selected Model**: **{sim_meta.get('selected_model', 'N/A')}**",
-            f"**Selection Method**: {sim_meta.get('selection_method', 'Chronological Walk-Forward Validation')}",
-        ]
-        if sim_meta.get("validation_status") in {"WEEKEND_ONLY_ANALYTICAL", "WEEKEND_ONLY_ML"}:
-            lines.append("**Validation Status**: Active Weekend Telemetry (Analytical Scorer, Zero Historical Season Form)")
-        elif is_oos:
-            lines.append(f"**Walk-Forward Out-of-Sample MAE**: {sim_meta.get('selected_mae', 'N/A')}")
-        else:
-            lines.append(f"**Walk-Forward Out-of-Sample MAE**: *UNAVAILABLE* (Insufficient rounds for walk-forward evaluation)")
-            lines.append(f"**In-Sample Training Fit Baseline (Non-Validation)**: {sim_meta.get('selected_mae', 'N/A')}")
-
-        lines.extend([
-            f"**Predicted Winner**: **{top_driver}** ({top_prob}% win probability)",
-            "",
-            "## Grid Penalties Applied",
-        ])
-
-        if penalties:
-            for drv, pen in penalties.items():
-                lines.append(f"- **{drv}**: +{pen} grid places")
-        else:
-            lines.append("- No grid penalties applied for this event.")
-
-        lines.extend([
-            "",
-            "## Predicted Finishing Order & Probabilities",
-            "",
-            "| Pos | Driver | Team | Grid | Exp. Finish | Median | Win % | Podium % | Top 5 % | Points % | P5-P95 Range |",
-            "|:---:|:------:|:-----|:----:|:-----------:|:------:|:-----:|:--------:|:-------:|:--------:|:------------:|",
-        ])
-
-        for _, row in sim_results.iterrows():
-            raw_pos = row.get("PredictedPosition")
-            pos = str(int(raw_pos)) if pd.notna(raw_pos) else str(row.get("StartingGridStatus", "-"))
-            drv = row["Abbreviation"]
-            team = row["TeamName"]
-            grid_raw = row.get("ActualStartingGrid")
-            raw_pit = row.get("is_pit_lane_start", 0)
-            is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
-            if is_pit:
-                grid = "PL"
-            elif pd.notna(grid_raw):
-                grid = str(int(round(float(grid_raw))))
-            else:
-                grid = "-"
-            exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
-            med = str(int(row["MedianFinish"])) if pd.notna(row.get("MedianFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%"
-            pod = f"{row['Top3Probability']:.1f}%"
-            top5 = f"{row['Top5Probability']:.1f}%"
-            pts = f"{row['PointsProbability']:.1f}%"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
-
-            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {med} | {win} | {pod} | {top5} | {pts} | {rng} |")
-
-        if sim_meta.get("validation_status") in {"WEEKEND_ONLY_ANALYTICAL", "WEEKEND_ONLY_ML"}:
-            lines.extend([
-                "",
-                "## Active Weekend Telemetry Model (Analytical Scorer)",
-                "",
-                "> [!NOTE]",
-                "> This forecast was generated in Weekend-Only mode using active track session telemetry (FP1–FP3, Sprint, Qualifying) with the analytical weekend pace and grid scorer, without prior-season historical rolling form.",
-            ])
-        elif is_oos:
-            lines.extend([
-                "",
-                "## Chronological Walk-Forward Model Comparison (Out-of-Sample)",
-                "",
-                "| Model Configuration | MAE | MedAE | RMSE | Spearman |",
-                "|:--------------------|:---:|:-----:|:----:|:--------:|",
-            ])
-        else:
-            lines.extend([
-                "",
-                "## Model Comparison — In-Sample Training Fit Baseline (Validation Unavailable)",
-                "",
-                "> [!NOTE]",
-                "> Insufficient historical rounds exist prior to this event to construct genuine chronological out-of-sample walk-forward validation splits. The metrics below represent in-sample training fit baselines, not out-of-sample validation.",
-                "",
-                "| Model Configuration | In-Sample MAE | MedAE | RMSE | Spearman |",
-                "|:--------------------|:-------------:|:-----:|:----:|:--------:|",
-            ])
-
-        for _, row in comp_df.iterrows():
-            lines.append(
-                f"| {row['model_name']} | "
-                f"{_format_optional_metric(row.get('mae'))} | "
-                f"{_format_optional_metric(row.get('medae'))} | "
-                f"{_format_optional_metric(row.get('rmse'))} | "
-                f"{_format_optional_metric(row.get('spearman'))} |"
-            )
-
-        lines.extend([
-            "",
-            "## Simulation Parameters",
-            f"- **Uncertainty Calibration (Pace σ)**: {sim_meta.get('calibrated_sigma', 'N/A')}",
-            f"- **Empirical DNF Risk**: {sim_meta.get('empirical_dnf_prob', 'N/A')}",
-            f"- **Random Seed**: {self.model_config.get('random_seed', 42)}",
-        ])
-
-        if "RecommendedStrategy" in sim_results.columns:
-            lines.extend([
-                "",
-                "## Strategic & Environmental Intelligence",
-                f"- **Circuit Safety Car Probability**: {sim_meta.get('p_safety_car', 'N/A')}",
-                f"- **Forecast Rain Probability**: {sim_meta.get('rain_probability', 'N/A')}",
-                "",
-                "| Driver | Recommended Strategy | Stops | Delta to Alt (s) |",
-                "|:------:|:--------------------:|:-----:|:----------------:|",
-            ])
-            for _, r in sim_results.head(10).iterrows():
-                lines.append(
-                    f"| **{r['Abbreviation']}** | {r.get('RecommendedStrategy', '1-Stop')} | "
-                    f"{r.get('OptimalStops', 1)} | "
-                    f"{_format_optional_metric(r.get('StrategyDeltaSec', 0.0), 1)}s |"
-                )
-
-        lines.extend([
-            "",
-            "---",
-            "*Report generated by ApexGrid — Predicting the Race Beyond the Grid (Zero Data Leakage).*"
-        ])
-
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-
-    def _write_qualifying_top3_report(
-        self,
-        report_path: Path,
-        track_name: str,
-        year: int,
-        stage: str,
-        target_round: int,
-        res_df: pd.DataFrame,
-        mae: float,
-        sigma: float,
-        spearman: float,
-    ):
-        """Generates a dedicated markdown report displaying exclusively the Top 3 for Race Qualifying."""
-        top3_df = res_df.iloc[:3]
-        title_name = track_name if track_name.endswith("Grand Prix") else f"{track_name} Grand Prix"
-        lines = [
-            f"# F1 {year} {title_name} — Race Qualifying Top 3 Prediction",
-            f"**Round**: {target_round} | **Stage**: `{stage}` | **Simulations**: 25,000",
-            f"**Selected Model**: **Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)**",
-            f"**Validation**: Chronological Walk-Forward (Rounds 4–{target_round-1}) | "
-            f"**MAE**: {_format_optional_metric(mae, 4)} | "
-            f"**Spearman**: {_format_optional_metric(spearman, 4)}",
-            f"**Residual Pace σ**: {_format_optional_metric(sigma, 4)}",
-            "",
-            "## Race Qualifying — Predicted Top 3",
-            "",
-            "| Pos | Driver | Team | Expected Quali Pos | Pole % | Top 3 % | Top 5 % | Range (P5-P95) |",
-            "|:---:|:------:|:-----|:------------------:|:------:|:-------:|:-------:|:--------------:|",
-        ]
-        for _, row in top3_df.iterrows():
-            pos = int(row["PredictedPosition"])
-            drv = row["Abbreviation"]
-            team = row["TeamName"]
-            exp = f"{row['ExpectedQualifyingPosition']:.2f}"
-            pole = f"{row['PoleProbability']:.1f}%"
-            top3 = f"{row['Top3Probability']:.1f}%"
-            top5 = f"{row['Top5Probability']:.1f}%"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}"
-            lines.append(f"| {pos} | **{drv}** | {team} | {exp} | {pole} | {top3} | {top5} | {rng} |")
-
-        lines.extend([
-            "",
-            "---",
-            "*Report generated by ApexGrid — Predicting the Race Beyond the Grid (Zero Data Leakage).*"
-        ])
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        sim_meta: Dict[str, Any],
+    ) -> None:
+        """Delegate Markdown race report generation to PredictionReportWriter."""
+        self.report_writer.write_markdown_report(
+            report_path=report_path,
+            track_name=track_name,
+            year=year,
+            stage=stage,
+            target_round=target_round,
+            penalties=penalties,
+            sim_results=sim_results,
+            comp_df=comp_df,
+            sim_meta=sim_meta,
+        )
 
     def _write_race_top3_report(
         self,
@@ -1537,53 +1026,20 @@ class RacePredictionPipeline:
         penalties: Dict[str, int],
         sim_results: pd.DataFrame,
         comp_df: pd.DataFrame,
-        sim_meta: Dict[str, Any]
-    ):
-        """Generates a dedicated markdown report displaying exclusively the Top 3 for Grand Prix Race."""
-        top3_df = sim_results.iloc[:3]
-        title_name = track_name if track_name.endswith("Grand Prix") else f"{track_name} Grand Prix"
-        mae_display = "N/A (Active Weekend Telemetry)" if sim_meta.get("validation_status") in {"WEEKEND_ONLY_ANALYTICAL", "WEEKEND_ONLY_ML"} else sim_meta.get("selected_mae", "N/A")
-        lines = [
-            f"# F1 {year} {title_name} — Race Top 3 Prediction",
-            f"**Round**: {target_round} | **Stage**: `{stage}` | **Simulations**: {sim_meta.get('n_simulations', 25000):,}",
-            f"**Selected Model**: **{sim_meta.get('selected_model', 'N/A')}**",
-            f"**Selection Method**: {sim_meta.get('selection_method', 'Chronological Walk-Forward Validation')}",
-            f"**Selected MAE**: {mae_display}",
-            f"**Uncertainty Pace σ**: {sim_meta.get('calibrated_sigma', 'N/A')} | **DNF Hazard Rate**: {sim_meta.get('empirical_dnf_prob', 'N/A')}",
-            "",
-            "## Grand Prix Race — Predicted Top 3",
-            "",
-            "| Pos | Driver | Team | Grid | Exp. Finish | Win % | Podium % | Points % | Range (P5-P95) |",
-            "|:---:|:------:|:-----|:----:|:-----------:|:-----:|:--------:|:--------:|:--------------:|",
-        ]
-        for _, row in top3_df.iterrows():
-            raw_pos = row.get("PredictedPosition")
-            pos = str(int(raw_pos)) if pd.notna(raw_pos) else str(row.get("StartingGridStatus", "-"))
-            drv = row["Abbreviation"]
-            team = row["TeamName"]
-            grid_raw = row.get("ActualStartingGrid")
-            raw_pit = row.get("is_pit_lane_start", 0)
-            is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
-            if is_pit:
-                grid = "PL"
-            elif pd.notna(grid_raw):
-                grid = str(int(round(float(grid_raw))))
-            else:
-                grid = "-"
-            exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%"
-            pod = f"{row['Top3Probability']:.1f}%"
-            pts = f"{row['PointsProbability']:.1f}%"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
-            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {win} | {pod} | {pts} | {rng} |")
-
-        lines.extend([
-            "",
-            "---",
-            "*Report generated by ApexGrid — Predicting the Race Beyond the Grid (Zero Data Leakage).*"
-        ])
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        sim_meta: Dict[str, Any],
+    ) -> None:
+        """Delegate Top 3 race report generation to PredictionReportWriter."""
+        self.report_writer.write_race_top3_report(
+            report_path=report_path,
+            track_name=track_name,
+            year=year,
+            stage=stage,
+            target_round=target_round,
+            penalties=penalties,
+            sim_results=sim_results,
+            comp_df=comp_df,
+            sim_meta=sim_meta,
+        )
 
     def _write_race_top10_report(
         self,
@@ -1595,145 +1051,24 @@ class RacePredictionPipeline:
         penalties: Dict[str, int],
         sim_results: pd.DataFrame,
         comp_df: pd.DataFrame,
-        sim_meta: Dict[str, Any]
-    ):
-        """Generates a dedicated markdown report displaying exclusively the Top 10 for Grand Prix Race."""
-        top10_df = sim_results.iloc[:10]
-        title_name = track_name if track_name.endswith("Grand Prix") else f"{track_name} Grand Prix"
-        mae_display = "N/A (Active Weekend Telemetry)" if sim_meta.get("validation_status") in {"WEEKEND_ONLY_ANALYTICAL", "WEEKEND_ONLY_ML"} else sim_meta.get("selected_mae", "N/A")
-        lines = [
-            f"# F1 {year} {title_name} — Race Top 10 Prediction",
-            f"**Round**: {target_round} | **Stage**: `{stage}` | **Simulations**: {sim_meta.get('n_simulations', 25000):,}",
-            f"**Selected Model**: **{sim_meta.get('selected_model', 'N/A')}**",
-            f"**Selection Method**: {sim_meta.get('selection_method', 'Chronological Walk-Forward Validation')}",
-            f"**Selected MAE**: {mae_display}",
-            f"**Uncertainty Pace σ**: {sim_meta.get('calibrated_sigma', 'N/A')} | **DNF Hazard Rate**: {sim_meta.get('empirical_dnf_prob', 'N/A')}",
-            "",
-            "## Grand Prix Race — Predicted Top 10 Points Finishers",
-            "",
-            "| Pos | Driver | Team | Grid | Exp. Finish | Win % | Podium % | Top 5 % | Points % | Range (P5-P95) |",
-            "|:---:|:------:|:-----|:----:|:-----------:|:-----:|:--------:|:-------:|:--------:|:--------------:|",
-        ]
-        for _, row in top10_df.iterrows():
-            raw_pos = row.get("PredictedPosition")
-            pos = str(int(raw_pos)) if pd.notna(raw_pos) else str(row.get("StartingGridStatus", "-"))
-            drv = row["Abbreviation"]
-            team = row["TeamName"]
-            grid_raw = row.get("ActualStartingGrid")
-            raw_pit = row.get("is_pit_lane_start", 0)
-            is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
-            if is_pit:
-                grid = "PL"
-            elif pd.notna(grid_raw):
-                grid = str(int(round(float(grid_raw))))
-            else:
-                grid = "-"
-            exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%"
-            pod = f"{row['Top3Probability']:.1f}%"
-            top5 = f"{row['Top5Probability']:.1f}%"
-            pts = f"{row['PointsProbability']:.1f}%"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
-            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {win} | {pod} | {top5} | {pts} | {rng} |")
-
-        lines.extend([
-            "",
-            "---",
-            "*Report generated by ApexGrid — Predicting the Race Beyond the Grid (Zero Data Leakage).*"
-        ])
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
+        sim_meta: Dict[str, Any],
+    ) -> None:
+        """Delegate Top 10 race report generation to PredictionReportWriter."""
+        self.report_writer.write_race_top10_report(
+            report_path=report_path,
+            track_name=track_name,
+            year=year,
+            stage=stage,
+            target_round=target_round,
+            penalties=penalties,
+            sim_results=sim_results,
+            comp_df=comp_df,
+            sim_meta=sim_meta,
+        )
 
     def _evaluate_race_predictions(self, sim_results: pd.DataFrame, actual_race_df: pd.DataFrame) -> Dict[str, Any]:
-        """
-        Calculates out-of-sample evaluation metrics comparing predictions against actual race finish.
-        Preserves classified-finisher MAE and rank correlation metrics, while evaluating
-        DNF retirements separately (DNF Brier score, classification metrics) and handling
-        DNS non-starters distinctly from in-race retirements.
-        """
-        from scipy.stats import spearmanr
-        act = actual_race_df.copy()
-        pos_col = "Position" if "Position" in act.columns else "ActualFinish"
-        status_col = "Status" if "Status" in act.columns else "RaceStatus"
-
-        act["NumericFinish"] = pd.to_numeric(act[pos_col], errors="coerce")
-        act["RawStatus"] = act[status_col].astype(str).str.strip() if status_col in act.columns else ""
-
-        # Identify DNS (did not start / withdrew) vs classified finishers vs DNF retirements
-        is_dns = act["RawStatus"].str.lower().isin(["did not start", "withdrew", "not started"]) | (act[pos_col].astype(str).str.strip().str.upper() == "W")
-        is_classified = act["NumericFinish"].notna()
-        is_dnf = (~is_dns) & (~is_classified)
-
-        merged = pd.merge(
-            sim_results,
-            act[["Abbreviation", "NumericFinish", "RawStatus"] + [c for c in ["Points"] if c in act.columns]],
-            on="Abbreviation"
-        )
-        merged["IsDNS"] = merged["RawStatus"].str.lower().isin(["did not start", "withdrew", "not started"]) | (merged["RawStatus"].str.upper() == "W")
-        merged["IsClassified"] = merged["NumericFinish"].notna()
-        merged["IsDNF"] = (~merged["IsDNS"]) & (~merged["IsClassified"])
-
-        starters = merged[~merged["IsDNS"]].copy()
-        classified = merged[merged["IsClassified"]].copy().sort_values("NumericFinish").reset_index(drop=True)
-        retirements = merged[merged["IsDNF"]].copy()
-        dns_drivers = merged[merged["IsDNS"]].copy()
-
-        # Finishing position metrics for classified finishers
-        if not classified.empty:
-            mae_exp = float(np.mean(np.abs(classified["ExpectedFinish"] - classified["NumericFinish"])))
-            mae_pred = float(np.mean(np.abs(classified["PredictedPosition"] - classified["NumericFinish"])))
-            spearman_stat = float(spearmanr(classified["ExpectedFinish"], classified["NumericFinish"]).statistic)
-            top1_act = set(classified.sort_values("NumericFinish").head(1)["Abbreviation"])
-            top3_act = set(classified.sort_values("NumericFinish").head(3)["Abbreviation"])
-            top5_act = set(classified.sort_values("NumericFinish").head(5)["Abbreviation"])
-            top10_act = set(classified.sort_values("NumericFinish").head(10)["Abbreviation"])
-        else:
-            mae_exp, mae_pred, spearman_stat = np.nan, np.nan, np.nan
-            top1_act, top3_act, top5_act, top10_act = set(), set(), set(), set()
-
-        top1_pred = set(sim_results.sort_values("PredictedPosition").head(1)["Abbreviation"])
-        top3_pred = set(sim_results.sort_values("PredictedPosition").head(3)["Abbreviation"])
-        top5_pred = set(sim_results.sort_values("PredictedPosition").head(5)["Abbreviation"])
-        top10_pred = set(sim_results.sort_values("PredictedPosition").head(10)["Abbreviation"])
-
-        # Multi-driver podium Brier score on classified finishers
-        if not classified.empty:
-            y_true_podium = (classified["NumericFinish"] <= 3).astype(int)
-            p_pred_podium = classified["Top3Probability"] / 100.0
-            brier_podium = float(np.mean((p_pred_podium - y_true_podium) ** 2))
-        else:
-            brier_podium = np.nan
-
-        # DNF evaluation metrics across all race starters (excluding DNS)
-        dnf_brier_score = np.nan
-        dnf_accuracy = np.nan
-        if not starters.empty and "DNFProbability" in starters.columns:
-            p_pred_dnf = starters["DNFProbability"] / 100.0
-            y_actual_dnf = starters["IsDNF"].astype(int)
-            dnf_brier_score = float(np.mean((p_pred_dnf - y_actual_dnf) ** 2))
-            dnf_accuracy = float(np.mean((p_pred_dnf >= 0.5) == y_actual_dnf))
-
-        # Check for top-predicted drivers who suffered retirements
-        retiring_top_predicted = retirements[retirements["PredictedPosition"] <= 3]["Abbreviation"].tolist()
-
-        return {
-            "mae_expected": mae_exp,
-            "mae_predicted": mae_pred,
-            "spearman_rank_corr": spearman_stat,
-            "top1_overlap": len(top1_pred & top1_act),
-            "top3_overlap": len(top3_pred & top3_act),
-            "top5_overlap": len(top5_pred & top5_act),
-            "top10_overlap": len(top10_pred & top10_act),
-            "podium_brier_score": brier_podium,
-            "dnf_brier_score": dnf_brier_score,
-            "dnf_accuracy": dnf_accuracy,
-            "starters_count": len(starters),
-            "classified_count": len(classified),
-            "retirements_count": len(retirements),
-            "dns_count": len(dns_drivers),
-            "evaluated_drivers": len(merged),
-            "retiring_top_predicted": retiring_top_predicted,
-        }
+        """Delegate post-race evaluation metrics to PostRaceEvaluator."""
+        return self.post_race_evaluator.evaluate(sim_results, actual_race_df)
 
     def _write_post_race_evaluation_report(
         self,
@@ -1746,98 +1081,16 @@ class RacePredictionPipeline:
         metrics: Dict[str, Any],
         is_provisional_quali: bool,
         walk_forward_mae: Optional[float] = None,
-    ):
-        """Generates a dedicated markdown evaluation report comparing predicted vs actual race finish."""
-        title_name = track_name if track_name.endswith("Grand Prix") else f"{track_name} Grand Prix"
-        act = actual_race_df.copy()
-        pos_col = "Position" if "Position" in act.columns else "ActualFinish"
-        act["NumericFinish"] = pd.to_numeric(act[pos_col], errors="coerce")
-        act["RawPosition"] = act[pos_col].astype(str)
-        merged = pd.merge(
-            sim_results,
-            act[["Abbreviation", "NumericFinish", "RawPosition"] + [c for c in ["Status", "Points"] if c in act.columns]],
-            on="Abbreviation",
-            how="left"
+    ) -> None:
+        """Delegate post-race evaluation report generation to PredictionReportWriter."""
+        self.report_writer.write_post_race_evaluation_report(
+            report_path=report_path,
+            track_name=track_name,
+            year=year,
+            target_round=target_round,
+            sim_results=sim_results,
+            actual_race_df=actual_race_df,
+            metrics=metrics,
+            is_provisional_quali=is_provisional_quali,
+            walk_forward_mae=walk_forward_mae,
         )
-        # Sort classified by finish position first, then retirements/DNS
-        merged = merged.sort_values(by=["NumericFinish", "PredictedPosition"], na_position="last").reset_index(drop=True)
-
-        mae_exp_str = f"{metrics['mae_expected']:.4f}" if pd.notna(metrics.get("mae_expected")) else "N/A"
-        mae_pred_str = f"{metrics['mae_predicted']:.4f}" if pd.notna(metrics.get("mae_predicted")) else "N/A"
-        spearman_str = f"{metrics['spearman_rank_corr']:.4f}" if pd.notna(metrics.get("spearman_rank_corr")) else "N/A"
-        podium_brier_str = f"{metrics['podium_brier_score']:.4f}" if pd.notna(metrics.get("podium_brier_score")) else "N/A"
-        dnf_brier_str = f"{metrics['dnf_brier_score']:.4f}" if pd.notna(metrics.get("dnf_brier_score")) else "N/A"
-        dnf_acc_str = f"{metrics['dnf_accuracy']*100:.1f}%" if pd.notna(metrics.get("dnf_accuracy")) else "N/A"
-        retiring_top = ", ".join(metrics.get("retiring_top_predicted", [])) or "None"
-
-        lines = [
-            f"# F1 {year} {title_name} — Post-Race Prediction Evaluation Report",
-            f"**Round**: {target_round} | **Stage**: `post_race` | **Evaluated Drivers**: {metrics.get('evaluated_drivers', len(merged))}",
-            f"**Starters**: {metrics.get('starters_count', '-')} | **Classified**: {metrics.get('classified_count', '-')} | **Retirements (DNF)**: {metrics.get('retirements_count', '-')} | **Non-Starters (DNS)**: {metrics.get('dns_count', '-')}",
-            f"**Qualifying Source**: {'Provisional Fallback Model (Missing Real Quali)' if is_provisional_quali else 'Actual Observed Qualifying Session'}",
-            "",
-            "## Executive Summary & Out-of-Sample Scorecard",
-            "",
-            "| Evaluation Metric | Pipeline Prediction | Walk-Forward CV | Assessment |",
-            "|:---|:---:|:---:|:---|",
-            f"| **Mean Absolute Error (Classified Expected Finish)** | **{mae_exp_str}** | {f'{walk_forward_mae:.4f}' if walk_forward_mae is not None else 'N/A'} | {'Outperformed CV' if (walk_forward_mae is not None and pd.notna(metrics.get('mae_expected')) and metrics['mae_expected'] < walk_forward_mae) else 'Observed race MAE'} |",
-            f"| **Mean Absolute Error (Classified Predicted Pos)** | **{mae_pred_str}** | - | Ordinal integer delta |",
-            f"| **Spearman Rank Correlation (Classified)** | **{spearman_str}** | - | {'Strong positive ranking correlation' if pd.notna(metrics.get('spearman_rank_corr')) and metrics['spearman_rank_corr'] > 0.60 else 'Moderate correlation'} |",
-            f"| **Top 10 Points Scorers Hit Rate** | **{metrics.get('top10_overlap', 0)} / 10 ({metrics.get('top10_overlap', 0)*10:.1f}%)** | 70–80% | Points finishers accurately captured |",
-            f"| **Top 5 Set Overlap** | **{metrics.get('top5_overlap', 0)} / 5 ({metrics.get('top5_overlap', 0)*20:.1f}%)** | 40–60% | Top 5 bracket capture |",
-            f"| **Top 3 Exact Podium Set** | **{metrics.get('top3_overlap', 0)} / 3 ({metrics.get('top3_overlap', 0)/3*100:.1f}%)** | 20–33% | Podium finishers capture |",
-            f"| **Multi-Driver Podium Brier Score** | **{podium_brier_str}** | < 0.1500 | {'Calibrated probability distribution' if pd.notna(metrics.get('podium_brier_score')) and metrics['podium_brier_score'] < 0.15 else 'Uncalibrated'} |",
-            f"| **DNF Brier Score (Starters)** | **{dnf_brier_str}** | < 0.1800 | Reliability calibration |",
-            f"| **DNF Prediction Accuracy** | **{dnf_acc_str}** | > 85.0% | Retirement classification accuracy |",
-            f"| **Top-3 Predicted Retirements** | **{retiring_top}** | - | Impact of unpredicted mechanical/crash failures |",
-            "",
-            "## Driver-by-Driver Comparison (Actual Finish vs Prediction)",
-            "",
-            "| Actual Pos | Driver | Team | Grid | Predicted Pos | Exp. Finish | Win % | Podium % | Points % | DNF % | Delta | Status | Points |",
-            "|:---:|:------:|:-----|:----:|:-------------:|:-----------:|:-----:|:--------:|:--------:|:-----:|:-----:|:------:|:------:|",
-        ]
-
-        for _, r in merged.iterrows():
-            drv = r["Abbreviation"]
-            team = r["TeamName"]
-            grid_raw = r.get("ActualStartingGrid")
-            raw_pit = r.get("is_pit_lane_start", 0)
-            is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
-            if is_pit:
-                grid = "PL"
-            elif pd.notna(grid_raw):
-                grid = str(int(round(float(grid_raw))))
-            else:
-                grid = "-"
-            raw_pred_p = r.get("PredictedPosition")
-            pred_p = int(raw_pred_p) if pd.notna(raw_pred_p) else None
-            pred_str = f"P{pred_p}" if pred_p is not None else str(r.get("StartingGridStatus", "-"))
-            exp_f = f"{r['ExpectedFinish']:.2f}" if pd.notna(r.get("ExpectedFinish")) else "-"
-            win_p = f"{r['WinProbability']:.1f}%"
-            pod_p = f"{r['Top3Probability']:.1f}%"
-            pts_p = f"{r['PointsProbability']:.1f}%"
-            dnf_p = f"{r['DNFProbability']:.1f}%" if pd.notna(r.get("DNFProbability")) else "-"
-            status = str(r.get("Status", "Finished"))
-            pts = int(r.get("Points", 0)) if pd.notna(r.get("Points")) else 0
-
-            if pd.notna(r["NumericFinish"]):
-                act_p = int(r["NumericFinish"])
-                if pred_p is not None:
-                    delta = int(pred_p - act_p)
-                    delta_str = f"+{delta}" if delta > 0 else f"{delta}"
-                else:
-                    delta_str = "N/A"
-                act_str = str(act_p)
-            else:
-                act_str = r.get("RawPosition", "DNF")
-                delta_str = "N/A"
-
-            lines.append(f"| {act_str} | **{drv}** | {team} | {grid} | {pred_str} | {exp_f} | {win_p} | {pod_p} | {pts_p} | {dnf_p} | {delta_str} | {status} | {pts} |")
-
-        lines.extend([
-            "",
-            "---",
-            "*Report generated by ApexGrid — Predicting the Race Beyond the Grid (Zero Data Leakage).*"
-        ])
-        with open(report_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")

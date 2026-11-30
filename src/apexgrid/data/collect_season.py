@@ -30,16 +30,6 @@ import numpy as np
 import pandas as pd
 from typing import Optional, List, Dict, Any, Tuple, Union
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-    if "F1_USERNAME" not in os.environ and "email" in os.environ:
-        os.environ["F1_USERNAME"] = os.environ["email"]
-    if "F1_PASSWORD" not in os.environ and "pass" in os.environ:
-        os.environ["F1_PASSWORD"] = os.environ["pass"]
-except (ImportError, OSError):
-    pass
-
 from apexgrid.utils.driver_mapping import filter_competing_drivers
 from apexgrid.utils.logging_utils import get_logger
 

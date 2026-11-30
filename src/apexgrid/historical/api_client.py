@@ -11,11 +11,12 @@ Enforces:
 - ZERO disk writes: all responses live strictly in process memory.
 """
 
+import http.client
 import json
 import time
 import urllib.request
 import urllib.error
-from urllib.parse import urlparse, urlencode, parse_qs, urlunparse
+from urllib.parse import urlencode
 from typing import Dict, Any, Optional, List, Tuple
 
 from apexgrid.historical.in_memory_cache import InMemoryTTLCache
@@ -120,7 +121,6 @@ class HistoricalAPIClient:
             req = urllib.request.Request(url, headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as response:
-                    status_code = response.status
                     raw_bytes = response.read()
                     data = json.loads(raw_bytes.decode("utf-8"))
                     return data
@@ -128,7 +128,13 @@ class HistoricalAPIClient:
             except urllib.error.HTTPError as e:
                 if e.code == 429:
                     retry_after = e.headers.get("Retry-After")
-                    delay = self.rate_limiter.handle_rate_limit_response(retry_after)
+                    raw_delay = float(self.rate_limiter.handle_rate_limit_response(retry_after))
+                    max_retry_delay = 30.0
+                    if raw_delay > max_retry_delay or attempt >= self.max_retries:
+                        raise RateLimitExceededError(
+                            f"HTTP 429 rate limit exceeded for {url} (retry_after={raw_delay:.1f}s, attempt={attempt}/{self.max_retries})."
+                        ) from e
+                    delay = min(raw_delay, max_retry_delay)
                     logger.warning(f"HTTP 429 Rate limited for {url}. Waiting {delay:.1f}s before retry {attempt}/{self.max_retries}...")
                     time.sleep(delay)
                     continue
@@ -149,7 +155,7 @@ class HistoricalAPIClient:
                 time.sleep(backoff)
                 backoff *= 2.0
                 continue
-            except (json.JSONDecodeError, TimeoutError) as e:
+            except (json.JSONDecodeError, TimeoutError, OSError, http.client.HTTPException, UnicodeDecodeError) as e:
                 logger.warning(f"JSON decode/timeout error for {url}: {e}. Retry {attempt}/{self.max_retries}...")
                 time.sleep(backoff)
                 backoff *= 2.0

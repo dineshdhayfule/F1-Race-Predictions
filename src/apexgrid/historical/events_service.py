@@ -242,8 +242,11 @@ class HistoricalEventsService:
         try:
             # Construct ISO-8601 string if time is available
             if time_str and ":" in str(time_str):
-                clean_time = str(time_str).strip().rstrip("Z")
-                dt_iso = f"{clean_date}T{clean_time}+00:00"
+                clean_time = str(time_str).strip()
+                if clean_time.endswith("Z"):
+                    clean_time = clean_time[:-1] + "+00:00"
+                has_tz = ("+" in clean_time) or ("-" in clean_time)
+                dt_iso = f"{clean_date}T{clean_time}" if has_tz else f"{clean_date}T{clean_time}+00:00"
             else:
                 # When time is omitted, treat as date-only scheduled event at end of day UTC
                 dt_iso = f"{clean_date}T23:59:59+00:00"

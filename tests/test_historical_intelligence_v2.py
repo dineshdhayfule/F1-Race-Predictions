@@ -288,22 +288,49 @@ def test_race_result_entry_backward_compatible_properties():
 
 
 def test_session_results_service_is_sprint_round():
-    """is_sprint_round accurately identifies sprint vs conventional rounds."""
-    service = SessionResultsService()
+    """is_sprint_round accurately identifies sprint vs conventional rounds without live network dependency."""
+    mock_api = MagicMock()
+    mock_api.get_json.return_value = {"MRData": {"RaceTable": {"Races": []}}}
+    service = SessionResultsService(api_client=mock_api)
     # Pre-2021 is never sprint
     assert service.is_sprint_round(2017, 1) is False
     assert service.is_sprint_round(2020, 1) is False
     # 2026 Round 4 Miami is a sprint round in local data
     assert service.is_sprint_round(2026, 4) is True
-    # 2026 Round 21 Las Vegas is conventional
+    # 2026 Round 21 Las Vegas is conventional (mocked API returns no sprint results)
     assert service.is_sprint_round(2026, 21) is False
 
 
-def test_session_results_service_sprint_qualifying():
+def test_session_results_service_sprint_qualifying(tmp_path):
     """get_sprint_qualifying_results parses SQ telemetry and computes delta to pole."""
-    service = SessionResultsService()
+    sq_dir = tmp_path / "data" / "raw" / "season" / "2026"
+    sq_dir.mkdir(parents=True)
+    pd.DataFrame([
+        {
+            "Position": 1,
+            "Abbreviation": "NOR",
+            "FullName": "Lando Norris",
+            "DriverNumber": 4,
+            "TeamName": "McLaren",
+            "Q1": "0 days 00:01:28.100000",
+            "Q2": "0 days 00:01:27.500000",
+            "Q3": "0 days 00:01:27.000000",
+        },
+        {
+            "Position": 2,
+            "Abbreviation": "VER",
+            "FullName": "Max Verstappen",
+            "DriverNumber": 1,
+            "TeamName": "Red Bull Racing",
+            "Q1": "0 days 00:01:28.300000",
+            "Q2": "0 days 00:01:27.700000",
+            "Q3": "0 days 00:01:27.250000",
+        },
+    ]).to_csv(sq_dir / "2026_round_4_sprint_qualifying.csv", index=False)
+
+    service = SessionResultsService(root_dir=tmp_path)
     sqs = service.get_sprint_qualifying_results(2026, 4)
-    assert len(sqs) > 0
+    assert len(sqs) == 2
     p1 = sqs[0]
     assert p1.position == 1
     assert p1.driver_name == "Lando Norris"
@@ -311,9 +338,8 @@ def test_session_results_service_sprint_qualifying():
     assert p1.session_code == "SQ"
     assert p1.best_lap_time is not None
     assert p1.gap_to_pole is None  # P1 has no delta to pole
-    if len(sqs) > 1:
-        assert sqs[1].gap_to_pole is not None
-        assert sqs[1].gap_to_pole.startswith("+")
+    assert sqs[1].gap_to_pole is not None
+    assert sqs[1].gap_to_pole.startswith("+")
 
 
 def test_season_analytics_full_grid_standings_and_gaps():

@@ -119,24 +119,46 @@ class Predictor:
         X = target_df[self.feature_cols].copy()
         X_imputed = imputer.transform(X)
 
-        rf_pred = rf_model.predict(X_imputed)
-        xgb_pred = xgb_model.predict(X_imputed) if xgb_model is not None else rf_pred
-        ridge_pred = ridge_model.predict(X_imputed) if ridge_model is not None else rf_pred
+        rf_pred = rf_model.predict(X_imputed) if rf_model is not None else None
+        xgb_pred = xgb_model.predict(X_imputed) if xgb_model is not None else None
+        ridge_pred = ridge_model.predict(X_imputed) if ridge_model is not None else None
 
         # Determine ML prediction based on mode and weights
         if mode == "ridge" or (ridge_weight is not None and ridge_weight >= 0.99):
+            if ridge_pred is None:
+                raise ValueError("Requested model mode 'ridge' but ridge_model is None.")
             ml_pred = ridge_pred
-        elif mode in ("ensemble", "multi"):
-            w_rf = 0.40 if rf_weight is None else float(rf_weight)
-            w_xgb = 0.30 if xgb_weight is None else float(xgb_weight)
-            w_ridge = 0.30 if ridge_weight is None else float(ridge_weight)
+        elif mode in ("ensemble", "multi", "multi_model"):
+            w_rf = float(self.rf_weight) if rf_weight is None else float(rf_weight)
+            w_xgb = float(self.xgb_weight) if xgb_weight is None else float(xgb_weight)
+            w_ridge = float(self.ridge_weight) if ridge_weight is None else float(ridge_weight)
+            if rf_pred is None:
+                w_rf = 0.0
+            if xgb_pred is None:
+                w_xgb = 0.0
+            if ridge_pred is None:
+                w_ridge = 0.0
             total_w = w_rf + w_xgb + w_ridge
-            if total_w > 0:
+            if total_w <= 1e-9:
+                if rf_pred is not None:
+                    logger.warning("Ensemble weights sum to 0 or active models missing; falling back to RF prediction.")
+                    ml_pred = rf_pred
+                else:
+                    raise ValueError("No valid models or positive weights available for ensemble prediction.")
+            else:
                 w_rf, w_xgb, w_ridge = w_rf / total_w, w_xgb / total_w, w_ridge / total_w
-            ml_pred = w_rf * rf_pred + w_xgb * xgb_pred + w_ridge * ridge_pred
-        elif mode == "fixed_rf" or mode == "rf":
+                ml_pred = (
+                    (w_rf * rf_pred if rf_pred is not None else 0.0)
+                    + (w_xgb * xgb_pred if xgb_pred is not None else 0.0)
+                    + (w_ridge * ridge_pred if ridge_pred is not None else 0.0)
+                )
+        elif mode in ("fixed_rf", "rf"):
+            if rf_pred is None:
+                raise ValueError(f"Requested model mode '{mode}' but rf_model is None.")
             ml_pred = rf_pred
-        elif mode == "fixed_xgb" or mode == "xgb":
+        elif mode in ("fixed_xgb", "xgb"):
+            if xgb_pred is None:
+                raise ValueError(f"Requested model mode '{mode}' but xgb_model is None.")
             ml_pred = xgb_pred
         elif rf_weight is not None and xgb_weight is not None:
             try:
@@ -152,22 +174,46 @@ class Predictor:
             except (ValueError, TypeError):
                 w_rf, w_xgb, w_ridge = 0.60, 0.40, 0.0
 
+            if rf_pred is None:
+                w_rf = 0.0
+            if xgb_pred is None:
+                w_xgb = 0.0
+            if ridge_pred is None:
+                w_ridge = 0.0
             total_w = w_rf + w_xgb + w_ridge
             if total_w <= 1e-6:
-                logger.warning("Deterministic weights sum to 0; falling back to 0.60 RF / 0.40 XGB")
-                w_rf, w_xgb, w_ridge = 0.60, 0.40, 0.0
-                total_w = 1.0
-
-            w_rf, w_xgb, w_ridge = w_rf / total_w, w_xgb / total_w, w_ridge / total_w
-            ml_pred = w_rf * rf_pred + w_xgb * xgb_pred + w_ridge * ridge_pred
+                if rf_pred is not None:
+                    logger.warning("Deterministic weights sum to 0 or models missing; falling back to RF prediction")
+                    ml_pred = rf_pred
+                else:
+                    raise ValueError("No valid models available for deterministic prediction.")
+            else:
+                w_rf, w_xgb, w_ridge = w_rf / total_w, w_xgb / total_w, w_ridge / total_w
+                ml_pred = (
+                    (w_rf * rf_pred if rf_pred is not None else 0.0)
+                    + (w_xgb * xgb_pred if xgb_pred is not None else 0.0)
+                    + (w_ridge * ridge_pred if ridge_pred is not None else 0.0)
+                )
         elif mode == "fixed_ensemble":
-            w_rf = float(sel_cfg.get("fixed_rf_weight", 0.6))
-            w_xgb = float(sel_cfg.get("fixed_xgb_weight", 0.4))
-            ml_pred = w_rf * rf_pred + w_xgb * xgb_pred
+            w_rf = float(sel_cfg.get("fixed_rf_weight", 0.6)) if rf_pred is not None else 0.0
+            w_xgb = float(sel_cfg.get("fixed_xgb_weight", 0.4)) if xgb_pred is not None else 0.0
+            tot_w = w_rf + w_xgb
+            if tot_w > 1e-6:
+                ml_pred = ((w_rf / tot_w) * rf_pred if rf_pred is not None else 0.0) + ((w_xgb / tot_w) * xgb_pred if xgb_pred is not None else 0.0)
+            elif rf_pred is not None:
+                ml_pred = rf_pred
+            else:
+                raise ValueError("No valid models available for fixed_ensemble prediction.")
         else:
-            w_rf = float(self.ens_cfg.get("rf_weight", 1.0))
-            w_xgb = float(self.ens_cfg.get("xgb_weight", 0.0))
-            ml_pred = w_rf * rf_pred + w_xgb * xgb_pred if w_xgb > 0 else rf_pred
+            w_rf = float(self.ens_cfg.get("rf_weight", 1.0)) if rf_pred is not None else 0.0
+            w_xgb = float(self.ens_cfg.get("xgb_weight", 0.0)) if xgb_pred is not None else 0.0
+            tot_w = w_rf + w_xgb
+            if tot_w > 1e-6 and w_xgb > 0 and xgb_pred is not None:
+                ml_pred = ((w_rf / tot_w) * rf_pred if rf_pred is not None else 0.0) + (w_xgb / tot_w) * xgb_pred
+            elif rf_pred is not None:
+                ml_pred = rf_pred
+            else:
+                raise ValueError("No valid models available for deterministic prediction.")
 
         # Resolve circuit-type-aware blending weights
         eff_ml_w, eff_grid_w = self.resolve_blending_weights(

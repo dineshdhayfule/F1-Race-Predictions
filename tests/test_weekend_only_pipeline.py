@@ -162,7 +162,7 @@ def test_feature_contract_weekend_only():
 def test_monte_carlo_deterministic_seed_with_analytical_score(sample_target_df):
     """Monte Carlo simulator produces identical deterministic outputs given same random_seed."""
     scores = calculate_analytical_weekend_score(sample_target_df, stage="after_qualifying")
-    cfg = {"simulation": {"random_seed": 42, "default_std": 2.85, "overtaking_difficulty": 0.5}}
+    cfg = {"random_seed": 42, "monte_carlo": {"default_simulations": 1000, "fallback_sigma": 2.85}}
     
     sim1 = MonteCarloSimulator(cfg)
     res1, meta1 = sim1.simulate(
@@ -184,17 +184,47 @@ def test_monte_carlo_deterministic_seed_with_analytical_score(sample_target_df):
     np.testing.assert_allclose(res1["WinProbability"].values, res2["WinProbability"].values)
     assert (res1["PredictedPosition"].values == res2["PredictedPosition"].values).all()
 
+    sim3 = MonteCarloSimulator({"random_seed": 99, "monte_carlo": {"default_simulations": 1000, "fallback_sigma": 2.85}})
+    res3, _ = sim3.simulate(target_df=sample_target_df, deterministic_scores=scores, residuals=None, n_simulations=1000)
+    assert not np.allclose(res1["ExpectedFinish"].values, res3["ExpectedFinish"].values)
+
+
+def _setup_synthetic_weekend_workspace(tmp_path: Path, stage: str = "after_qualifying") -> None:
+    """Create minimal synthetic season data under tmp_path for weekend_only pipeline tests."""
+    season_dir = tmp_path / "data" / "raw" / "season" / "2026"
+    season_dir.mkdir(parents=True, exist_ok=True)
+    drivers = [f"D{i:02d}" for i in range(1, 23)]
+    teams = [f"Team_{i // 2}" for i in range(22)]
+    fp1_df = pd.DataFrame({
+        "Abbreviation": drivers,
+        "TeamName": teams,
+        "LapNumber": [1] * 22,
+        "LapTimeSeconds": [85.0 + i * 0.1 for i in range(22)],
+        "Stint": [1] * 22,
+        "Compound": ["MEDIUM"] * 22,
+        "Deleted": [False] * 22,
+    })
+    fp1_df.to_csv(season_dir / "2026_round_1_fp1.csv", index=False)
+    if stage == "after_qualifying":
+        quali_df = pd.DataFrame({
+            "Abbreviation": drivers,
+            "TeamName": teams,
+            "Position": list(range(1, 23)),
+            "Q1": ["1:25.000"] * 22,
+        })
+        quali_df.to_csv(season_dir / "2026_round_1_qualifying.csv", index=False)
+
 
 @pytest.mark.slow
 def test_race_prediction_pipeline_weekend_only_execution(tmp_path):
     """Pipeline runs successfully with weekend_only=True using analytical weekend telemetry scoring."""
-    pipeline = RacePredictionPipeline(root_dir=Path("."))
+    _setup_synthetic_weekend_workspace(tmp_path, stage="after_qualifying")
+    pipeline = RacePredictionPipeline(root_dir=tmp_path)
     
-    # Run with weekend_only=True on sepang 2026 Round 16 at after_qualifying
     results = pipeline.run(
-        track_key="sepang",
+        track_key="melbourne",
         year=2026,
-        round_num=16,
+        round_num=1,
         stage="after_qualifying",
         weekend_only=True,
         n_simulations=500,
@@ -215,15 +245,16 @@ def test_race_prediction_pipeline_weekend_only_execution(tmp_path):
 
 
 @pytest.mark.slow
-def test_race_prediction_pipeline_stage_adaptive_sigma():
+def test_race_prediction_pipeline_stage_adaptive_sigma(tmp_path):
     """Pipeline uses stage-adaptive sigma across stages in weekend_only mode."""
-    pipeline = RacePredictionPipeline(root_dir=Path("."))
+    _setup_synthetic_weekend_workspace(tmp_path, stage="after_fp1")
+    pipeline = RacePredictionPipeline(root_dir=tmp_path)
     
     # Test after_fp1 stage (should have sigma = 3.50)
     results_fp1 = pipeline.run(
-        track_key="sepang",
+        track_key="melbourne",
         year=2026,
-        round_num=16,
+        round_num=1,
         stage="after_fp1",
         weekend_only=True,
         n_simulations=100,

@@ -51,7 +51,7 @@ class ReliabilityAnalyticsService:
     ]
 
     def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
-        self.api_client = api_client or HistoricalAPIClient()
+        pass
 
     def get_season_attrition_rates(
         self,

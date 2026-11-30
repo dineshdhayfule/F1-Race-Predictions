@@ -80,7 +80,7 @@ class AllTimeRecordsService:
         {"rank": 11, "driver": "David Coulthard", "nationality": "British", "podiums": 62, "starts": 246, "podium_pct": 25.2},
         {"rank": 12, "driver": "Nelson Piquet", "nationality": "Brazilian", "podiums": 60, "starts": 204, "podium_pct": 29.4},
         {"rank": 13, "driver": "Nigel Mansell", "nationality": "British", "podiums": 59, "starts": 187, "podium_pct": 31.6},
-        {"rank": 14, "driver": "Nico Rosberg", "nationality": "German", "poles": 57, "podiums": 57, "starts": 206, "podium_pct": 27.7},
+        {"rank": 14, "driver": "Nico Rosberg", "nationality": "German", "podiums": 57, "starts": 206, "podium_pct": 27.7},
         {"rank": 15, "driver": "Niki Lauda", "nationality": "Austrian", "podiums": 54, "starts": 171, "podium_pct": 31.6},
     ]
 
@@ -141,7 +141,7 @@ class AllTimeRecordsService:
     }
 
     def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
-        self.api_client = api_client or HistoricalAPIClient()
+        pass
 
     def get_all_time_wins(self, top_n: int = 20) -> List[Dict[str, Any]]:
         return self.ALL_TIME_WINS[:top_n]

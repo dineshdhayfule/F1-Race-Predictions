@@ -823,7 +823,15 @@ class StartingGridRetriever:
         round_num: int,
     ) -> Optional[Dict[str, Any]]:
         """Matches a circuit key and round to an OpenF1 meeting record."""
-        tk_clean = track_key.lower().replace("_", " ")
+        import unicodedata
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
+        def _norm_txt(s: str) -> str:
+            nfkd = unicodedata.normalize("NFKD", str(s or ""))
+            return "".join(c for c in nfkd if not unicodedata.combining(c)).lower().strip()
+
+        canon_key = resolve_circuit_key(track_key)
+        tk_clean = _norm_txt(canon_key.replace("_", " "))
 
         synonyms = {
             "cota": ["united states", "austin"],
@@ -833,32 +841,41 @@ class StartingGridRetriever:
             "monza": ["italian", "italy"],
             "spa": ["belgian", "belgium"],
             "red_bull_ring": ["austrian", "austria"],
+            "austria": ["austrian", "austria", "spielberg"],
             "interlagos": ["sao paulo", "brazil"],
+            "sao_paulo": ["sao paulo", "brazil", "interlagos"],
             "suzuka": ["japanese", "japan"],
+            "japan": ["japanese", "japan", "suzuka"],
             "marina_bay": ["singapore"],
+            "singapore": ["singapore", "marina bay"],
             "yas_marina": ["abu dhabi"],
+            "abu_dhabi": ["abu dhabi", "yas marina"],
             "losail": ["qatar"],
+            "qatar": ["qatar", "lusail", "losail"],
             "albert_park": ["australian", "australia"],
+            "australia": ["australian", "australia", "melbourne"],
             "jeddah": ["saudi arabian", "saudi"],
             "bahrain": ["bahrain", "sakhir"],
             "sepang": ["malaysian", "malaysia", "sepang"],
             "baku": ["azerbaijan", "baku"],
             "monaco": ["monaco", "monte carlo"],
             "villeneuve": ["canadian", "canada"],
+            "canada": ["canadian", "canada", "montreal"],
             "barcelona": ["spanish", "spain", "barcelona"],
             "hungaroring": ["hungarian", "hungary"],
             "zandvoort": ["dutch", "netherlands"],
             "shanghai": ["chinese", "china"],
+            "china": ["chinese", "china", "shanghai"],
             "las_vegas": ["las vegas"],
             "miami": ["miami"],
         }
-        patterns = synonyms.get(track_key.lower(), [tk_clean])
+        patterns = synonyms.get(canon_key, synonyms.get(track_key.lower(), [tk_clean]))
 
         for m in meetings:
-            m_name = str(m.get("meeting_name", "")).lower()
-            m_loc = str(m.get("location", "")).lower()
-            m_country = str(m.get("country_name", "")).lower()
-            m_short = str(m.get("circuit_short_name", "")).lower()
+            m_name = _norm_txt(m.get("meeting_name", ""))
+            m_loc = _norm_txt(m.get("location", ""))
+            m_country = _norm_txt(m.get("country_name", ""))
+            m_short = _norm_txt(m.get("circuit_short_name", ""))
 
             if any(p in m_name or p in m_loc or p in m_country or p in m_short for p in patterns):
                 return m
@@ -1002,8 +1019,11 @@ class StartingGridRetriever:
             num = d.get("driver_number")
             acronym = d.get("name_acronym")
             team = d.get("team_name")
-            if num and acronym:
-                n_int = int(num)
+            if num is not None and acronym:
+                try:
+                    n_int = int(num)
+                except (ValueError, TypeError):
+                    continue
                 if n_int not in num_to_code:
                     num_to_code[n_int] = str(acronym).upper().strip()
                 if n_int not in num_to_team and team:
@@ -1019,10 +1039,11 @@ class StartingGridRetriever:
 
         quali_map = {}
         if quali_df is not None and not quali_df.empty:
+            from apexgrid.utils.driver_mapping import normalize_driver_code
             pos_col = "Position" if "Position" in quali_df.columns else "QualifyingPosition"
             abbr_col = "Abbreviation" if "Abbreviation" in quali_df.columns else "Driver"
             for _, r in quali_df.iterrows():
-                d_abbr = str(r[abbr_col]).upper().strip()
+                d_abbr = normalize_driver_code(str(r[abbr_col]).upper().strip())
                 p_val = r.get(pos_col)
                 if pd.notna(p_val):
                     try:
@@ -1031,17 +1052,30 @@ class StartingGridRetriever:
                         logger.debug(f"Skipping non-numeric qualifying position '{p_val}' for {d_abbr}")
 
         total_entrants = len(records)
+        assigned_ranks = {int(r["position"]) for r in records if r.get("position") is not None}
+        next_pit_rank = max(assigned_ranks, default=0) + 1
         rows = []
         for r in records:
             num = r.get("driver_number")
+            try:
+                num_key = int(num) if num is not None else None
+            except (ValueError, TypeError):
+                num_key = None
             pos = r.get("position")
-            code = num_to_code.get(num, f"D{num}")
-            team = num_to_team.get(num, "Unknown")
+            code = num_to_code.get(num_key, f"D{num}")
+            team = num_to_team.get(num_key, "Unknown")
             q_pos = quali_map.get(code, float(pos) if pos is not None else np.nan)
 
             is_pit = 1 if (pos is None or r.get("is_pit_lane_start") == 1) else 0
             grid_pos = float(pos) if (pos is not None and is_pit == 0) else np.nan
-            sim_rank = float(pos) if pos is not None else float(total_entrants)
+            if pos is not None:
+                sim_rank = float(pos)
+            else:
+                while next_pit_rank in assigned_ranks:
+                    next_pit_rank += 1
+                sim_rank = float(next_pit_rank)
+                assigned_ranks.add(next_pit_rank)
+                next_pit_rank += 1
 
             ref_pos = grid_pos if pd.notna(grid_pos) else sim_rank
             delta = int(ref_pos - q_pos) if (pd.notna(ref_pos) and pd.notna(q_pos)) else 0
@@ -1215,6 +1249,8 @@ class StartingGridRetriever:
             grouped_cars[c_key].append(r)
 
         total_physical_cars = len(grouped_cars)
+        max_grid_pos = max((int(k[1]) for k in grouped_cars if pd.notna(k[1]) and k[1] > 0), default=0)
+        next_pit_rank = max(total_physical_cars, max_grid_pos + 1)
         physical_entries = []
         driver_participations = []
 
@@ -1226,7 +1262,11 @@ class StartingGridRetriever:
 
             is_pit = 1 if (pd.isna(raw_g) or raw_g <= 0) else 0
             grid_pos = float(raw_g) if (pd.notna(raw_g) and raw_g > 0) else np.nan
-            sim_rank = grid_pos if pd.notna(grid_pos) else float(total_physical_cars)
+            if pd.notna(grid_pos):
+                sim_rank = grid_pos
+            else:
+                sim_rank = float(next_pit_rank)
+                next_pit_rank += 1
 
             # Grid normalization computed strictly against the physical car count
             if pd.notna(sim_rank):

@@ -43,7 +43,21 @@ def extract_session_weather_metrics(weather_df: Optional[pd.DataFrame]) -> Dict[
             if not valid_vals.empty:
                 res[dst_key] = float(valid_vals.mean())
     if "Rainfall" in w.columns:
-        rain_series = pd.to_numeric(w["Rainfall"], errors="coerce").fillna(0)
+        def _parse_rainfall(val: Any) -> float:
+            if pd.isna(val):
+                return 0.0
+            if isinstance(val, (bool, np.bool_)):
+                return 1.0 if val else 0.0
+            if isinstance(val, str):
+                s = val.strip().lower()
+                if s in {"true", "yes", "y", "1", "wet", "rain"}:
+                    return 1.0
+                if s in {"false", "no", "n", "0", "dry", ""}:
+                    return 0.0
+            num = pd.to_numeric(val, errors="coerce")
+            return float(num) if pd.notna(num) else 0.0
+
+        rain_series = w["Rainfall"].map(_parse_rainfall)
         # Proportion of session time with detected rainfall
         res["rain_fraction"] = float((rain_series > 0).mean())
         res["rain_detected"] = 1.0 if (rain_series > 0).any() else 0.0

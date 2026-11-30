@@ -615,17 +615,57 @@
         "baku"
       ]
     },
-    "sepang": {
+    "bahrain": {
       "display_name": "Bahrain Grand Prix",
+      "circuit_name": "Bahrain International Circuit",
+      "country": "Bahrain",
+      "event_name_patterns": [
+        "Bahrain",
+        "Sakhir",
+        "Bahrain Grand Prix"
+      ],
+      "round_2026": 4,
+      "circuit_type": "permanent",
+      "track_length_km": 5.412,
+      "straightness": 0.52,
+      "speed_bias": 0.65,
+      "overtaking_ease": 0.68,
+      "historical_data_available": true,
+      "historical_years": [
+        2022,
+        2023,
+        2024,
+        2025
+      ],
+      "sprint_weekend_2026": false,
+      "known_penalties_2026": {},
+      "ergast_circuit_id": "bahrain",
+      "turns": 15,
+      "drs_zones": 3,
+      "first_gp_year": 2004,
+      "lap_record": {
+        "time": "1:31.447",
+        "driver": "Pedro de la Rosa",
+        "year": 2005
+      },
+      "downforce_level": "Medium",
+      "tyre_stress": "High",
+      "full_throttle_pct": 72,
+      "f1_website_slugs": [
+        "bahrain",
+        "sakhir"
+      ]
+    },
+    "sepang": {
+      "display_name": "Malaysian Grand Prix",
       "circuit_name": "Sepang International Circuit",
       "country": "Malaysia",
       "event_name_patterns": [
-        "Bahrain",
+        "Malaysia",
+        "Malaysian",
         "Sepang",
-        "Kuala Lumpur",
-        "Bahrain Grand Prix in Malaysia"
+        "Kuala Lumpur"
       ],
-      "round_2026": 16,
       "circuit_type": "permanent",
       "track_length_km": 5.543,
       "straightness": 0.46,
@@ -634,11 +674,7 @@
       "historical_data_available": false,
       "historical_years": [],
       "sprint_weekend_2026": false,
-      "known_penalties_2026": {
-        "HAD": 5,
-        "COL": 15,
-        "LIN": 30
-      },
+      "known_penalties_2026": {},
       "ergast_circuit_id": "sepang",
       "turns": 15,
       "drs_zones": 2,

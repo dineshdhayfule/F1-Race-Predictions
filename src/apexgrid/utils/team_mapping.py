@@ -37,7 +37,8 @@ def normalize_team_name(name):
     """
     Map various team string representations to canonical team name.
     """
-    if not name or str(name).strip().lower() in {"nan", "none", ""}:
+    import pandas as pd
+    if name is None or pd.isna(name) or not str(name).strip() or str(name).strip().lower() in {"nan", "none", ""}:
         return "Unknown"
     cleaned = str(name).strip().upper()
     return TEAM_ALIASES.get(cleaned, str(name).strip())

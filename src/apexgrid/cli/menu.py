@@ -814,7 +814,7 @@ class InteractiveMenu:
                     ["4", "Hybrid Ensemble (60% RF / 40% XGB)", "Default balanced dual-model ensemble", "3.585"],
                     ["5", "Hybrid Ensemble (Custom Weights)", "User-configured percentage weights", "Custom"],
                     ["6", "Validated Multi-Model Ensemble", "Production benchmark: 40% RF / 30% XGB / 30% Ridge", "3.534"],
-                    ["7", "Weekend-Only ML Ensemble (40% RF / 30% XGB / 30% Ridge)", "Active weekend telemetry only (zero prior season history)", "3.534*"],
+                    ["7", "Weekend-Only Analytical Telemetry Scorer", "Active weekend telemetry only (zero prior season history)", "N/A"],
                 ]
                 print_table(["#", "Model Architecture", "Description", "Overall Historical CV MAE"], model_table_rows, align_right=[True, False, False, True])
                 print(f"{Colors.DIM}Note: The figures above represent overall historical cross-validation benchmarks and are not dynamically calculated track-specific MAEs.{Colors.RESET}\n")
@@ -1437,13 +1437,14 @@ class InteractiveMenu:
             wf_mae = results.get("selected_mae")
             wf_suffix = f" (Walk-Forward MAE: {wf_mae:.4f})" if isinstance(wf_mae, (int, float)) and results.get("is_out_of_sample") else ""
             print_header("POST-RACE OUT-OF-SAMPLE EVALUATION SCORECARD")
+            fmt_opt = lambda v: f"{float(v):.4f}" if pd.notna(v) else "N/A"
             scorecard_rows = [
-                ["MAE (Expected Finish)", f"{m['mae_expected']:.4f}{wf_suffix}"],
-                ["MAE (Predicted Pos)", f"{m['mae_predicted']:.4f}"],
-                ["Spearman Rank Corr", f"{m['spearman_rank_corr']:.4f}"],
+                ["MAE (Expected Finish)", f"{fmt_opt(m.get('mae_expected'))}{wf_suffix}"],
+                ["MAE (Predicted Pos)", fmt_opt(m.get("mae_predicted"))],
+                ["Spearman Rank Corr", fmt_opt(m.get("spearman_rank_corr"))],
                 ["Top 10 Points Overlap", f"{m['top10_overlap']} / 10 ({m['top10_overlap']*10:.1f}%)"],
                 ["Top 3 Podium Overlap", f"{m['top3_overlap']} / 3 ({m['top3_overlap']/3*100:.1f}%)"],
-                ["Podium Brier Score", f"{m['podium_brier_score']:.4f}"],
+                ["Podium Brier Score", fmt_opt(m.get("podium_brier_score"))],
             ]
             print_table(["Evaluation Dimension", "Scorecard Result"], scorecard_rows, align_right=[False, True])
 
@@ -2643,12 +2644,13 @@ class InteractiveMenu:
         print(f" Source Forecast : {pred_csv_path.name}")
         print(f" Actual Results  : {len(actual_df)} drivers verified (Evaluated: {metrics['evaluated_drivers']} matched)")
         print("=" * 76)
-        print(f"  Mean Absolute Error (Expected Finish) : {Colors.BOLD}{metrics['mae_expected']:.4f}{Colors.RESET} (Walk-Forward Benchmark: 3.5343)")
-        print(f"  Mean Absolute Error (Predicted Pos)   : {metrics['mae_predicted']:.4f}")
-        print(f"  Spearman Rank Correlation             : {Colors.BOLD}{metrics['spearman_rank_corr']:.4f}{Colors.RESET}")
+        fmt_opt = lambda v: f"{float(v):.4f}" if pd.notna(v) else "N/A"
+        print(f"  Mean Absolute Error (Expected Finish) : {Colors.BOLD}{fmt_opt(metrics.get('mae_expected'))}{Colors.RESET} (Walk-Forward Benchmark: 3.5343)")
+        print(f"  Mean Absolute Error (Predicted Pos)   : {fmt_opt(metrics.get('mae_predicted'))}")
+        print(f"  Spearman Rank Correlation             : {Colors.BOLD}{fmt_opt(metrics.get('spearman_rank_corr'))}{Colors.RESET}")
         print(f"  Top 10 Points Scorers Overlap         : {metrics['top10_overlap']} / 10 ({metrics['top10_overlap']*10:.1f}%)")
         print(f"  Top 3 Exact Podium Overlap            : {metrics['top3_overlap']} / 3 ({metrics['top3_overlap']/3*100:.1f}%)")
-        print(f"  Multi-Driver Podium Brier Score       : {metrics['podium_brier_score']:.4f}")
+        print(f"  Multi-Driver Podium Brier Score       : {fmt_opt(metrics.get('podium_brier_score'))}")
         print("=" * 76)
 
         # Merge comparison

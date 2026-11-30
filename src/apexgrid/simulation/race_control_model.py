@@ -138,6 +138,57 @@ class RaceControlModel:
 
         return scores, events_occurred
 
+    def simulate_race_control_disruptions_batch(
+        self,
+        base_scores: np.ndarray,
+        running_mask: np.ndarray,
+        p_sc: float,
+        p_vsc: float,
+        p_red_flag: float,
+        rng: np.random.Generator,
+    ) -> np.ndarray:
+        """
+        Vectorized batch simulation of SC, VSC, and Red Flag disruptions over (S, N) arrays.
+        Only cars with ``running_mask == True`` receive field compression, pit gains, or restart shocks.
+        """
+        scores = np.array(base_scores, dtype=float, copy=True)
+        num_sims, n = scores.shape
+        if num_sims == 0 or n == 0:
+            return scores
+
+        has_sc = rng.random((num_sims, 1)) < p_sc
+        has_vsc = (~has_sc) & (rng.random((num_sims, 1)) < p_vsc)
+        has_rf = rng.random((num_sims, 1)) < p_red_flag
+
+        running = np.asarray(running_mask, dtype=bool)
+        running_count = np.maximum(running.sum(axis=1, keepdims=True), 1)
+        mean_score = np.sum(np.where(running, scores, 0.0), axis=1, keepdims=True) / running_count
+
+        # Field compression for running cars
+        scores = np.where(has_sc & running, mean_score + 0.75 * (scores - mean_score), scores)
+        scores = np.where(has_vsc & running, mean_score + 0.90 * (scores - mean_score), scores)
+
+        # Opportunistic cheap pit stops under SC/VSC via per-simulation random rank of running cars
+        if np.any(has_sc) or np.any(has_vsc):
+            pit_keys = np.where(running, rng.random((num_sims, n)), 2.0)
+            pit_order = np.argsort(np.argsort(pit_keys, axis=1), axis=1)
+
+            if np.any(has_sc):
+                n_lucky_sc = rng.integers(2, 5, size=(num_sims, 1))
+                lucky_sc = has_sc & running & (pit_order < n_lucky_sc)
+                scores = np.where(lucky_sc, scores - rng.uniform(1.2, 2.8, size=(num_sims, n)), scores)
+
+            if np.any(has_vsc):
+                n_lucky_vsc = rng.integers(1, 3, size=(num_sims, 1))
+                lucky_vsc = has_vsc & running & (pit_order < n_lucky_vsc)
+                scores = np.where(lucky_vsc, scores - rng.uniform(0.6, 1.4, size=(num_sims, n)), scores)
+
+        if np.any(has_rf):
+            restart_shock = rng.normal(0.0, 1.2, size=(num_sims, n))
+            scores = np.where(has_rf & running, scores + restart_shock, scores)
+
+        return scores
+
 
 def build_race_control_features(
     circuit_key: Optional[str] = None,

@@ -1,7 +1,7 @@
 # ==============================================================================
 # ApexGrid - Motorsport Intelligence & Race Prediction Dependencies
 # Tagline: Predicting the Race Beyond the Grid
-# Python >= 3.10
+# Python >= 3.10 (aligned with pyproject.toml)
 # ==============================================================================
 
 # Core Data Processing & Numerical Computing
@@ -16,9 +16,12 @@ xgboost>=2.0.0,<4.0.0
 # Telemetry & Official F1 Timing Data
 fastf1>=3.4.0,<4.0.0
 
-# Command Line Interface & Terminal Styling
+# Command Line Interface, Terminal Styling & Environment
 typer>=0.12.0,<1.0.0
 rich>=13.7.0,<15.0.0
+python-dotenv>=1.0.0,<2.0.0
 
-# Testing & Quality Assurance
+# Development & Testing (also defined under [project.optional-dependencies].dev)
+# Prefer `pip install -e ".[dev]"` for local development.
 pytest>=8.0.0,<9.0.0
+pytest-cov>=4.1.0

@@ -58,6 +58,12 @@ def build_track_history_features(
     df["Abbreviation"] = normalize_driver_series(df["Abbreviation"])
     pos_col = "Position" if "Position" in df.columns else "ActualFinish"
     grid_col = "GridPosition" if "GridPosition" in df.columns else "StartingGrid"
+    if pos_col not in df.columns or grid_col not in df.columns:
+        master["track_avg_finish"] = default_pos
+        master["track_avg_grid"] = default_pos
+        master["track_avg_pos_gained"] = 0.0
+        master["track_races_completed"] = 0
+        return master
 
     df["Position"] = pd.to_numeric(df[pos_col], errors="coerce")
     df["GridPosition"] = pd.to_numeric(df[grid_col], errors="coerce")

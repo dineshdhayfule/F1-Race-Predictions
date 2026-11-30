@@ -230,13 +230,7 @@
     }
   },
   "wet_weather": {
-    "intermediate_rain_threshold": 0.30,
-    "heavy_rain_threshold": 0.70,
-    "pace_variance_dry": 1.0,
-    "pace_variance_intermediate": 1.35,
-    "pace_variance_heavy_wet": 1.80,
     "sc_probability_wet_multiplier": 1.40,
-    "dnf_probability_wet_multiplier": 1.50,
     "driver_wet_skill_bonuses": {
       "VER": -0.65,
       "HAM": -0.55,

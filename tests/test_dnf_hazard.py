@@ -36,6 +36,6 @@ def test_hazard_model_rejects_unlabelled_training():
 
 def test_chronological_hazard_evaluation_does_not_use_future_rounds():
     result = DNFHazardModel().evaluate_chronological(_training())
-    assert result["status"] in {"VALIDATED", "UNAVAILABLE"}
-    if result["folds"]:
-        assert all(fold["round"] >= 2 for fold in result["folds"])
+    assert result["status"] == "VALIDATED"
+    assert len(result["folds"]) > 0
+    assert all(fold["round"] >= 2 for fold in result["folds"])

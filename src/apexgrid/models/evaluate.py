@@ -75,7 +75,9 @@ class ModelEvaluator:
                     return str(self._tracks_cfg[ck].get("circuit_type", "default")).lower()
                 val_lower = val.lower()
                 for tk, tinfo in self._tracks_cfg.items():
-                    if str(tinfo.get("name", "")).lower() == val_lower or val_lower in [str(e).lower() for e in tinfo.get("event_names", [])]:
+                    display = str(tinfo.get("display_name", tinfo.get("name", ""))).lower()
+                    patterns = [str(e).lower() for e in tinfo.get("event_name_patterns", tinfo.get("event_names", []))]
+                    if display == val_lower or val_lower in patterns or any(p in val_lower for p in patterns if p):
                         return str(tinfo.get("circuit_type", "default")).lower()
         year_val = int(test_df["Year"].iloc[0]) if "Year" in test_df.columns and pd.notna(test_df["Year"].iloc[0]) else None
         for tinfo in self._tracks_cfg.values():
@@ -239,7 +241,7 @@ class ModelEvaluator:
                 if "driver_dnf_rate" in training_df.columns
                 else 0.158
             )
-            prior_sigma = float(self.model_cfg.get("monte_carlo", {}).get("fallback_sigma", 2.85))
+            prior_sigma = float(self.config.get("monte_carlo", {}).get("fallback_sigma", 2.85))
             logger.info(
                 f"Early-season (< {min_priors} rounds): using prior sigma={prior_sigma:.2f} "
                 f"and clearing residuals/team_residuals."
@@ -368,7 +370,16 @@ class ModelEvaluator:
             ridge_pipe.fit(X_train, y_train)
             ridge_pred = ridge_pipe.predict(X_test)
 
-            multi_pred = 0.40 * rf_pred + 0.30 * xgb_pred + 0.30 * ridge_pred
+            promoted = self.model_cfg.get("model_selection", {}).get("promoted_ensemble", {})
+            p_rf = float(promoted.get("rf_weight", 0.40))
+            p_xgb = float(promoted.get("xgb_weight", 0.30))
+            p_ridge = float(promoted.get("ridge_weight", 0.30))
+            p_tot = p_rf + p_xgb + p_ridge
+            if p_tot > 0:
+                p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
+            else:
+                p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
+            multi_pred = p_rf * rf_pred + p_xgb * xgb_pred + p_ridge * ridge_pred
 
             grid_col = "ActualStartingGrid" if "ActualStartingGrid" in test.columns else "GridPosition"
             has_grid_data = False
@@ -561,7 +572,9 @@ class ModelEvaluator:
         best_name = best_cfg["model_name"]
         best_mae = best_cfg["mae"]
 
-        if best_w_ridge >= 0.5:
+        if best_name in round_predictions and len(round_predictions[best_name]) == len(actuals):
+            selected_residuals = np.array(actuals) - np.array(round_predictions[best_name])
+        elif best_w_ridge >= 0.5:
             selected_residuals = np.array(ridge_residuals)
         elif best_cfg.get("ridge_weight", 0.0) > 0.2:
             selected_residuals = np.array(multi_residuals)
@@ -698,5 +711,216 @@ class ModelEvaluator:
             sweep_results[m_name] = model_evals
 
         return sweep_results
+
+    @staticmethod
+    def compute_ranked_probability_score(
+        sim_finishes: np.ndarray,
+        actual_finishes: np.ndarray,
+        n_positions: Optional[int] = None,
+    ) -> float:
+        """
+        Compute mean Ranked Probability Score (RPS) across drivers for simulated
+        finishing rank distributions ``sim_finishes`` of shape ``(S, N)`` against
+        observed finishing positions ``actual_finishes`` of shape ``(N,)``.
+        """
+        if sim_finishes.size == 0 or len(actual_finishes) == 0:
+            return float("nan")
+        n_pos = int(n_positions or sim_finishes.shape[1])
+        if n_pos <= 1:
+            return 0.0
+        rps_vals = []
+        for idx, actual in enumerate(actual_finishes):
+            if not np.isfinite(actual):
+                continue
+            ranks = sim_finishes[:, idx]
+            cutoffs = np.arange(1, n_pos)
+            pred_cdf = np.mean(ranks[:, None] <= cutoffs[None, :], axis=0)
+            obs_cdf = (actual <= cutoffs).astype(float)
+            rps_vals.append(float(np.mean((pred_cdf - obs_cdf) ** 2)))
+        return float(np.mean(rps_vals)) if rps_vals else float("nan")
+
+    def evaluate_probabilistic_calibration(
+        self,
+        training_df: pd.DataFrame,
+        stage: Optional[str] = None,
+        n_simulations: int = 2000,
+    ) -> Dict[str, Any]:
+        """
+        Evaluate out-of-fold probabilistic calibration (Brier scores for Win, Top3,
+        Points, and Ranked Probability Score) across chronological walk-forward folds
+        without leaking future rounds.
+        """
+        from apexgrid.simulation.monte_carlo import MonteCarloSimulator
+
+        if training_df is None or training_df.empty or "Round" not in training_df.columns:
+            return {
+                "status": "UNAVAILABLE",
+                "validation_rounds": [],
+                "sample_count": 0,
+                "win_brier_score": None,
+                "top3_brier_score": None,
+                "points_brier_score": None,
+                "ranked_probability_score": None,
+                "folds": [],
+            }
+
+        rounds = sorted([int(r) for r in training_df["Round"].dropna().unique()])
+        val_rounds = [r for r in rounds if len([pr for pr in rounds if pr < r]) >= self.min_train_rounds]
+        if not val_rounds:
+            return {
+                "status": "PRIOR_FALLBACK",
+                "validation_rounds": [],
+                "sample_count": 0,
+                "win_brier_score": None,
+                "top3_brier_score": None,
+                "points_brier_score": None,
+                "ranked_probability_score": None,
+                "folds": [],
+            }
+
+        simulator = MonteCarloSimulator(self.config)
+        prior_residuals: list[float] = []
+        win_briers: list[float] = []
+        top3_briers: list[float] = []
+        points_briers: list[float] = []
+        rps_scores: list[float] = []
+        fold_summaries: list[Dict[str, Any]] = []
+
+        for r in val_rounds:
+            train = prepare_pace_training_rows(training_df[training_df["Round"] < r].copy())
+            test = prepare_pace_training_rows(training_df[training_df["Round"] == r].copy())
+            if "ActualFinish" in train.columns:
+                train = train.dropna(subset=["ActualFinish"])
+            if "ActualFinish" in test.columns:
+                test = test.dropna(subset=["ActualFinish"])
+            if train.empty or test.empty:
+                return {
+                    "status": "BLOCKED",
+                    "validation_rounds": [],
+                    "sample_count": 0,
+                    "win_brier_score": None,
+                    "top3_brier_score": None,
+                    "points_brier_score": None,
+                    "ranked_probability_score": None,
+                    "folds": [],
+                }
+
+            for col in self.feature_cols:
+                if col not in train.columns:
+                    train[col] = np.nan
+                if col not in test.columns:
+                    test[col] = np.nan
+
+            if stage:
+                train = apply_stage_feature_mask(train, stage)
+                test = apply_stage_feature_mask(test, stage)
+
+            imputer = create_feature_imputer(strategy="median")
+            X_train = imputer.fit_transform(train[self.feature_cols])
+            X_test = imputer.transform(test[self.feature_cols])
+            y_train = train["ActualFinish"].values
+            y_test = test["ActualFinish"].values
+
+            rf_cfg = self.model_cfg.get("random_forest", {})
+            rf = RandomForestRegressor(
+                n_estimators=rf_cfg.get("n_estimators", 500),
+                max_depth=rf_cfg.get("max_depth", 8),
+                min_samples_leaf=rf_cfg.get("min_samples_leaf", 2),
+                random_state=self.random_state,
+                n_jobs=int(rf_cfg.get("n_jobs", -1)),
+            )
+            rf.fit(X_train, y_train)
+
+            xgb_cfg = self.model_cfg.get("xgboost", {})
+            model_xgb = xgb.XGBRegressor(
+                n_estimators=xgb_cfg.get("n_estimators", 300),
+                max_depth=xgb_cfg.get("max_depth", 4),
+                learning_rate=xgb_cfg.get("learning_rate", 0.03),
+                subsample=xgb_cfg.get("subsample", 0.8),
+                colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                min_child_weight=xgb_cfg.get("min_child_weight", 1),
+                reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
+                reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
+                random_state=self.random_state,
+                objective="reg:squarederror",
+            )
+            model_xgb.fit(X_train, y_train)
+
+            ridge_cfg = self.model_cfg.get("ridge", {})
+            ridge_pipe = Pipeline([
+                ("scaler", StandardScaler()),
+                ("ridge", Ridge(alpha=float(ridge_cfg.get("alpha", 100.0)), random_state=self.random_state)),
+            ])
+            ridge_pipe.fit(X_train, y_train)
+
+            promoted = self.model_cfg.get("model_selection", {}).get("promoted_ensemble", {})
+            p_rf = float(promoted.get("rf_weight", 0.40))
+            p_xgb = float(promoted.get("xgb_weight", 0.30))
+            p_ridge = float(promoted.get("ridge_weight", 0.30))
+            p_tot = p_rf + p_xgb + p_ridge
+            if p_tot > 0:
+                p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
+            else:
+                p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
+            preds = p_rf * rf.predict(X_test) + p_xgb * model_xgb.predict(X_test) + p_ridge * ridge_pipe.predict(X_test)
+
+            # Strictly use residuals from prior OOF folds (< r)
+            res_arr = np.asarray(prior_residuals, dtype=float) if prior_residuals else None
+            target_sim_df = test.copy().reset_index(drop=True)
+            if "Abbreviation" not in target_sim_df.columns:
+                target_sim_df["Abbreviation"] = [f"D{i}" for i in range(len(target_sim_df))]
+            target_sim_df["__actual_finish"] = y_test
+
+            sim_df, _ = simulator.simulate(
+                target_sim_df,
+                preds,
+                residuals=res_arr,
+                n_simulations=n_simulations,
+            )
+            merged = pd.merge(
+                sim_df,
+                target_sim_df[["Abbreviation", "__actual_finish"]],
+                on="Abbreviation",
+                how="inner",
+            )
+            y_act = merged["__actual_finish"].to_numpy(dtype=float)
+            win_b = float(np.mean((merged["WinProbability"].to_numpy() / 100.0 - (y_act == 1).astype(float)) ** 2))
+            top3_b = float(np.mean((merged["Top3Probability"].to_numpy() / 100.0 - (y_act <= 3).astype(float)) ** 2))
+            pts_b = float(np.mean((merged["PointsProbability"].to_numpy() / 100.0 - (y_act <= 10).astype(float)) ** 2))
+
+            # Align simulated rank columns to target_sim_df row order for exact RPS
+            sim_finishes = getattr(simulator, "last_sim_finishes", None)
+            rps = (
+                self.compute_ranked_probability_score(sim_finishes, y_test, n_positions=len(y_test))
+                if sim_finishes is not None and sim_finishes.shape[1] == len(y_test)
+                else float("nan")
+            )
+
+            win_briers.append(win_b)
+            top3_briers.append(top3_b)
+            points_briers.append(pts_b)
+            if np.isfinite(rps):
+                rps_scores.append(rps)
+
+            fold_summaries.append({
+                "round": r,
+                "win_brier_score": round(win_b, 4),
+                "top3_brier_score": round(top3_b, 4),
+                "points_brier_score": round(pts_b, 4),
+                "ranked_probability_score": round(rps, 4) if np.isfinite(rps) else None,
+            })
+
+            prior_residuals.extend((y_test - preds).tolist())
+
+        return {
+            "status": "CHRONOLOGICAL_WALK_FORWARD",
+            "validation_rounds": val_rounds,
+            "sample_count": sum(len(training_df[training_df["Round"] == r]) for r in val_rounds),
+            "win_brier_score": round(float(np.mean(win_briers)), 4),
+            "top3_brier_score": round(float(np.mean(top3_briers)), 4),
+            "points_brier_score": round(float(np.mean(points_briers)), 4),
+            "ranked_probability_score": round(float(np.mean(rps_scores)), 4) if rps_scores else None,
+            "folds": fold_summaries,
+        }
 
 

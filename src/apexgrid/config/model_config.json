@@ -4,7 +4,6 @@
   "expected_grid_size": 22,
   "monte_carlo": {
     "default_simulations": 10000,
-    "precision_simulations": 25000,
     "fallback_sigma": 2.85,
     "fallback_dnf_prob": 0.158,
     "incident_shock_scale": 12.0,

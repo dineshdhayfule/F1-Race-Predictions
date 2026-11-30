@@ -113,3 +113,30 @@ def test_pace_training_excludes_non_finished_status_rows():
     assert len(prepare_pace_training_rows(df)) == 1
     _, rf, _, _ = ModelTrainer(config).fit(df)
     assert rf.n_features_in_ == 1
+
+
+def test_ranked_probability_score_and_probabilistic_calibration():
+    rng = np.random.default_rng(42)
+    rows = []
+    for rnd in range(1, 6):
+        for pos in range(1, 11):
+            rows.append({
+                "Round": rnd,
+                "Abbreviation": f"D{pos}",
+                "ActualFinish": float(pos),
+                "f": float(pos) + rng.normal(0.0, 0.2),
+            })
+    df = pd.DataFrame(rows)
+    evaluator = ModelEvaluator(_config(["f"]))
+    res = evaluator.evaluate_probabilistic_calibration(df, n_simulations=500)
+
+    assert res["status"] == "CHRONOLOGICAL_WALK_FORWARD"
+    assert res["validation_rounds"] == [4, 5]
+    assert 0.0 <= res["win_brier_score"] <= 1.0
+    assert 0.0 <= res["top3_brier_score"] <= 1.0
+    assert 0.0 <= res["points_brier_score"] <= 1.0
+    assert 0.0 <= res["ranked_probability_score"] <= 1.0
+    assert len(res["folds"]) == 2
+
+    perfect_ranks = np.tile(np.arange(1, 11), (100, 1))
+    assert evaluator.compute_ranked_probability_score(perfect_ranks, np.arange(1, 11)) == 0.0

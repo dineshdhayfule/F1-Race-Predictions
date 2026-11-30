@@ -140,7 +140,7 @@ def build_qualifying_features(
             "QualifyingPosition": np.nan,
             "quali_pos_norm": np.nan,
             "quali_gap_pct": np.nan,
-            "quali_no_time": 1,
+            "quali_no_time": 1.0,
             "q1_gap_pct": np.nan,
             "q2_gap_pct": np.nan,
             "q3_gap_pct": np.nan,
@@ -159,6 +159,7 @@ def build_qualifying_features(
         return pd.DataFrame([
             {
                 "Abbreviation": d,
+                "QualifyingPosition": np.nan,
                 "quali_pos_norm": np.nan,
                 "quali_gap_pct": np.nan,
                 "quali_no_time": 1.0,

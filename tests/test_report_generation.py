@@ -1,10 +1,8 @@
 import numpy as np
 import pandas as pd
 
-from apexgrid.pipeline.race_prediction_pipeline import (
-    RacePredictionPipeline,
-    _format_optional_metric,
-)
+from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
+from apexgrid.pipeline.report_writer import format_optional_metric as _format_optional_metric
 
 
 def _simulation_rows():

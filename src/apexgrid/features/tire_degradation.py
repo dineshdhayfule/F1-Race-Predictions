@@ -238,16 +238,26 @@ class TireDegradationModel:
         }
 
         if not df.empty and "Stint" in df.columns and "Compound" in df.columns:
-            for (drv, stint_no, comp), group in df.groupby(["Abbreviation", "Stint", "Compound"]):
+            group_cols = ["Abbreviation", "Session", "Stint", "Compound"] if "Session" in df.columns else ["Abbreviation", "Stint", "Compound"]
+            for group_key, group in df.groupby(group_cols):
+                if "Session" in df.columns:
+                    drv, _sess, stint_no, comp = group_key
+                else:
+                    drv, stint_no, comp = group_key
                 if drv not in driver_comp_deg:
                     continue
                 comp_clean = str(comp).upper().strip()
                 if comp_clean not in ["SOFT", "MEDIUM", "HARD"]:
                     continue
 
-                times = group["LapTimeSeconds"].dropna().values
+                if "LapNumber" in group.columns:
+                    group = group.sort_values("LapNumber")
+                elif "TyreLife" in group.columns:
+                    group = group.sort_values("TyreLife")
+                valid_mask = group["LapTimeSeconds"].notna()
+                times = group.loc[valid_mask, "LapTimeSeconds"].values
                 if len(times) >= 4:
-                    tyre_age = group["TyreLife"].values if "TyreLife" in group.columns else None
+                    tyre_age = group.loc[valid_mask, "TyreLife"].values if "TyreLife" in group.columns else None
                     slope, r2 = estimate_stint_degradation_slope(times, tyre_age)
                     driver_comp_deg[drv][comp_clean].append((slope, len(times)))
 
@@ -327,7 +337,10 @@ def build_tire_degradation_features(
     for s_name in ("fp2", "fp1", "fp3"):
         df = session_dfs.get(s_name)
         if df is not None and not df.empty and ("LapTime" in df.columns or "LapTimeSeconds" in df.columns):
-            all_laps_list.append(df)
+            tagged = df.copy()
+            if "Session" not in tagged.columns:
+                tagged["Session"] = s_name
+            all_laps_list.append(tagged)
     if not all_laps_list and drivers:
         logger.warning(
             "No practice telemetry was available for tyre degradation; "

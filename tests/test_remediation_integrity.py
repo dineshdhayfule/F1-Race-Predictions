@@ -155,7 +155,7 @@ class TestF01PreQualifyingGridHandling:
             def transform(self, X):
                 return X.values
 
-        predictor = Predictor({"feature_columns": ["feat1"]})
+        predictor = Predictor({"features": ["feat1"]})
         results_df, blended = predictor.predict_deterministic(
             target_df=target_df,
             imputer=DummyImputer(),
@@ -188,7 +188,7 @@ class TestF01PreQualifyingGridHandling:
             def transform(self, X):
                 return X.values
 
-        predictor = Predictor({"feature_columns": ["feat1"]})
+        predictor = Predictor({"features": ["feat1"]})
         results_df, blended = predictor.predict_deterministic(
             target_df=target_df,
             imputer=DummyImputer(),
@@ -306,8 +306,8 @@ class TestF05WalkForwardParity:
             "validation": {"min_train_rounds": 1},
             "features": ["feat1", "feat2"],
             "models": {
-                "rf": {"n_estimators": 5, "max_depth": 3},
-                "xgb": {"n_estimators": 5, "max_depth": 3},
+                "random_forest": {"n_estimators": 5, "max_depth": 3},
+                "xgboost": {"n_estimators": 5, "max_depth": 3},
             },
             "random_seed": 42,
         }

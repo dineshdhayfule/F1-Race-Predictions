@@ -62,7 +62,7 @@ class DominanceAnalyticsService:
     ]
 
     def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
-        self.api_client = api_client or HistoricalAPIClient()
+        pass
 
     def get_constructor_dominance(
         self,

@@ -1,0 +1,415 @@
+"""
+Qualifying & Pole Position Prediction Module
+============================================
+Predicts Saturday Qualifying outcomes for pre-qualifying stages using
+completed same-season rounds, practice/sprint telemetry, and Monte Carlo simulation.
+"""
+
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import numpy as np
+import pandas as pd
+from scipy.stats import median_abs_deviation, spearmanr
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_absolute_error
+import xgboost as xgb
+
+from apexgrid.features.build_features import apply_stage_feature_mask
+from apexgrid.features.season_features import build_season_form
+from apexgrid.features.teammate_features import compute_rolling_teammate_h2h
+from apexgrid.features.weekend_features import (
+    build_practice_features,
+    build_sprint_qualifying_features,
+    build_sprint_race_features,
+)
+from apexgrid.models.train import create_feature_imputer
+from apexgrid.utils.driver_mapping import normalize_driver_series
+from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
+
+logger = get_logger("qualifying_pipeline")
+
+
+class QualifyingPredictor:
+    """Forecasts Saturday qualifying order and pole position probabilities."""
+
+    QUALI_FEATURE_COLS = [
+        "practice_gap_pct", "practice_rank", "practice_laps_norm",
+        "fp1_gap_pct", "fp2_gap_pct", "fp3_gap_pct",
+        "driver_quali_ewma", "driver_finish_ewma", "driver_dnf_rate", "recent_grid",
+        "avg_grid", "recent_finish", "avg_finish", "team_finish_ewma", "team_points_rate",
+        "team_avg_finish", "sprint_quali_pos", "sprint_finish_pos", "sprint_pos_delta",
+        "driver_teammate_h2h_ratio",
+    ]
+
+    def __init__(
+        self,
+        root_dir: Path,
+        output_dir: Path,
+        tracks_config: Dict[str, Any],
+        model_config: Dict[str, Any],
+        data_loader: Any,
+        feature_engineer: Any,
+        model_trainer: Any,
+        report_writer: Any,
+    ):
+        self.root_dir = root_dir
+        self.output_dir = output_dir
+        self.tracks_config = tracks_config
+        self.model_config = model_config
+        self.data_loader = data_loader
+        self.feature_engineer = feature_engineer
+        self.model_trainer = model_trainer
+        self.report_writer = report_writer
+
+    def predict(
+        self,
+        track_key: str,
+        year: Optional[int] = None,
+        stage: str = "after_sprint_race",
+        round_num: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Predicts Race Qualifying outcome when qualifying has not yet occurred."""
+        year = year or get_active_season()
+        track_key_clean = track_key.lower().strip()
+        tracks = self.tracks_config.get("tracks", {})
+        default_track_info = {
+            "display_name": track_key_clean.replace("_", " ").title(),
+            "circuit_type": "permanent",
+            "track_length_km": 5.0,
+            "straightness": 0.50,
+            "speed_bias": 0.50,
+            "overtaking_ease": 0.50,
+            "historical_data_available": False,
+        }
+        track_info = tracks.get(track_key_clean, default_track_info)
+        if round_num is not None:
+            try:
+                target_round = int(round_num)
+            except (ValueError, TypeError):
+                target_round = None
+        else:
+            target_round = track_info.get(f"round_{year}")
+            if target_round is None:
+                from apexgrid.data.calendar_service import CalendarService
+                try:
+                    ev = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, track_key_clean)
+                    if ev is not None:
+                        target_round = ev.round_number
+                except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
+                    logger.debug("CalendarService round lookup failed for %s %s: %s", track_key_clean, year, exc)
+                    target_round = None
+
+        if target_round is None:
+            raise MissingSessionTelemetryError(year=year, round_num=None)
+        track_name = track_info.get("display_name", track_key_clean.title())
+
+        stage = str(stage or "after_sprint_race").lower().strip()
+        if stage == "after_sprint":
+            stage = "after_sprint_race"
+
+        if stage == "after_qualifying":
+            raise ValueError(
+                "Provisional qualifying prediction model cannot be executed for stage 'after_qualifying'. "
+                "Stage 'after_qualifying' strictly requires actual observed qualifying results."
+            )
+
+        train_rounds = [r for r in range(1, target_round)]
+        if target_round <= 1 or not train_rounds:
+            raise ValueError(
+                f"Cannot generate qualifying prediction for Round {target_round} ({track_name} {year}): "
+                "No prior same-season historical rounds exist to train qualifying models. "
+                "The qualifying prediction pipeline requires at least 1 completed round."
+            )
+        races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
+        sessions_by_round = self.data_loader.load_all_practice_sessions(year, train_rounds)
+
+        train_features = self.feature_engineer.build_training_dataset(
+            races_df=races_df,
+            qualis_df=qualis_df,
+            practice_sessions_by_round=sessions_by_round,
+            train_rounds=train_rounds,
+            stage=stage,
+        )
+
+        fallback_grid_pos = float(self.feature_engineer.expected_grid_size)
+        quali_target_map = {}
+        if races_df is not None and not races_df.empty and "Round" in races_df.columns and "Abbreviation" in races_df.columns:
+            r_norm = races_df.copy()
+            r_norm["Abbreviation"] = normalize_driver_series(r_norm["Abbreviation"])
+            for _, row in r_norm.iterrows():
+                gp = pd.to_numeric(row.get("GridPosition"), errors="coerce")
+                if pd.notna(gp):
+                    quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(gp) if gp > 0 else fallback_grid_pos
+        if qualis_df is not None and not qualis_df.empty and "Round" in qualis_df.columns and "Abbreviation" in qualis_df.columns:
+            q_norm = qualis_df.copy()
+            q_norm["Abbreviation"] = normalize_driver_series(q_norm["Abbreviation"])
+            pos_col = "Position" if "Position" in q_norm.columns else "QualifyingPosition"
+            if pos_col in q_norm.columns:
+                for _, row in q_norm.iterrows():
+                    qp = pd.to_numeric(row.get(pos_col), errors="coerce")
+                    if pd.notna(qp):
+                        quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(qp)
+
+        train_features["TargetQualifyingPosition"] = [
+            quali_target_map.get((int(r_val), drv), fallback_grid_pos)
+            for r_val, drv in zip(train_features["Round"], train_features["Abbreviation"])
+        ]
+
+        weekend_sessions = self.data_loader.load_weekend_sessions(
+            track_key=track_key_clean,
+            year=year,
+            stage=stage,
+            round_num=target_round,
+            historical_rounds=tracks,
+        )
+
+        from apexgrid.data.roster_resolver import RosterResolver
+        expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
+        roster_resolver = RosterResolver(self.root_dir)
+        roster_df = roster_resolver.resolve_roster(
+            year=year,
+            round_num=target_round,
+            track_id=track_key_clean,
+            stage=stage,
+            weekend_sessions=weekend_sessions,
+            season_races_df=races_df,
+            season_qualis_df=qualis_df,
+            expected_grid_size=expected_grid_size,
+        )
+        drivers = roster_df["Abbreviation"].tolist()
+        team_map = roster_df.set_index("Abbreviation")["TeamName"].to_dict()
+        driver_teams_df = roster_df[["Abbreviation", "TeamName"]].copy()
+
+        p_feats = build_practice_features(weekend_sessions, drivers)
+        sq_feats = build_sprint_qualifying_features(weekend_sessions.get("sprint_qualifying"), drivers)
+        sr_feats = build_sprint_race_features(weekend_sessions.get("sprint_race"), drivers)
+        if races_df is None or races_df.empty:
+            raise MissingSessionTelemetryError(year=year, round_num=target_round)
+
+        dform, tform = build_season_form(target_round, races_df, qualis_df, alpha=0.3)
+        tm_h2h = compute_rolling_teammate_h2h(
+            races_df[races_df["Round"] < target_round],
+            driver_teams_df,
+        )
+
+        target_rows = []
+        for drv in drivers:
+            team = team_map.get(drv, "Unknown")
+            pf = p_feats[p_feats["Abbreviation"] == drv].iloc[0].to_dict() if not p_feats[p_feats["Abbreviation"] == drv].empty else {}
+            sqf = sq_feats[sq_feats["Abbreviation"] == drv].iloc[0].to_dict() if not sq_feats[sq_feats["Abbreviation"] == drv].empty else {}
+            srf = sr_feats[sr_feats["Abbreviation"] == drv].iloc[0].to_dict() if not sr_feats[sr_feats["Abbreviation"] == drv].empty else {}
+            dfv = dform.get(drv, {})
+            tfv = tform.get(team, {})
+
+            target_rows.append({
+                "Abbreviation": drv,
+                "TeamName": team,
+                "practice_gap_pct": pf.get("practice_gap_pct", np.nan),
+                "practice_rank": pf.get("practice_rank", np.nan),
+                "practice_laps_norm": pf.get("practice_laps_norm", 0.0),
+                "fp1_gap_pct": pf.get("fp1_gap_pct", np.nan),
+                "fp2_gap_pct": pf.get("fp2_gap_pct", np.nan),
+                "fp3_gap_pct": pf.get("fp3_gap_pct", np.nan),
+                "driver_quali_ewma": dfv.get("driver_quali_ewma", 12.0),
+                "driver_finish_ewma": dfv.get("driver_finish_ewma", 12.0),
+                "driver_dnf_rate": dfv.get("driver_dnf_rate", 0.0),
+                "recent_grid": dfv.get("recent_grid", 12.0),
+                "avg_grid": dfv.get("avg_grid", 12.0),
+                "recent_finish": dfv.get("recent_finish", 12.0),
+                "avg_finish": dfv.get("avg_finish", 12.0),
+                "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
+                "team_points_rate": tfv.get("team_points_rate", 0.0),
+                "team_avg_finish": tfv.get("team_avg_finish", 12.0),
+                "sprint_quali_pos": sqf.get("sprint_quali_pos", np.nan),
+                "sprint_finish_pos": srf.get("sprint_finish_pos", np.nan),
+                "sprint_pos_delta": srf.get("sprint_pos_delta", np.nan),
+                "driver_teammate_h2h_ratio": tm_h2h.get(drv, 0.50),
+            })
+
+        target_df = apply_stage_feature_mask(pd.DataFrame(target_rows), stage)
+        if target_df.empty:
+            raise ValueError(
+                f"Cannot generate provisional qualifying prediction for {track_name} {year} "
+                f"(Round {target_round}): no target roster rows were resolved."
+            )
+
+        val_rounds = [r for r in train_rounds if r >= 4]
+        rf_res, xgb_res, ridge_res, actuals = [], [], [], []
+
+        models_cfg = self.model_config.get("models", {})
+        rf_cfg = models_cfg.get("random_forest", {})
+        xgb_cfg = models_cfg.get("xgboost", {})
+        seed = int(self.model_config.get("random_seed", 42))
+
+        for r in val_rounds:
+            tr = train_features[train_features["Round"] < r]
+            te = train_features[train_features["Round"] == r]
+            if tr.empty or te.empty:
+                missing_part = "training" if tr.empty else "validation"
+                raise ValueError(
+                    f"Cannot run chronological qualifying validation for Round {r}: "
+                    f"{missing_part} fold is empty. Required historical race-result data is missing "
+                    "or unusable; collect the completed prior rounds before retrying."
+                )
+            imp = create_feature_imputer(strategy="median")
+            X_tr = imp.fit_transform(tr[self.QUALI_FEATURE_COLS])
+            X_te = imp.transform(te[self.QUALI_FEATURE_COLS])
+            y_tr = tr["TargetQualifyingPosition"].values
+            y_te = te["TargetQualifyingPosition"].values
+
+            rf = RandomForestRegressor(
+                n_estimators=int(rf_cfg.get("n_estimators", 500)),
+                max_depth=rf_cfg.get("max_depth", 8),
+                min_samples_leaf=int(rf_cfg.get("min_samples_leaf", 2)),
+                random_state=seed,
+                n_jobs=int(rf_cfg.get("n_jobs", -1)),
+            )
+            rf.fit(X_tr, y_tr)
+            p_rf = rf.predict(X_te)
+
+            model_xgb = xgb.XGBRegressor(
+                n_estimators=int(xgb_cfg.get("n_estimators", 250)),
+                max_depth=int(xgb_cfg.get("max_depth", 3)),
+                learning_rate=float(xgb_cfg.get("learning_rate", 0.015)),
+                subsample=float(xgb_cfg.get("subsample", 0.8)),
+                colsample_bytree=float(xgb_cfg.get("colsample_bytree", 0.8)),
+                min_child_weight=int(xgb_cfg.get("min_child_weight", 2)),
+                reg_alpha=float(xgb_cfg.get("reg_alpha", 1.0)),
+                reg_lambda=float(xgb_cfg.get("reg_lambda", 2.0)),
+                random_state=seed,
+                objective=xgb_cfg.get("objective", "reg:squarederror"),
+            )
+            model_xgb.fit(X_tr, y_tr)
+            p_xgb = model_xgb.predict(X_te)
+
+            ridge_fold = self.model_trainer.fit_ridge(X_tr, y_tr)
+            p_ridge = ridge_fold.predict(X_te)
+
+            rf_res.extend(p_rf)
+            xgb_res.extend(p_xgb)
+            ridge_res.extend(p_ridge)
+            actuals.extend(y_te)
+
+        team_residuals: Dict[str, np.ndarray] = {}
+        if val_rounds and len(actuals) > 0:
+            actuals_arr = np.array(actuals)
+            ens_arr = 0.40 * np.array(rf_res) + 0.30 * np.array(xgb_res) + 0.30 * np.array(ridge_res)
+            mae = float(mean_absolute_error(actuals_arr, ens_arr))
+            residuals = actuals_arr - ens_arr
+            sigma = max(1.5, float(median_abs_deviation(residuals) * 1.4826))
+            corr, _ = spearmanr(actuals_arr, ens_arr)
+            calibration_source = "walk_forward_oof"
+        else:
+            fallback_sigma = float(self.model_config.get("monte_carlo", {}).get("fallback_sigma", 2.85))
+            sigma = fallback_sigma
+            mae = None
+            corr = None
+            calibration_source = "prior_fallback"
+            logger.info(
+                f"Early-season qualifying calibration (Round {target_round}): Walk-forward validation unavailable "
+                f"({len(train_rounds)} rounds < 4). Using prior fallback_sigma={sigma:.2f} with empty team_residuals."
+            )
+
+        imp_full = create_feature_imputer(strategy="median")
+        X_tr_full = imp_full.fit_transform(train_features[self.QUALI_FEATURE_COLS])
+        y_tr_full = train_features["TargetQualifyingPosition"].values
+        X_tgt = imp_full.transform(target_df[self.QUALI_FEATURE_COLS])
+
+        rf_final = RandomForestRegressor(
+            n_estimators=int(rf_cfg.get("n_estimators", 500)),
+            max_depth=rf_cfg.get("max_depth", 8),
+            min_samples_leaf=int(rf_cfg.get("min_samples_leaf", 2)),
+            random_state=seed,
+            n_jobs=int(rf_cfg.get("n_jobs", -1)),
+        )
+        rf_final.fit(X_tr_full, y_tr_full)
+        p_rf_final = rf_final.predict(X_tgt)
+
+        xgb_final = xgb.XGBRegressor(
+            n_estimators=int(xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250))),
+            max_depth=int(xgb_cfg.get("max_depth", 3)),
+            learning_rate=float(xgb_cfg.get("learning_rate", 0.015)),
+            subsample=float(xgb_cfg.get("subsample", 0.8)),
+            colsample_bytree=float(xgb_cfg.get("colsample_bytree", 0.8)),
+            min_child_weight=int(xgb_cfg.get("min_child_weight", 2)),
+            reg_alpha=float(xgb_cfg.get("reg_alpha", 1.0)),
+            reg_lambda=float(xgb_cfg.get("reg_lambda", 2.0)),
+            random_state=seed,
+            objective=xgb_cfg.get("objective", "reg:squarederror"),
+        )
+        xgb_final.fit(X_tr_full, y_tr_full)
+        p_xgb_final = xgb_final.predict(X_tgt)
+
+        ridge_final = self.model_trainer.fit_ridge(X_tr_full, y_tr_full)
+        p_ridge_final = ridge_final.predict(X_tgt)
+
+        scores = 0.40 * p_rf_final + 0.30 * p_xgb_final + 0.30 * p_ridge_final
+        logger.info("Qualifying ensemble weights: 40% RF / 30% XGB / 30% Ridge")
+
+        rng = np.random.default_rng(seed)
+        n_sims = int(self.model_config.get("monte_carlo", {}).get("default_simulations", 10000))
+        n_drivers = len(target_df)
+        sigma_safe = max(1.5, float(sigma))
+        sim_scores = scores[None, :] + rng.normal(0.0, sigma_safe, size=(n_sims, n_drivers))
+        sim_ranks = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
+
+        target_df = target_df.reset_index(drop=True)
+        res_rows = []
+        for idx, row in target_df.iterrows():
+            ranks = sim_ranks[:, idx]
+            res_rows.append({
+                "Abbreviation": row["Abbreviation"],
+                "TeamName": row["TeamName"],
+                "ExpectedQualifyingPosition": round(float(ranks.mean()), 2),
+                "MedianPosition": int(np.median(ranks)),
+                "PoleProbability": round(float(np.mean(ranks == 1) * 100), 1),
+                "Top3Probability": round(float(np.mean(ranks <= 3) * 100), 1),
+                "Top5Probability": round(float(np.mean(ranks <= 5) * 100), 1),
+                "P5": int(np.percentile(ranks, 5)),
+                "P95": int(np.percentile(ranks, 95)),
+                "DeterministicScore": round(float(scores[idx]), 2),
+            })
+
+        res_df = pd.DataFrame(res_rows).sort_values("ExpectedQualifyingPosition").reset_index(drop=True)
+        res_df["PredictedPosition"] = np.arange(1, len(res_df) + 1)
+
+        track_output_dir = self.output_dir / track_key_clean
+        track_output_dir.mkdir(parents=True, exist_ok=True)
+
+        pred_csv = track_output_dir / f"{track_key_clean}_{year}_qualifying_predictions.csv"
+        res_df.to_csv(pred_csv, index=False)
+        logger.info(f"Saved qualifying predictions to: {pred_csv}")
+
+        top3_report = track_output_dir / f"{track_key_clean}_{year}_qualifying_top3_report.md"
+        self.report_writer.write_qualifying_top3_report(
+            report_path=top3_report,
+            track_name=track_name,
+            year=year,
+            stage=stage,
+            target_round=target_round,
+            res_df=res_df,
+            mae=mae,
+            sigma=sigma,
+            spearman=corr,
+            n_simulations=n_sims,
+        )
+        logger.info(f"Saved Top 3 qualifying report to: {top3_report}")
+
+        return {
+            "track_key": track_key_clean,
+            "track_name": track_name,
+            "year": year,
+            "stage": stage,
+            "target_round": target_round,
+            "selected_model": "Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)",
+            "selected_mae": mae,
+            "spearman": corr,
+            "calibrated_sigma": sigma,
+            "calibration_source": calibration_source,
+            "team_residuals": team_residuals,
+            "predictions": res_df,
+            "top3": res_df.iloc[:3].copy(),
+            "output_dir": str(track_output_dir),
+        }

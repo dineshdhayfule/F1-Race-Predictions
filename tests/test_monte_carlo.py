@@ -121,7 +121,30 @@ def test_driver_specific_dnf_probability_alignment_is_validated():
         simulator.simulate(
             target,
             np.array([1.0, 2.0]),
-            driver_dnf_probs=np.array([0.5, 0.5]),
+            driver_dnf_probs=np.array([0.1, 0.2]),
             driver_dnf_driver_ids=["D2", "D1"],
             n_simulations=10,
         )
+
+
+def test_vectorized_percentile_ordering_and_dns_exclusion():
+    simulator = MonteCarloSimulator(_config())
+    target = _target()
+    target.loc[20, "StartingGridStatus"] = "DNS"
+    target.loc[21, "StartingGridStatus"] = "DSQ"
+    result, summary = simulator.simulate(target, np.linspace(1.0, 22.0, 22), n_simulations=1000)
+
+    assert summary["active_driver_count"] == 20
+    assert summary["driver_count"] == 22
+    active = result[result["StartingGridStatus"] == "CLASSIFIED"]
+    assert (active["P5"] <= active["P25"]).all()
+    assert (active["P25"] <= active["P50"]).all()
+    assert (active["P50"] <= active["P75"]).all()
+    assert (active["P75"] <= active["P95"]).all()
+    for col in ("WinProbability", "Top3Probability", "Top5Probability", "PointsProbability", "DNFProbability"):
+        assert (active[col] >= 0.0).all() and (active[col] <= 100.0).all()
+
+    non_starters = result[result["StartingGridStatus"].isin(["DNS", "DSQ"])]
+    assert len(non_starters) == 2
+    assert non_starters["ExpectedFinish"].isna().all()
+    assert (non_starters["WinProbability"] == 0.0).all()

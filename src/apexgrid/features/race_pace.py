@@ -98,8 +98,13 @@ def extract_stints_from_laps(
 
     stints = []
 
-    # Group by driver, stint number, and compound
-    for (drv, stint_no, compound), group in df.groupby(["Abbreviation", "Stint", "Compound"]):
+    # Group by driver, session (if available), stint number, and compound
+    group_cols = ["Abbreviation", "Session", "Stint", "Compound"] if "Session" in df.columns else ["Abbreviation", "Stint", "Compound"]
+    for group_key, group in df.groupby(group_cols):
+        if "Session" in df.columns:
+            drv, _sess, stint_no, compound = group_key
+        else:
+            drv, stint_no, compound = group_key
         # Sort chronologically by lap number
         lap_col = "LapNumber" if "LapNumber" in group.columns else None
         if lap_col:
@@ -285,7 +290,10 @@ def build_race_pace_features(
     for s_name in ("fp2", "fp1", "fp3"):
         s_df = clean_sessions.get(s_name)
         if s_df is not None and not s_df.empty and ("LapTime" in s_df.columns or "LapTimeSeconds" in s_df.columns):
-            all_laps_list.append(s_df)
+            tagged = s_df.copy()
+            if "Session" not in tagged.columns:
+                tagged["Session"] = s_name
+            all_laps_list.append(tagged)
 
     if not all_laps_list:
         # Leave unmeasured ranks/deltas as NaN so downstream SimpleImputer handles missingness

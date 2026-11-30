@@ -9,7 +9,7 @@ from typing import Optional, List, Dict, Any
 from pathlib import Path
 import pandas as pd
 
-from apexgrid.historical.api_client import HistoricalAPIClient
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
 from apexgrid.historical.models import RaceResultEntry, QualifyingResultEntry, SprintResultEntry
@@ -97,7 +97,7 @@ class SessionResultsService:
             races = response.get("MRData", {}).get("RaceTable", {}).get("Races", [])
             if races and races[0].get("SprintResults"):
                 return True
-        except (OSError, ValueError, KeyError, TypeError) as e:
+        except (HistoricalAPIError, OSError, ValueError, KeyError, TypeError) as e:
             logger.debug(f"API sprint check failed for {season} R{round_num}: {e}")
 
         return False
@@ -372,7 +372,14 @@ class SessionResultsService:
                 pos_text = str(pos) if pos is not None else str(row.get("ClassifiedPosition") or "DNF")
                 drv_id = str(row.get("DriverId") or row.get("Abbreviation") or "unknown").lower()
                 drv_name = str(row.get("FullName") or row.get("BroadcastName") or drv_id)
-                num = str(int(row["DriverNumber"])) if pd.notna(row.get("DriverNumber")) else None
+                raw_num = row.get("DriverNumber")
+                if pd.notna(raw_num):
+                    try:
+                        num = str(int(float(raw_num)))
+                    except (ValueError, TypeError):
+                        num = str(raw_num).strip() or None
+                else:
+                    num = None
                 c_id = str(row.get("TeamId") or row.get("TeamName") or "unknown").lower()
                 c_name = str(row.get("TeamName") or "Unknown")
                 grid = int(row["GridPosition"]) if pd.notna(row.get("GridPosition")) else None

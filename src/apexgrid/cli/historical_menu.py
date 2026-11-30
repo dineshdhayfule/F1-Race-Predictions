@@ -459,7 +459,7 @@ class HistoricalStatsMenu:
         tracks_cfg = self._load_tracks_registry()
         sorted_tracks = sorted(
             tracks_cfg.items(),
-            key=lambda kv: (kv[1].get("round_2026", 99), kv[0]),
+            key=lambda kv: (kv[1].get("round_2026") if kv[1].get("round_2026") is not None else 99, kv[0]),
         )
 
         index_map: Dict[str, tuple] = {}

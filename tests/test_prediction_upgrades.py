@@ -195,6 +195,9 @@ def test_predict_qualifying_uses_three_way_ensemble(tmp_path):
     assert res["calibration_source"] == "prior_fallback"
     assert res["calibrated_sigma"] == 2.85
     assert res["team_residuals"] == {}
+    assert "30% Ridge" in res.get("selected_model", "")
+    assert "40% RF" in res.get("selected_model", "")
+    assert "30% XGB" in res.get("selected_model", "")
     for col in ("Abbreviation", "ExpectedQualifyingPosition", "PoleProbability", "DeterministicScore"):
         assert col in df.columns
         assert df[col].notna().all()

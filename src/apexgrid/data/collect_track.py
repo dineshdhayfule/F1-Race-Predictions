@@ -132,7 +132,9 @@ def save_practice_laps(session, target_path: Path, force: bool = False):
         tmp_target = target_path.with_suffix(".csv.tmp")
         practice_data.to_csv(tmp_target, index=False)
         os.replace(tmp_target, target_path)
-        logger.info(f"  [OK] Saved {target_path.name}: {practice_data['Driver'].nunique()} drivers, {len(practice_data)} laps.")
+        driver_col = next((c for c in ("Driver", "Abbreviation", "DriverNumber") if c in practice_data.columns), None)
+        n_drivers = practice_data[driver_col].nunique() if driver_col else 0
+        logger.info(f"  [OK] Saved {target_path.name}: {n_drivers} drivers, {len(practice_data)} laps.")
         return practice_data
     except Exception as e:
         logger.info(f"  [INFO] {session.name} not available: {e}")

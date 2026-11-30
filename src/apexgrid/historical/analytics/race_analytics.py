@@ -117,8 +117,14 @@ class RacePerformanceAnalyticsService:
                     else:
                         finishing_dist["P11+"] += 1
                 else:
-                    dnfs += 1
-                    finishing_dist["DNF"] += 1
+                    status_lower = status.strip().lower()
+                    is_non_starter_or_dsq = any(
+                        tok in status_lower
+                        for tok in ("did not start", "dns", "disqualified", "dsq", "withdrawn")
+                    )
+                    if not is_non_starter_or_dsq:
+                        dnfs += 1
+                        finishing_dist["DNF"] += 1
                     retirements[status.strip()] += 1
 
                 # Points
