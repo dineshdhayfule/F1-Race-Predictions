@@ -557,6 +557,8 @@ def validate_and_format_session_laps(
         "Abbreviation", "Driver", "FullName", "BroadcastName",
         "DriverId", "DriverNumber", "driver", "code",
     }
+    from apexgrid.utils.driver_mapping import normalize_driver
+
     if not driver_columns.intersection(laps.columns):
         return False, f"No driver identifier column found in {canonical_type} laps.", None
 
