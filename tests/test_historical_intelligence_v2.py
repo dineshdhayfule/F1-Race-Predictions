@@ -287,11 +287,20 @@ def test_race_result_entry_backward_compatible_properties():
     assert sprint_entry.family_name == "Norris"
 
 
-def test_session_results_service_is_sprint_round():
+def test_session_results_service_is_sprint_round(tmp_path):
     """is_sprint_round accurately identifies sprint vs conventional rounds without live network dependency."""
     mock_api = MagicMock()
     mock_api.get_json.return_value = {"MRData": {"RaceTable": {"Races": []}}}
-    service = SessionResultsService(api_client=mock_api)
+    
+    season_dir = tmp_path / "data" / "raw" / "season" / "2026"
+    season_dir.mkdir(parents=True)
+    (season_dir/ "2026_round_4_sprint_race.csv").write_text(
+       "Driver,Position\nVER,1\n",
+        encoding="utf-8",
+    )
+        
+    
+    service = SessionResultsService(api_client=mock_api,root_dir=tmp_path)
     # Pre-2021 is never sprint
     assert service.is_sprint_round(2017, 1) is False
     assert service.is_sprint_round(2020, 1) is False
