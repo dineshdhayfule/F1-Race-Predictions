@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pandas as pd
 
 from apexgrid.data.collect_season import validate_and_format_session_laps
+from apexgrid.data.session_validation import validate_session_dataframe
 
 
 def test_session_lap_extraction_preserves_columns_and_original_positions():
@@ -72,3 +73,21 @@ def test_session_lap_extraction_does_not_fall_back_to_driver_results():
     assert valid is False
     assert "No lap-level records" in message
     assert result is None
+
+
+
+def test_session_validation_accepts_lap_level_qualifying_and_race_data():
+    laps = pd.DataFrame(
+        {
+            "Abbreviation": ["VER", "HAM"],
+            "LapNumber": [1, 2],
+            "LapTime": pd.to_timedelta(
+                ["0 days 00:01:30", "0 days 00:01:31"]
+            ),
+            "LapTimeSeconds": [90.0, 91.0],
+        }
+    )
+
+    for session_slug in ("qualifying", "sprint_qualifying", "sprint_race", "race"):
+        valid, errors = validate_session_dataframe(laps, session_slug)
+        assert valid is True, errors
