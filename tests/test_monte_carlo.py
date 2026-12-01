@@ -3,6 +3,7 @@ import pandas as pd
 import pytest
 
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
+from apexgrid.simulation.race_control_model import RaceControlModel
 
 
 def _config():
@@ -30,6 +31,69 @@ def _target():
 def test_default_draw_count():
     simulator = MonteCarloSimulator(_config())
     assert simulator.n_simulations == 10000
+
+
+def test_omitted_simulation_count_uses_configured_default():
+    simulator = MonteCarloSimulator(_config())
+    _, summary = simulator.simulate(_target().iloc[:2], np.array([1.0, 2.0]))
+    assert summary["n_simulations"] == 10000
+
+
+@pytest.mark.parametrize("n_simulations", [None, 0, -1])
+def test_non_positive_simulation_count_is_rejected(n_simulations):
+    simulator = MonteCarloSimulator(_config())
+    with pytest.raises(ValueError, match="n_simulations"):
+        simulator.simulate(
+            _target().iloc[:2],
+            np.array([1.0, 2.0]),
+            n_simulations=n_simulations,
+        )
+
+
+def test_configured_incident_shock_scale_reaches_race_control(monkeypatch):
+    config = _config()
+    config["monte_carlo"]["incident_shock_scale"] = 4.5
+    simulator = MonteCarloSimulator(config)
+    received_scale = []
+    original = simulator.race_control_model.simulate_race_control_disruptions_batch
+
+    def capture_scale(*args, **kwargs):
+        received_scale.append(kwargs["incident_shock_scale"])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(
+        simulator.race_control_model,
+        "simulate_race_control_disruptions_batch",
+        capture_scale,
+    )
+    simulator.simulate(_target().iloc[:2], np.array([1.0, 2.0]), n_simulations=20)
+    assert received_scale == [4.5]
+
+
+def test_incident_shock_scale_changes_red_flag_scores():
+    model = RaceControlModel()
+    base_scores = np.tile(np.arange(4.0), (20, 1))
+    running_mask = np.ones_like(base_scores, dtype=bool)
+    common = {
+        "base_scores": base_scores,
+        "running_mask": running_mask,
+        "p_sc": 0.0,
+        "p_vsc": 0.0,
+        "p_red_flag": 1.0,
+    }
+
+    no_shock = model.simulate_race_control_disruptions_batch(
+        **common,
+        rng=np.random.default_rng(42),
+        incident_shock_scale=0.0,
+    )
+    with_shock = model.simulate_race_control_disruptions_batch(
+        **common,
+        rng=np.random.default_rng(42),
+        incident_shock_scale=5.0,
+    )
+
+    assert not np.array_equal(no_shock, with_shock)
 
 
 @pytest.mark.slow

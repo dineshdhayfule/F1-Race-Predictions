@@ -8,6 +8,7 @@ Supports both:
 """
 
 from importlib import resources
+import json
 from pathlib import Path
 from typing import Optional
 
@@ -84,6 +85,25 @@ def resolve_config_file(filename: str, root_dir: Optional[Path] = None) -> Path:
             if candidate.exists():
                 return candidate
     return get_config_path(filename)
+
+
+def get_cache_dir(root_dir: Optional[Path] = None) -> Path:
+    """Resolve the configured FastF1 cache directory relative to the runtime root."""
+    root = Path(root_dir) if root_dir is not None else get_runtime_root()
+    if root.name == "raw" and root.parent.name == "data":
+        root = root.parent.parent
+    elif root.name == "data":
+        root = root.parent
+
+    settings_path = resolve_config_file("settings.json", root if root_dir is not None else None)
+    configured_dir = "data/cache"
+    if settings_path.exists():
+        with settings_path.open("r", encoding="utf-8") as settings_file:
+            paths = json.load(settings_file).get("paths", {})
+        configured_dir = paths.get("cache_dir") or configured_dir
+
+    cache_dir = Path(configured_dir).expanduser()
+    return cache_dir.resolve() if cache_dir.is_absolute() else (root / cache_dir).resolve()
 
 
 def get_workspace_dir(category: str) -> Path:

@@ -19,7 +19,7 @@ import re
 import shutil
 
 from apexgrid.data.deletion_audit import DeletionAuditLogger
-from apexgrid.utils.paths import get_runtime_root, resolve_config_file
+from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 
@@ -41,6 +41,7 @@ class DataManager:
 
     def __init__(self, root_dir: Optional[Path] = None, audit_logger: Optional[DeletionAuditLogger] = None):
         self.root_dir = (Path(root_dir) if root_dir is not None else get_runtime_root()).resolve()
+        self.cache_dir = get_cache_dir(self.root_dir)
         self.audit_logger = audit_logger or DeletionAuditLogger(root_dir=self.root_dir)
 
         # Configured tracks
@@ -169,8 +170,10 @@ class DataManager:
             self.root_dir / ".cache",
             self.root_dir / "cache",
         ]
+        if self.cache_dir.is_relative_to(self.root_dir):
+            cache_roots.insert(0, self.cache_dir)
 
-        for c_root in cache_roots:
+        for c_root in dict.fromkeys(cache_roots):
             if c_root.exists():
                 for root, _, files in os.walk(c_root):
                     for f in files:
@@ -393,10 +396,10 @@ class DataManager:
                             event_files["prediction_outputs"].append(f)
 
             # 4. Cache files in data/cache/{year} matching track patterns
-            cache_year = self.root_dir / "data" / "cache" / str(year)
+            cache_year = self.cache_dir / str(year)
             patterns = list(t_info.get("event_name_patterns", [clean_track]))
             patterns.append(clean_track.replace("_", " "))
-            if cache_year.exists():
+            if cache_year.is_relative_to(self.root_dir) and cache_year.exists():
                 for d in cache_year.iterdir():
                     if d.is_dir():
                         d_name_clean = d.name.lower().replace("_", " ")
@@ -604,7 +607,12 @@ class DataManager:
                 if d.exists() and d != self.root_dir and not any(d.iterdir()):
                     # Only remove if inside data/cache, fastf1_cache, cache, .cache, or outputs
                     rel = d.relative_to(self.root_dir).parts
-                    if rel[0] in ["outputs", "fastf1_cache", "cache", ".cache"] or (len(rel) >= 2 and rel[0] == "data" and rel[1] == "cache"):
+                    in_configured_cache = d == self.cache_dir or self.cache_dir in d.parents
+                    if (
+                        rel[0] in ["outputs", "fastf1_cache", "cache", ".cache"]
+                        or (len(rel) >= 2 and rel[0] == "data" and rel[1] == "cache")
+                        or in_configured_cache
+                    ):
                         d.rmdir()
             except OSError as exc:
                 logger.debug("Could not remove empty directory %s: %s", d, exc)

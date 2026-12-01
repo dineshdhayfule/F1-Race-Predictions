@@ -18,6 +18,13 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("monte_carlo")
 
 
+class _UseConfiguredSimulationCount:
+    pass
+
+
+_USE_CONFIGURED_SIMULATION_COUNT = _UseConfiguredSimulationCount()
+
+
 class MonteCarloSimulator:
     """Stochastic race simulation engine for finishing distributions and probabilistic outcomes."""
 
@@ -48,7 +55,7 @@ class MonteCarloSimulator:
         driver_dnf_probs: Optional[np.ndarray] = None,
         driver_dnf_driver_ids: Optional[list] = None,
         circuit_key: Optional[str] = None,
-        n_simulations: Optional[int] = None,
+        n_simulations: Optional[int] | _UseConfiguredSimulationCount = _USE_CONFIGURED_SIMULATION_COUNT,
         pace_sigma: Optional[float] = None,
         team_residuals: Optional[Dict[str, np.ndarray]] = None,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
@@ -72,14 +79,27 @@ class MonteCarloSimulator:
         circuit_key : str, optional
             Target circuit identifier.
         n_simulations : int, optional
-            Override draw count (e.g. 10000 default vs 25000 publication mode).
+            Positive draw-count override. Omit to use the configured count; explicit None is invalid.
 
         Returns
         -------
         tuple of (simulation_results_df, simulation_metadata_dict)
         """
+        if n_simulations is None:
+            raise ValueError("n_simulations must be a positive integer; got None.")
+        requested_simulations = (
+            self.n_simulations
+            if n_simulations is _USE_CONFIGURED_SIMULATION_COUNT
+            else n_simulations
+        )
+        try:
+            num_sims = int(requested_simulations)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("n_simulations must be a positive integer.") from exc
+        if num_sims <= 0:
+            raise ValueError("n_simulations must be greater than zero.")
+
         rng = np.random.default_rng(self.random_state)
-        num_sims = int(n_simulations) if n_simulations is not None else self.n_simulations
 
         # Calibrate sigma using MAD (robust standard deviation) if residuals available
         if pace_sigma is not None:
@@ -237,6 +257,7 @@ class MonteCarloSimulator:
                     p_vsc=p_vsc,
                     p_red_flag=p_rf,
                     rng=rng,
+                    incident_shock_scale=self.incident_scale,
                 )
 
             # Apply deterministic massive DNF penalty so retired cars never rank ahead of finishers

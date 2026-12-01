@@ -120,7 +120,7 @@ class DataLoader:
     ]
 
     def __init__(self, root_dir: Optional[Path] = None):
-        from apexgrid.utils.paths import get_runtime_root, resolve_config_file
+        from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
         self._explicit_root = root_dir is not None
         provided = Path(root_dir) if root_dir else get_runtime_root()
         settings_path = resolve_config_file("settings.json", provided if self._explicit_root else None)
@@ -145,6 +145,7 @@ class DataLoader:
             self.root_dir = provided
             self.raw_data_dir = self.root_dir / raw_rel
             self.processed_data_dir = self.root_dir / proc_rel
+        self.cache_dir = get_cache_dir(self.root_dir)
         self.tracks_config = self._load_tracks_config()
 
     def _load_tracks_config(self) -> Dict:

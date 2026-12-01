@@ -54,6 +54,15 @@ def test_ridge_architecture_and_scaling():
     assert pipe.named_steps["ridge"].alpha == 100.0
 
 
+def test_ridge_random_state_uses_model_specific_config():
+    config = _config()
+    config["models"]["ridge"]["random_state"] = 7
+    trainer = ModelTrainer(config)
+    pipe = trainer.fit_ridge(np.array([[0.0], [1.0], [2.0]]), np.array([1.0, 2.0, 3.0]))
+
+    assert pipe.named_steps["ridge"].random_state == 7
+
+
 def test_random_forest_hyperparameters():
     config = _config()
     df = _synthetic(config)

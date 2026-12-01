@@ -760,7 +760,7 @@ def cmd_health() -> None:
             table.add_row(f"[{APEX_RED}]FAIL[/]", "Dependencies", desc, f"Missing: {pkg}")
 
     # FastF1 Cache
-    cache_dir = loader.root_dir / "data" / "cache"
+    cache_dir = loader.cache_dir
     if cache_dir.exists():
         size_mb = sum(f.stat().st_size for f in cache_dir.glob("**/*") if f.is_file()) / (1024 * 1024)
         table.add_row(f"[{GREEN_FLAG}]OK[/]", "Storage", "FastF1 Cache", f"Active ({size_mb:.1f} MB in {cache_dir})")

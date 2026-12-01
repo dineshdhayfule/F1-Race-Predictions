@@ -60,10 +60,10 @@ class CalendarService:
         enable_cache: bool = False,
         cache_dir: Optional[Path] = None,
     ):
-        from apexgrid.utils.paths import get_runtime_root
+        from apexgrid.utils.paths import get_cache_dir, get_runtime_root
         self.root_dir = Path(root_dir) if root_dir else get_runtime_root()
         self.enable_cache = enable_cache
-        self.cache_dir = cache_dir or (self.root_dir / "data" / "cache")
+        self.cache_dir = Path(cache_dir) if cache_dir is not None else get_cache_dir(self.root_dir)
         self._memory_cache: Dict[int, List[CalendarEvent]] = {}
         self._fastf1_cache_initialized = False
 

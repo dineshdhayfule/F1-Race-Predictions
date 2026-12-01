@@ -28,11 +28,14 @@ def test_predict_help():
 
 
 def test_clean_force_option_uses_unambiguous_short_flag():
-    result = runner.invoke(app, ["clean", "--help"])
-    assert result.exit_code == 0
-    assert "--force" in result.output
-    assert "-f" in result.output
-    assert "-y" in result.output
+    from typer.main import get_command
+
+    clean_command = get_command(app).commands["clean"]
+    options = {option.name: option.opts for option in clean_command.params}
+
+    assert options["force"] == ["--force", "-f"]
+    assert "-y" in options["year"]
+    assert "-y" not in options["force"]
 
 
 def test_evaluate_title_shows_actual_training_rounds(monkeypatch):

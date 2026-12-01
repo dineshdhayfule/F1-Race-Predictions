@@ -802,10 +802,10 @@ def collect_season_data(
     elif include_practice is False and session_mode == "full":
         session_mode = "prediction_only"
 
-    from apexgrid.utils.paths import get_runtime_root
+    from apexgrid.utils.paths import get_cache_dir, get_runtime_root
     root = get_runtime_root()
     out_dir = output_dir or (root / "data" / "raw" / "season" / str(year))
-    cache_dir = root / "data" / "cache"
+    cache_dir = get_cache_dir(root)
     out_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -988,7 +988,7 @@ def collect_grand_prix(
     elif include_practice is False and session_mode == "full":
         session_mode = "prediction_only"
 
-    from apexgrid.utils.paths import get_runtime_root
+    from apexgrid.utils.paths import get_cache_dir, get_runtime_root
     root = get_runtime_root()
     from apexgrid.utils.paths import get_config_path
     config_file = get_config_path("tracks.json")
@@ -1004,7 +1004,7 @@ def collect_grand_prix(
 
     s_dir = season_output_dir or (root / "data" / "raw" / "season" / str(year))
     t_dir = output_dir or (root / "data" / "raw" / "tracks" / track_id.lower().strip() / str(year))
-    cache_dir = root / "data" / "cache"
+    cache_dir = get_cache_dir(root)
 
     s_dir.mkdir(parents=True, exist_ok=True)
     t_dir.mkdir(parents=True, exist_ok=True)

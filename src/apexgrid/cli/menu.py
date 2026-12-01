@@ -61,7 +61,7 @@ from apexgrid.data.calendar_service import CalendarService
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.network import is_internet_available
-from apexgrid.utils.paths import get_runtime_root, resolve_config_file
+from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
 from apexgrid.utils.season_utils import get_active_season
 
 ROOT = get_runtime_root()
@@ -2734,8 +2734,14 @@ class InteractiveMenu:
 
         # 4. Storage & Directories
         print(f"\n{Colors.BOLD}Data & Storage Directories:{Colors.RESET}")
-        for d_name in ["data/raw/season", "data/raw/tracks", "data/cache", "outputs"]:
-            d_path = self.root_dir / d_name
+        cache_dir = get_cache_dir(self.root_dir)
+        storage_dirs = [
+            ("data/raw/season", self.root_dir / "data" / "raw" / "season"),
+            ("data/raw/tracks", self.root_dir / "data" / "raw" / "tracks"),
+            (str(cache_dir), cache_dir),
+            ("outputs", self.root_dir / "outputs"),
+        ]
+        for d_name, d_path in storage_dirs:
             if d_path.exists():
                 print_success(f"Directory '{d_name}' accessible.")
             else:

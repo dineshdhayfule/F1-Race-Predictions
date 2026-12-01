@@ -129,7 +129,12 @@ def compute_grid_conversion_map(
             }
         else:
             # Running/classified finish (strictly excluding RETIRED, DNS, DSQ, NC, UNKNOWN)
-            running_finishes = b_df.loc[b_df["is_classified"], "Position"]
+            classified_df = (
+                b_df[b_df["is_classified"]]
+                if "is_classified" in b_df.columns
+                else b_df
+            )
+            running_finishes = classified_df["Position"]
             if running_finishes.empty:
                 # Conservative fallback: no confirmed classified finishes exist in this bucket.
                 # Revert to the neutral bucket midpoint (never average placeholder or unclassified positions).
@@ -138,11 +143,15 @@ def compute_grid_conversion_map(
                 running_mean = float(running_finishes.mean())
 
             # Retention rate: probability of finishing <= starting grid
-            retention_rate = float((b_df["Position"] <= b_df["GridPosition"]).mean())
+            retention_rate = (
+                float((classified_df["Position"] <= classified_df["GridPosition"]).mean())
+                if not classified_df.empty
+                else 0.60
+            )
             bucket_stats[b_name] = {
                 "running_mean": running_mean,
                 "retention_rate": retention_rate,
-                "count": float(len(b_df)),
+                "count": float(len(classified_df)),
             }
 
     # Generate smoothed stats for each grid position 1..N

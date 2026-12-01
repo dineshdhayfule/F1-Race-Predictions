@@ -126,6 +126,47 @@ def test_before_race_session_plan():
     ]
 
 
+def test_configured_cache_dir_is_used_by_runtime_paths(tmp_path, monkeypatch):
+    import json
+    from apexgrid.data.data_loader import DataLoader
+    from apexgrid.utils.paths import get_cache_dir
+    import apexgrid.data.collect_season as season_module
+    import apexgrid.utils.paths as paths_module
+
+    settings_dir = tmp_path / "config"
+    settings_dir.mkdir()
+    (settings_dir / "settings.json").write_text(
+        json.dumps({"paths": {"cache_dir": "custom/fastf1-cache"}}),
+        encoding="utf-8",
+    )
+
+    expected_cache_dir = tmp_path / "custom" / "fastf1-cache"
+    assert get_cache_dir(tmp_path) == expected_cache_dir
+    assert DataLoader(root_dir=tmp_path).cache_dir == expected_cache_dir
+
+    cache_paths = []
+    monkeypatch.setattr(paths_module, "get_runtime_root", lambda: tmp_path)
+    monkeypatch.setattr(
+        season_module.fastf1.Cache,
+        "enable_cache",
+        lambda cache_path: cache_paths.append(cache_path),
+    )
+    monkeypatch.setattr(
+        season_module.fastf1,
+        "get_event_schedule",
+        lambda year: pd.DataFrame({"RoundNumber": []}),
+    )
+
+    season_module.collect_season_data(
+        year=2026,
+        rounds=[],
+        output_dir=tmp_path / "raw",
+        verbose=False,
+    )
+
+    assert cache_paths == [str(expected_cache_dir)]
+
+
 def test_post_race_session_plan_includes_only_observed_results():
     assert get_allowed_stage_sessions("post_race", False) == [
         "fp1", "fp2", "fp3", "qualifying", "race",

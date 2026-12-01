@@ -44,7 +44,19 @@ def test_grid_conversion_maps_classified_finishes_and_excludes_dnfs():
     ])
     converted = compute_grid_conversion_map(df, expected_grid_size=2)
     assert converted[1]["expected_grid_finish"] == 1.0
-    assert converted[2]["expected_grid_finish"] == 1.714
+    assert converted[2]["expected_grid_finish"] == 1.833
+
+
+def test_grid_retention_and_shrinkage_use_classified_results_only():
+    df = pd.DataFrame([
+        {"Abbreviation": "VER", "GridPosition": 1, "Position": 2, "Status": "Finished"},
+        {"Abbreviation": "NOR", "GridPosition": 2, "Position": 1, "Status": "Not classified"},
+    ])
+
+    converted = compute_grid_conversion_map(df, expected_grid_size=2, shrinkage_m=1.0)
+
+    assert converted[1]["grid_retention_prob"] == 0.25
+    assert converted[2]["grid_retention_prob"] == 0.375
 
 
 def test_missing_status_uses_safe_fallback():

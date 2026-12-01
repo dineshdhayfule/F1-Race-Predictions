@@ -61,9 +61,10 @@ class ModelTrainer:
         """
         ridge_cfg = self.model_cfg.get("ridge", {})
         alpha = float(ridge_cfg.get("alpha", 100.0))
+        random_state = ridge_cfg.get("random_state", self.random_state)
         pipe = Pipeline([
             ("scaler", StandardScaler()),
-            ("ridge", Ridge(alpha=alpha, random_state=self.random_state))
+            ("ridge", Ridge(alpha=alpha, random_state=random_state))
         ])
         pipe.fit(X_imputed, y)
         return pipe

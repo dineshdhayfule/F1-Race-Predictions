@@ -309,9 +309,15 @@ class TestF05WalkForwardParity:
                 "random_forest": {"n_estimators": 5, "max_depth": 3},
                 "xgboost": {"n_estimators": 5, "max_depth": 3},
             },
+            "blending": {
+                "circuit_weights": {
+                    "street": {"grid_weight": 0.5, "ml_weight": 0.5},
+                },
+            },
             "random_seed": 42,
         }
         evaluator = ModelEvaluator(config)
+        unblended_evaluator = ModelEvaluator(config)
 
         # Create synthetic multi-round training dataframe with Round, GridPosition, ActualFinish
         df = pd.DataFrame({
@@ -331,10 +337,21 @@ class TestF05WalkForwardParity:
             stage="after_qualifying",
             apply_grid_blending=True,
         )
+        unblended = unblended_evaluator.evaluate_walk_forward(
+            training_df=df,
+            stage="after_qualifying",
+            apply_grid_blending=False,
+        )
 
         assert "ensemble_comparisons" in metrics
         assert len(metrics["ensemble_comparisons"]) > 0
         assert metrics["best_mae"] is not None
+        assert metrics["validation_rounds"] == [2]
+        np.testing.assert_allclose(
+            np.asarray(metrics["round_predictions"]["100% RF"]),
+            0.5 * np.asarray(unblended["round_predictions"]["100% RF"])
+            + 0.5 * metrics["grid_positions"],
+        )
 
 
 # =====================================================================

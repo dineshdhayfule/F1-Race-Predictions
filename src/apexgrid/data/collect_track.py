@@ -241,7 +241,8 @@ def collect_historical_track_data(
 
     # Target directory setup
     hist_dir = output_dir or (root / "data" / "raw" / "tracks" / t_key / "history")
-    cache_dir = hist_dir.parent / "cache" if output_dir else (root / "data" / "cache")
+    from apexgrid.utils.paths import get_cache_dir
+    cache_dir = get_cache_dir(root)
     hist_dir.mkdir(parents=True, exist_ok=True)
     cache_dir.mkdir(parents=True, exist_ok=True)
 

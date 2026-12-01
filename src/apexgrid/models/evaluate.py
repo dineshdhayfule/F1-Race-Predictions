@@ -364,9 +364,10 @@ class ModelEvaluator:
             # Ridge Regression
             ridge_cfg = self.model_cfg.get("ridge", {})
             alpha = float(ridge_cfg.get("alpha", 100.0))
+            ridge_random_state = ridge_cfg.get("random_state", self.random_state)
             ridge_pipe = Pipeline([
                 ("scaler", StandardScaler()),
-                ("ridge", Ridge(alpha=alpha, random_state=self.random_state)),
+                ("ridge", Ridge(alpha=alpha, random_state=ridge_random_state)),
             ])
             ridge_pipe.fit(X_train, y_train)
             ridge_pred = ridge_pipe.predict(X_test)
@@ -847,9 +848,10 @@ class ModelEvaluator:
             model_xgb.fit(X_train, y_train)
 
             ridge_cfg = self.model_cfg.get("ridge", {})
+            ridge_random_state = ridge_cfg.get("random_state", self.random_state)
             ridge_pipe = Pipeline([
                 ("scaler", StandardScaler()),
-                ("ridge", Ridge(alpha=float(ridge_cfg.get("alpha", 100.0)), random_state=self.random_state)),
+                ("ridge", Ridge(alpha=float(ridge_cfg.get("alpha", 100.0)), random_state=ridge_random_state)),
             ])
             ridge_pipe.fit(X_train, y_train)
 

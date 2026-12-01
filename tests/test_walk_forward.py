@@ -5,6 +5,28 @@ from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.train import ModelTrainer, prepare_pace_training_rows
 
 
+def _capture_model_fit_targets(monkeypatch):
+    import apexgrid.models.evaluate as evaluate_module
+
+    fitted_targets = []
+
+    class CaptureRegressor:
+        def __init__(self, **kwargs):
+            pass
+
+        def fit(self, X, y):
+            fitted_targets.append(np.asarray(y, dtype=float).copy())
+            return self
+
+        def predict(self, X):
+            return np.asarray(X, dtype=float)[:, 0]
+
+    monkeypatch.setattr(evaluate_module, "RandomForestRegressor", CaptureRegressor)
+    monkeypatch.setattr(evaluate_module.xgb, "XGBRegressor", CaptureRegressor)
+    monkeypatch.setattr(evaluate_module, "Pipeline", lambda steps: CaptureRegressor())
+    return fitted_targets
+
+
 def _config(features):
     return {
         "features": features,
@@ -14,29 +36,32 @@ def _config(features):
     }
 
 
-def test_chronological_fold_only_trains_on_prior_rounds():
-    df = pd.DataFrame([
-        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 1, "f": 1.0},
-        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2, "f": 2.0},
-        {"Round": 3, "Abbreviation": "VER", "ActualFinish": 3, "f": 3.0},
-        {"Round": 4, "Abbreviation": "VER", "ActualFinish": 4, "f": 4.0},
-    ])
-    rounds = sorted(df["Round"].unique())
-    for validation_round in rounds:
-        train = df[df["Round"] < validation_round]
-        test = df[df["Round"] == validation_round]
-        assert all(r < validation_round for r in train["Round"])
-        assert all(r == validation_round for r in test["Round"])
+def test_chronological_folds_fit_only_prior_round_targets(monkeypatch):
+    fitted_targets = _capture_model_fit_targets(monkeypatch)
+    rows = []
+    for round_num in range(1, 8):
+        for driver_num in (1, 2):
+            rows.append({
+                "Round": round_num,
+                "Abbreviation": f"D{driver_num}",
+                "ActualFinish": round_num * 10 + driver_num,
+                "f": float(driver_num),
+            })
+    df = pd.DataFrame(rows)
 
+    evaluator = ModelEvaluator(_config(["f"]))
+    result = evaluator.evaluate_walk_forward(df)
 
-def test_target_round_is_not_in_training_fold():
-    df = pd.DataFrame([
-        {"Round": r, "Abbreviation": "VER", "ActualFinish": r, "f": r}
-        for r in range(1, 8)
-    ])
-    target_round = 6
-    train = df[df["Round"] < target_round]
-    assert target_round not in train["Round"].values
+    assert result["validation_rounds"] == [4, 5, 6, 7]
+    assert len(fitted_targets) == len(result["validation_rounds"]) * 3
+    for fold_idx, validation_round in enumerate(result["validation_rounds"]):
+        expected = np.array([
+            round_num * 10 + driver_num
+            for round_num in range(1, validation_round)
+            for driver_num in (1, 2)
+        ], dtype=float)
+        for targets in fitted_targets[fold_idx * 3:(fold_idx + 1) * 3]:
+            np.testing.assert_array_equal(targets, expected)
 
 
 def test_empty_training_fold_must_not_produce_validation_success():
@@ -67,14 +92,26 @@ def test_austin_pre_fp1_insufficient_history_is_actionable():
     assert result["sample_count"] == 0
 
 
-def test_nan_training_targets_are_removed_before_fit():
+def test_walk_forward_excludes_nan_targets_from_fit_and_validation(monkeypatch):
+    fitted_targets = _capture_model_fit_targets(monkeypatch)
     df = pd.DataFrame([
-        {"Round": 1, "Abbreviation": "VER", "ActualFinish": np.nan, "f": 1.0},
-        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2.0, "f": 2.0},
+        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 10.0, "f": 1.0},
+        {"Round": 1, "Abbreviation": "NOR", "ActualFinish": np.nan, "f": 2.0},
+        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 20.0, "f": 1.0},
+        {"Round": 2, "Abbreviation": "NOR", "ActualFinish": np.nan, "f": 2.0},
     ])
-    df = df.dropna(subset=["ActualFinish"])
-    assert len(df) == 1
-    assert df["ActualFinish"].isna().sum() == 0
+    evaluator = ModelEvaluator({
+        **_config(["f"]),
+        "validation": {"min_train_rounds": 1},
+    })
+
+    result = evaluator.evaluate_walk_forward(df)
+
+    assert result["validation_rounds"] == [2]
+    assert result["actuals"].tolist() == [20.0]
+    assert len(fitted_targets) == 3
+    for targets in fitted_targets:
+        np.testing.assert_array_equal(targets, np.array([10.0]))
 
 
 def test_failed_fold_returns_blocked_validation_status():

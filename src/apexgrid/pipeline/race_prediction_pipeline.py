@@ -743,17 +743,22 @@ class RacePredictionPipeline:
         fallback_sigma = float(mc_cfg.get("fallback_sigma", 2.85))
         pace_sigma = float(stage_sigma_map.get(stage, fallback_sigma)) if weekend_only else None
 
+        simulation_kwargs = {
+            "target_df": target_features,
+            "deterministic_scores": blended_scores,
+            "residuals": residuals,
+            "empirical_dnf_rate": empirical_dnf,
+            "driver_dnf_probs": driver_dnf_probs,
+            "driver_dnf_driver_ids": target_features["Abbreviation"].tolist() if driver_dnf_probs is not None else None,
+            "circuit_key": track_key,
+            "pace_sigma": pace_sigma,
+            "team_residuals": team_residuals,
+        }
+        if n_simulations is not None:
+            simulation_kwargs["n_simulations"] = n_simulations
+
         sim_results, sim_meta = self.simulator.simulate(
-            target_df=target_features,
-            deterministic_scores=blended_scores,
-            residuals=residuals,
-            empirical_dnf_rate=empirical_dnf,
-            driver_dnf_probs=driver_dnf_probs,
-            driver_dnf_driver_ids=target_features["Abbreviation"].tolist() if driver_dnf_probs is not None else None,
-            circuit_key=track_key,
-            n_simulations=n_simulations,
-            pace_sigma=pace_sigma,
-            team_residuals=team_residuals,
+            **simulation_kwargs,
         )
         is_oos = False if weekend_only else eval_results.get("is_out_of_sample", bool(eval_results.get("validation_rounds")))
         val_status = "WEEKEND_ONLY_ANALYTICAL" if weekend_only else eval_results.get("validation_status", "CHRONOLOGICAL_WALK_FORWARD" if is_oos else "UNAVAILABLE")

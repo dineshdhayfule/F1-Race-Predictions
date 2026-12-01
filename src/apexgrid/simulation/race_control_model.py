@@ -85,6 +85,7 @@ class RaceControlModel:
         p_vsc: float,
         p_red_flag: float,
         rng: np.random.Generator,
+        incident_shock_scale: float = 1.2,
     ) -> Tuple[np.ndarray, Dict[str, bool]]:
         """
         Simulates race control interventions for a single Monte Carlo run.
@@ -133,7 +134,7 @@ class RaceControlModel:
 
         if has_rf:
             # Red flag neutralizes tyre degradation across the field and injects restart volatility
-            restart_shock = rng.normal(0.0, 1.2, size=n)
+            restart_shock = rng.normal(0.0, incident_shock_scale, size=n)
             scores += restart_shock
 
         return scores, events_occurred
@@ -146,6 +147,7 @@ class RaceControlModel:
         p_vsc: float,
         p_red_flag: float,
         rng: np.random.Generator,
+        incident_shock_scale: float = 1.2,
     ) -> np.ndarray:
         """
         Vectorized batch simulation of SC, VSC, and Red Flag disruptions over (S, N) arrays.
@@ -184,7 +186,7 @@ class RaceControlModel:
                 scores = np.where(lucky_vsc, scores - rng.uniform(0.6, 1.4, size=(num_sims, n)), scores)
 
         if np.any(has_rf):
-            restart_shock = rng.normal(0.0, 1.2, size=(num_sims, n))
+            restart_shock = rng.normal(0.0, incident_shock_scale, size=(num_sims, n))
             scores = np.where(has_rf & running, scores + restart_shock, scores)
 
         return scores
