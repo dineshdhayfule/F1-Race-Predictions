@@ -43,7 +43,7 @@ def test_evaluate_title_shows_actual_training_rounds(monkeypatch):
     from unittest.mock import MagicMock
 
     pipeline = SimpleNamespace(
-        tracks_config={"tracks": {"test_track": {"round_2026": 4}}},
+        tracks_config={"tracks": {"test_track": {}}},
         data_loader=SimpleNamespace(
             load_season_rounds=MagicMock(return_value=(None, None)),
             load_all_practice_sessions=MagicMock(return_value={}),
@@ -66,10 +66,60 @@ def test_evaluate_title_shows_actual_training_rounds(monkeypatch):
         "apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline",
         lambda root_dir: pipeline,
     )
+    event = SimpleNamespace(round_number=4, circuit_key="test_track")
+    calendar = SimpleNamespace(
+        get_event_by_circuit=lambda year, track_key: event,
+        get_event_by_round=lambda year, round_number: event,
+    )
+    monkeypatch.setattr("apexgrid.data.calendar_service.CalendarService", lambda root_dir: calendar)
 
     result = runner.invoke(app, ["evaluate", "--track", "test_track", "--year", "2026"])
     assert result.exit_code == 0
     assert "Rounds 1–3" in result.output
+
+
+def test_validate_command_builds_target_features_without_undefined_track_info(monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    feature_engineer = SimpleNamespace(
+        build_training_dataset=MagicMock(return_value=pd.DataFrame()),
+        build_target_dataset=MagicMock(return_value=pd.DataFrame()),
+    )
+    pipeline = SimpleNamespace(
+        tracks_config={"tracks": {"bahrain": {"display_name": "Bahrain Circuit"}}},
+        data_loader=SimpleNamespace(
+            load_season_rounds=MagicMock(return_value=(pd.DataFrame(), pd.DataFrame())),
+            load_all_practice_sessions=MagicMock(return_value={}),
+            load_weekend_sessions=MagicMock(return_value={}),
+            load_target_qualifying=MagicMock(
+                return_value=pd.DataFrame({"Abbreviation": ["VER"], "Position": [1]})
+            ),
+        ),
+        feature_engineer=feature_engineer,
+        data_validator=SimpleNamespace(audit_leakage=MagicMock(return_value={
+            "is_clean": True,
+            "training_samples": 1,
+            "target_drivers": 1,
+            "violations": [],
+        })),
+    )
+    event = SimpleNamespace(round_number=2)
+    monkeypatch.setattr(
+        "apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline",
+        lambda root_dir: pipeline,
+    )
+    monkeypatch.setattr(
+        "apexgrid.data.calendar_service.CalendarService",
+        lambda root_dir: SimpleNamespace(get_event_by_circuit=lambda year, key: event),
+    )
+
+    result = runner.invoke(app, ["validate", "--track", "bahrain", "--year", "2026"])
+
+    assert result.exit_code == 0, result.output
+    assert "PASSED" in result.output
+    assert feature_engineer.build_target_dataset.call_args.kwargs["track_name"] == "Bahrain Circuit"
 
 
 def test_prediction_results_display_missing_team_name(tmp_path, capsys):
@@ -330,9 +380,15 @@ def test_predict_quali_cli_runs_pre_qualifying_stage(tmp_path):
 
 
 def test_evaluate_accepts_circuit_alias():
+    from types import SimpleNamespace
     from unittest.mock import patch
-    # 'cota' resolves to 'austin' via resolve_circuit_key(); mock load_season_rounds to fail fast after track lookup
-    with patch("apexgrid.data.data_loader.DataLoader.load_season_rounds", side_effect=RuntimeError("STOP_AFTER_LOOKUP")):
+    # 'cota' resolves to 'austin'; stop after calendar-backed circuit validation.
+    calendar_event = SimpleNamespace(round_number=5, circuit_key="austin")
+    calendar = SimpleNamespace(get_event_by_round=lambda year, round_number: calendar_event)
+    with (
+        patch("apexgrid.data.calendar_service.CalendarService", return_value=calendar),
+        patch("apexgrid.data.data_loader.DataLoader.load_season_rounds", side_effect=RuntimeError("STOP_AFTER_LOOKUP")),
+    ):
         result = runner.invoke(app, ["evaluate", "-t", "cota", "-y", "2026", "-r", "5"])
         assert "Track 'cota' not found" not in result.output
         assert "STOP_AFTER_LOOKUP" in result.output

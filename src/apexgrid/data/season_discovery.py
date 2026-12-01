@@ -8,9 +8,11 @@ Enforces FastF1 historical coverage boundaries (>= 2018 for detailed session tel
 
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
+import json
 import pandas as pd
 
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.paths import resolve_config_file
 
 logger = get_logger("season_discovery")
 
@@ -31,8 +33,24 @@ class SeasonDiscovery:
     def __init__(self, root_dir: Optional[Path] = None):
         from apexgrid.utils.paths import get_runtime_root
         self.root_dir = Path(root_dir) if root_dir else get_runtime_root()
-        self.raw_season_dir = self.root_dir / "data" / "raw" / "season"
-        self.proc_season_dir = self.root_dir / "data" / "processed" / "season"
+        settings_path = resolve_config_file("settings.json", self.root_dir)
+        try:
+            with settings_path.open("r", encoding="utf-8") as settings_file:
+                paths = json.load(settings_file).get("paths", {})
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Unable to load configured season paths from %s: %s", settings_path, exc)
+            paths = {}
+
+        raw_path = Path(paths.get("raw_data_dir") or paths.get("data_raw") or "data/raw").expanduser()
+        processed_path = Path(
+            paths.get("processed_data_dir") or paths.get("data_processed") or "data/processed"
+        ).expanduser()
+        self.raw_season_dir = (
+            raw_path if raw_path.is_absolute() else self.root_dir / raw_path
+        ) / "season"
+        self.proc_season_dir = (
+            processed_path if processed_path.is_absolute() else self.root_dir / processed_path
+        ) / "season"
 
     def get_season_dir(self, year: int) -> Optional[Path]:
         """Returns the existing raw or processed directory for a season, or None."""

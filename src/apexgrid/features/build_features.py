@@ -5,8 +5,8 @@ Orchestrates training and target feature matrix construction for any F1 circuit.
 Enforces zero data leakage: target race result is strictly excluded from target features.
 """
 
-import json
 from typing import Dict, List, Optional, Any, Tuple
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -27,13 +27,13 @@ from apexgrid.features.teammate_features import (
 )
 from apexgrid.features.race_pace import build_race_pace_features
 from apexgrid.features.tire_degradation import build_tire_degradation_features, TIRE_FEATURE_COLUMNS
+from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver
 from apexgrid.simulation.strategy_simulator import build_pit_strategy_features
 from apexgrid.simulation.race_control_model import build_race_control_features
 from apexgrid.features.weather_features import build_weather_features
 from apexgrid.utils.driver_mapping import normalize_driver_series, filter_competing_drivers
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("build_features")
 
@@ -182,6 +182,13 @@ _STAGE_ALLOWED_WEEKEND_SESSIONS: Dict[str, set] = {
 }
 PRE_QUALI_STAGES = set(_STAGE_ALLOWED_WEEKEND_SESSIONS.keys())
 _PRE_QUALIFYING_STAGES = PRE_QUALI_STAGES
+CIRCUIT_FEATURE_COLUMNS = [
+    "circuit_laps",
+    "circuit_length_km",
+    "circuit_turns",
+    "circuit_overtaking_ease",
+    "circuit_is_street",
+]
 SUPPORTED_FEATURE_STAGES = {
     "pre_fp1",
     "after_fp1",
@@ -206,6 +213,7 @@ _TARGET_OUTCOME_COLUMNS = {
 
 # Pure weekend feature metrics (25 features) excluding all multi-race rolling form & EWMA metrics
 WEEKEND_ONLY_FEATURES: List[str] = [
+    *CIRCUIT_FEATURE_COLUMNS,
     "GridPosition",
     "grid_norm",
     "expected_grid_finish",
@@ -257,6 +265,7 @@ def _known_generated_features() -> set:
     for cols in STAGE_UNAVAILABLE_FEATURES.values():
         known_generated.update(cols)
     known_generated.update({
+        *CIRCUIT_FEATURE_COLUMNS,
         "GridPosition", "grid_norm", "expected_grid_finish", "grid_retention_prob",
         "QualifyingPosition", "quali_pos_norm", "quali_gap_pct", "quali_no_time",
         "q1_gap_pct", "q2_gap_pct", "q3_gap_pct", "practice_gap_pct", "practice_rank",
@@ -377,9 +386,11 @@ class FeatureEngineer:
         ewma_alpha: float = 0.3,
         expected_grid_size: int = 22,
         capabilities: Optional[Dict[str, bool]] = None,
+        root_dir: Optional[Path] = None,
     ):
         self.ewma_alpha = ewma_alpha
         self.expected_grid_size = expected_grid_size
+        self.root_dir = Path(root_dir) if root_dir is not None else None
         caps = capabilities or {}
         self.enable_race_pace = caps.get("race_pace_intelligence", True)
         self.enable_tire_degradation = caps.get("tire_degradation_modeling", False)
@@ -400,22 +411,25 @@ class FeatureEngineer:
         return dfs or None
 
     @staticmethod
-    def _get_track_total_laps(circuit_key: Optional[str]) -> int:
-        if not circuit_key:
-            return 56
-        try:
-            tracks_path = get_config_path("tracks.json")
-            if tracks_path.exists():
-                with open(tracks_path, "r", encoding="utf-8") as f:
-                    tracks = json.load(f).get("tracks", {})
-                canon = resolve_circuit_key(circuit_key)
-                info = tracks.get(canon) or tracks.get(str(circuit_key).lower().strip()) or {}
-                laps = info.get("laps")
-                if laps is not None:
-                    return int(laps)
-        except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
-            logger.warning("Unable to read lap-count configuration for %s: %s", circuit_key, exc)
-        return 56
+    def _get_track_total_laps(
+        circuit_key: Optional[str],
+        root_dir: Optional[Path] = None,
+    ) -> int:
+        """Backward-compatible lap-count helper backed by the profile resolver."""
+        return TrackProfileResolver.get_profile(
+            circuit_key or "unknown",
+            root_dir=root_dir,
+        ).laps
+
+    @staticmethod
+    def _circuit_feature_values(profile: TrackProfile) -> Dict[str, float]:
+        return {
+            "circuit_laps": float(profile.laps),
+            "circuit_length_km": float(profile.track_length_km),
+            "circuit_turns": float(profile.turns),
+            "circuit_overtaking_ease": float(profile.overtaking_ease),
+            "circuit_is_street": float(profile.circuit_type in {"street", "temporary"}),
+        }
 
     def build_training_dataset(
         self,
@@ -449,6 +463,7 @@ class FeatureEngineer:
             Complete training feature matrix with 'ActualFinish'.
         """
         rows = []
+        profiles_by_round: Dict[int, TrackProfile] = {}
         logger.info(f"Building training features across {len(train_rounds)} rounds: {train_rounds}")
 
         stage_clean = str(stage).lower().strip() if stage else None
@@ -520,7 +535,13 @@ class FeatureEngineer:
                  if col in first_race.index and pd.notna(first_race[col])),
                 f"round_{r}",
             )
-            circuit_key = resolve_circuit_key(circuit_raw) or circuit_raw.lower().replace(" ", "_")
+            track_profile = TrackProfileResolver.get_profile(
+                circuit_raw,
+                root_dir=self.root_dir,
+            )
+            profiles_by_round[int(r)] = track_profile
+            circuit_key = track_profile.track_key
+            circuit_features = self._circuit_feature_values(track_profile)
             team_map = race.set_index("Abbreviation")["TeamName"].to_dict() if "TeamName" in race.columns else {}
             td_feats = (
                 build_tire_degradation_features(
@@ -528,6 +549,8 @@ class FeatureEngineer:
                     drivers,
                     circuit_key=circuit_key,
                     team_map=team_map,
+                    circuit_type=track_profile.circuit_type,
+                    track_profile=track_profile,
                 )
                 if self.enable_tire_degradation
                 else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
@@ -540,6 +563,8 @@ class FeatureEngineer:
             rc_feats = build_race_control_features(
                 circuit_key=circuit_key,
                 drivers=drivers,
+                circuit_type=track_profile.circuit_type,
+                track_profile=track_profile,
             )
 
             # Capability 5: Weather Features
@@ -634,6 +659,7 @@ class FeatureEngineer:
                     ),
                     "Abbreviation": drv,
                     "TeamName": team,
+                    **circuit_features,
                     "ActualFinish": finish,
                     "RaceStatus": race_status,
                     "DNFTarget": dnf_target,
@@ -756,11 +782,22 @@ class FeatureEngineer:
                         "wet_conditions_indicator" in rnd_group.columns
                         and pd.to_numeric(rnd_group["wet_conditions_indicator"], errors="coerce").max() >= 0.5
                     )
+                    profile = profiles_by_round.get(int(rnd_val))
+                    if profile is None:
+                        profile = TrackProfileResolver.get_profile(
+                            rnd_ckey or "unknown",
+                            root_dir=self.root_dir,
+                        )
                     strat_rnd = build_pit_strategy_features(
                         target_df=rnd_group,
-                        total_laps=self._get_track_total_laps(rnd_ckey),
-                        circuit_key=rnd_ckey,
+                        total_laps=self._get_track_total_laps(
+                            profile.track_key,
+                            root_dir=self.root_dir,
+                        ),
+                        circuit_key=profile.track_key,
                         is_wet=is_wet_rnd,
+                        circuit_type=profile.circuit_type,
+                        track_profile=profile,
                     )
                     if not strat_rnd.empty:
                         for col in ("optimal_strategy_stops", "strategy_time_loss_sec"):
@@ -790,6 +827,7 @@ class FeatureEngineer:
         track_key: Optional[str] = None,
         expected_grid_size: Optional[int] = None,
         weekend_only: bool = False,
+        track_profile: Optional[TrackProfile] = None,
     ) -> pd.DataFrame:
         """
         Builds the target feature dataset for the upcoming race.
@@ -988,7 +1026,12 @@ class FeatureEngineer:
             else pd.DataFrame(columns=["Abbreviation"])
         )
 
-        canonical_key = resolve_circuit_key(track_key) or resolve_circuit_key(track_name) or str(track_name).lower().replace(" ", "_")
+        resolved_profile = track_profile or TrackProfileResolver.get_profile(
+            resolve_circuit_key(track_key) or resolve_circuit_key(track_name) or track_key or track_name,
+            root_dir=self.root_dir,
+        )
+        canonical_key = resolved_profile.track_key
+        circuit_features = self._circuit_feature_values(resolved_profile)
 
         # Capability 2: Tire Degradation Modeling
         td_feats = (
@@ -997,6 +1040,8 @@ class FeatureEngineer:
                 drivers,
                 circuit_key=canonical_key,
                 team_map=team_map,
+                circuit_type=resolved_profile.circuit_type,
+                track_profile=resolved_profile,
             )
             if self.enable_tire_degradation
             else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
@@ -1009,6 +1054,8 @@ class FeatureEngineer:
         rc_feats = build_race_control_features(
             circuit_key=canonical_key,
             drivers=drivers,
+            circuit_type=resolved_profile.circuit_type,
+            track_profile=resolved_profile,
         )
 
         # Capability 5: Weather Features
@@ -1085,6 +1132,7 @@ class FeatureEngineer:
                 "RaceName": track_name,
                 "Abbreviation": drv,
                 "TeamName": team,
+                **circuit_features,
 
                 # STRICT PRE-RACE: ActualFinish is intentionally excluded!
 
@@ -1204,9 +1252,11 @@ class FeatureEngineer:
             strat_df = (
                 build_pit_strategy_features(
                     target_df=target_df,
-                    total_laps=self._get_track_total_laps(canonical_key),
+                    total_laps=resolved_profile.laps,
                     circuit_key=canonical_key,
                     is_wet=is_wet_target,
+                    circuit_type=resolved_profile.circuit_type,
+                    track_profile=resolved_profile,
                 )
                 if self.enable_pit_strategy
                 else pd.DataFrame()

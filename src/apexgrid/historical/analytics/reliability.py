@@ -9,6 +9,7 @@ Computes:
 """
 
 from typing import List, Dict, Any
+from copy import deepcopy
 
 
 class ReliabilityAnalyticsService:
@@ -52,16 +53,16 @@ class ReliabilityAnalyticsService:
         """
         Retrieves reliability and attrition breakdown across historical eras.
         """
-        return self.ERA_ATTRITION_DATA
+        return deepcopy(self.ERA_ATTRITION_DATA)
 
     def get_most_attritional_races(self, top_n: int = 8) -> List[Dict[str, Any]]:
         """
         Retrieves the races with the highest attrition / fewest finishers in history.
         """
-        return self.MOST_ATTRITIONAL_RACES[:top_n]
+        return deepcopy(self.MOST_ATTRITIONAL_RACES[:top_n])
 
     def get_most_reliable_constructors(self, top_n: int = 5) -> List[Dict[str, Any]]:
         """
         Retrieves modern era constructor reliability rankings.
         """
-        return self.MOST_RELIABLE_CONSTRUCTORS_MODERN[:top_n]
+        return deepcopy(self.MOST_RELIABLE_CONSTRUCTORS_MODERN[:top_n])

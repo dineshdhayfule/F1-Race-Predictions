@@ -196,6 +196,8 @@ def test_evaluate_walk_forward_returns_team_residuals_and_ensemble_fallback():
 
 
 def test_predict_qualifying_uses_three_way_ensemble(tmp_path):
+    from types import SimpleNamespace
+
     pipeline = RacePredictionPipeline()
     pipeline.output_dir = tmp_path
 
@@ -219,7 +221,16 @@ def test_predict_qualifying_uses_three_way_ensemble(tmp_path):
     pipeline.data_loader.load_all_practice_sessions = MagicMock(return_value=sessions_by_round)
     pipeline.data_loader.load_weekend_sessions = MagicMock(return_value={"fp1": target_fp, "fp2": target_fp, "fp3": target_fp})
 
-    with patch("apexgrid.data.roster_resolver.RosterResolver.resolve_roster", return_value=pd.DataFrame({"Abbreviation": [d[0] for d in drivers], "TeamName": [d[1] for d in drivers]})):
+    calendar_event = SimpleNamespace(
+        round_number=3,
+        circuit_key="monza",
+        event_name="Italian Grand Prix",
+    )
+    calendar = SimpleNamespace(get_event_by_round=lambda year, round_number: calendar_event)
+    with (
+        patch("apexgrid.data.calendar_service.CalendarService", return_value=calendar),
+        patch("apexgrid.data.roster_resolver.RosterResolver.resolve_roster", return_value=pd.DataFrame({"Abbreviation": [d[0] for d in drivers], "TeamName": [d[1] for d in drivers]})),
+    ):
         res = pipeline.predict_qualifying(track_key="monza", year=2026, round_num=3, stage="after_fp3")
 
     df = res["predictions"]

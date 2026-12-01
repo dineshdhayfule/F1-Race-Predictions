@@ -73,6 +73,28 @@ def test_historical_readiness_accepts_completed_race_and_qualifying(tmp_path):
     assert result["completed_rounds"] == [1]
 
 
+def test_season_discovery_uses_configured_dataset_directories(tmp_path):
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "settings.json").write_text(
+        '{"paths":{"raw_data_dir":"warehouse/raw","processed_data_dir":"warehouse/processed"}}',
+        encoding="utf-8",
+    )
+    season_dir = tmp_path / "warehouse" / "raw" / "season" / "2026"
+    season_dir.mkdir(parents=True)
+    pd.DataFrame([{"Abbreviation": "VER", "Position": 1}]).to_csv(
+        season_dir / "2026_round_1_race.csv", index=False
+    )
+    pd.DataFrame([{"Abbreviation": "VER", "Position": 1}]).to_csv(
+        season_dir / "2026_round_1_qualifying.csv", index=False
+    )
+
+    discovery = SeasonDiscovery(root_dir=tmp_path)
+
+    assert discovery.get_season_dir(2026) == season_dir
+    assert discovery.get_season_status(2026)["completed_rounds"] == [1]
+
+
 def test_calendar_fallback_does_not_invent_sessions(tmp_path):
     from apexgrid.cli.menu import InteractiveMenu
     menu = InteractiveMenu(root_dir=tmp_path)

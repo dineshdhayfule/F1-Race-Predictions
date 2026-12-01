@@ -376,21 +376,30 @@ def cmd_evaluate(
     """Executes model walk-forward evaluation and prints metrics scorecard."""
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
     from apexgrid.utils.circuit_mapping import resolve_circuit_key
+    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 
     year = year or get_active_season()
 
     pipeline = RacePredictionPipeline(root_dir=PROJECT_ROOT)
     track_key = resolve_circuit_key(track) or track.lower().strip()
     tracks = pipeline.tracks_config.get("tracks", {})
-    if track_key not in tracks:
-        print_error(f"Track '{track_key}' not found in tracks.json. Available: {list(tracks.keys())}")
+    calendar = CalendarService(root_dir=PROJECT_ROOT)
+    try:
+        event = (
+            calendar.get_event_by_round(year, round_num)
+            if round_num is not None
+            else calendar.get_event_by_circuit(year, track_key)
+        )
+    except CalendarUnavailableError as exc:
+        print_error(f"Calendar unavailable for {year}: {exc}")
         raise typer.Exit(code=1)
-
-    track_info = tracks[track_key]
-    target_round = round_num or track_info.get(f"round_{year}", track_info.get("round_2026"))
-    if not target_round:
-        print_error(f"Round not configured for circuit '{track_key}' in season {year}.")
+    if event is None:
+        print_error(f"Circuit '{track_key}' is not present in the {year} season schedule.")
         raise typer.Exit(code=1)
+    if event.circuit_key and resolve_circuit_key(track_key) and event.circuit_key != resolve_circuit_key(track_key):
+        print_error(f"Round {event.round_number} in {year} is {event.circuit_key}, not {track_key}.")
+        raise typer.Exit(code=1)
+    target_round = event.round_number
 
     train_rounds = list(range(1, target_round))
     if not train_rounds:
@@ -453,32 +462,24 @@ def cmd_validate(
     """Executes dataset integrity and future leakage verification."""
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
     from apexgrid.utils.circuit_mapping import resolve_circuit_key
+    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 
     year = year or get_active_season()
 
     pipeline = RacePredictionPipeline(root_dir=PROJECT_ROOT)
     track_key = resolve_circuit_key(track) or track.lower().strip()
     tracks = pipeline.tracks_config.get("tracks", {})
-    if track_key not in tracks:
-        print_error(f"Track '{track_key}' not found in tracks.json.")
+    track_info = tracks.get(track_key, {})
+    try:
+        event = CalendarService(root_dir=PROJECT_ROOT).get_event_by_circuit(year, track_key)
+    except CalendarUnavailableError as exc:
+        print_error(f"Calendar unavailable for {year}: {exc}")
         raise typer.Exit(code=1)
-
-    track_info = tracks[track_key]
-    target_round = track_info.get(f"round_{year}")
-    if target_round is None:
-        try:
-            from apexgrid.data.calendar_service import CalendarService
-            cal_event = CalendarService().get_event_by_circuit(year, track_key)
-            if cal_event is not None:
-                target_round = cal_event.round_number
-        except Exception:
-            target_round = None
-    if target_round is None:
-        target_round = track_info.get("round_2026")
-    if target_round is None or int(target_round) <= 1:
+    if event is None or int(event.round_number) <= 1:
+        target_round = event.round_number if event is not None else None
         print_error(f"Cannot run walk-forward validation for {track_key} {year} (round={target_round}): requires Round >= 2.")
         raise typer.Exit(code=1)
-    target_round = int(target_round)
+    target_round = int(event.round_number)
 
     with console.status(f"[bold {TELEMETRY_CYAN}]Auditing anti-leakage constraints for {track.title()} {year} [{stage}]...[/]"):
         try:
@@ -565,7 +566,11 @@ def cmd_collect(
 
 @app.command("clean", help="Safely manage and selectively delete cached data or prediction outputs")
 def cmd_clean(
-    cache: bool = typer.Option(False, "--cache", help="Delete FastF1 cache and temporary download files"),
+    cache: bool = typer.Option(
+        False,
+        "--cache",
+        help="Delete configured disposable caches; scoped filters exclude the shared FastF1 cache",
+    ),
     outputs: bool = typer.Option(False, "--outputs", help="Delete prediction outputs and generated reports"),
     collected: bool = typer.Option(False, "--collected", help="Delete collected session datasets"),
     track: Optional[str] = typer.Option(None, "--track", "-t", help="Target circuit identifier"),
@@ -616,6 +621,11 @@ def cmd_clean(
         target_files = dm.discover_cache_data(year=year, track=track)
         op_name = f"Delete Cached Data ({year if year else 'All Seasons'})"
         op_type = "cache"
+        if year is not None or track is not None:
+            console.print(
+                "[dim]Scoped cache cleanup targets calendar/grid entries. "
+                "The shared FastF1 HTTP cache is only included when no year/track filter is used.[/dim]"
+            )
     elif outputs:
         target_files = dm.discover_prediction_outputs(track_key=track, year=year)
         op_name = f"Delete Prediction Outputs ({track.title() if track else 'All Circuits'})"
@@ -684,8 +694,9 @@ def cmd_clean(
 
 @app.command("circuits", help="List championship circuits in the FIA Formula 1 Calendar")
 def cmd_circuits() -> None:
-    """Displays championship calendar registry."""
+    """Displays the authoritative championship calendar."""
     from apexgrid.data.data_loader import DataLoader
+    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 
     active_year = get_active_season()
     loader = DataLoader(root_dir=PROJECT_ROOT)
@@ -702,20 +713,26 @@ def cmd_circuits() -> None:
     table.add_column("Speed Bias", justify="right")
     table.add_column("Sprint", justify="center")
 
+    try:
+        events = CalendarService(root_dir=PROJECT_ROOT).get_season_schedule(active_year)
+    except CalendarUnavailableError as exc:
+        console.print(f"[yellow]Calendar unavailable for {active_year}: {exc}[/yellow]")
+        events = []
+
     rows = []
-    for tk, tinfo in tracks_cfg.items():
-        rnd = tinfo.get(f"round_{active_year}", tinfo.get("round_2026", 99))
-        name = tinfo.get("display_name", tk.title())
-        country = tinfo.get("country", "")
+    for event in events:
+        tk = event.circuit_key or "-"
+        tinfo = tracks_cfg.get(tk, {})
+        rnd = event.round_number
+        name = event.event_name or event.circuit_name or tk.title()
+        country = event.country
         length = f"{tinfo.get('track_length_km', 0.0):.3f}"
         ctype = str(tinfo.get("circuit_type", "permanent")).title()
         overtaking = f"{tinfo.get('overtaking_ease', 0.5):.2f}"
         speed = f"{tinfo.get('speed_bias', 0.5):.2f}"
-        is_sprint = tinfo.get(f"sprint_weekend_{active_year}", tinfo.get("sprint_weekend_2026"))
-        sprint = f"[{TIMING_PURPLE}]Yes[/]" if is_sprint else "No"
+        sprint = f"[{TIMING_PURPLE}]Yes[/]" if event.is_sprint else "No"
         rows.append((rnd, name, country, tk, length, ctype, overtaking, speed, sprint))
 
-    rows.sort(key=lambda x: x[0])
     for r in rows:
         table.add_row(f"R{r[0]:02d}", r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8])
 
@@ -759,13 +776,30 @@ def cmd_health() -> None:
         except ImportError:
             table.add_row(f"[{APEX_RED}]FAIL[/]", "Dependencies", desc, f"Missing: {pkg}")
 
-    # FastF1 Cache
-    cache_dir = loader.cache_dir
-    if cache_dir.exists():
-        size_mb = sum(f.stat().st_size for f in cache_dir.glob("**/*") if f.is_file()) / (1024 * 1024)
-        table.add_row(f"[{GREEN_FLAG}]OK[/]", "Storage", "FastF1 Cache", f"Active ({size_mb:.1f} MB in {cache_dir})")
-    else:
-        table.add_row(f"[{MUTED_GREY}]INFO[/]", "Storage", "FastF1 Cache", "Cache not yet populated")
+    # Cache state distinguishes configured disk storage from active FastF1 use.
+    from apexgrid.data.data_manager import DataManager
+
+    cache_status = DataManager(root_dir=PROJECT_ROOT).get_cache_status()
+    root_state = "Present" if cache_status["root_exists"] else "Not created"
+    table.add_row(
+        f"[{GREEN_FLAG if cache_status['root_exists'] else MUTED_GREY}]INFO[/]",
+        "Storage",
+        "Cache Root",
+        f"{root_state}: {cache_status['root']}",
+    )
+    for namespace, details in cache_status["namespaces"].items():
+        namespace_state = "Present" if details["exists"] else "Not created"
+        if namespace == "fastf1":
+            activation = "enabled in this process" if cache_status["fastf1_active"] else "not enabled in this process"
+        else:
+            activation = "disk cache available"
+        table.add_row(
+            f"[{GREEN_FLAG if details['exists'] else MUTED_GREY}]INFO[/]",
+            "Storage",
+            f"{namespace.title()} Cache",
+            f"{namespace_state}; {activation}; {details['file_count']} files "
+            f"({details['size_bytes'] / (1024 * 1024):.1f} MB) at {details['path']}",
+        )
 
     # Circuit Registry
     active_year = get_active_season()

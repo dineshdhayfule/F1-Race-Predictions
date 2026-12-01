@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -79,6 +80,16 @@ def test_training_and_target_builders_tolerate_disabled_empty_subsystems():
 
     assert training["Abbreviation"].tolist() == ["VER", "HAM"]
     assert target["Abbreviation"].tolist() == ["VER", "HAM"]
+    circuit_features = [
+        "circuit_laps",
+        "circuit_length_km",
+        "circuit_turns",
+        "circuit_overtaking_ease",
+        "circuit_is_street",
+    ]
+    for features in (training, target):
+        assert set(circuit_features).issubset(features.columns)
+        assert np.isfinite(features[circuit_features].to_numpy(dtype=float)).all()
 
 
 def test_weather_features_use_weekend_sessions_and_respect_pre_fp1_mask():
@@ -171,8 +182,14 @@ def test_target_weather_uses_stage_filtered_sessions_and_respects_disabled_race_
     assert target["weather_confidence"].eq(0.85).all()
 
 
-def test_track_lap_counts_and_2026_rounds_are_configured():
+def test_track_profiles_have_valid_lap_counts_and_no_season_schedule_fields():
     config_path = Path(__file__).resolve().parents[1] / "src" / "apexgrid" / "config" / "tracks.json"
     tracks = json.loads(config_path.read_text(encoding="utf-8"))["tracks"]
     assert all(isinstance(track.get("laps"), int) and track["laps"] > 0 for track in tracks.values())
-    assert tracks["miami"]["round_2026"] != tracks["bahrain"]["round_2026"]
+    assert all(
+        not any(
+            key.startswith(("round_", "sprint_weekend_", "known_penalties_"))
+            for key in track
+        )
+        for track in tracks.values()
+    )

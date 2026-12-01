@@ -60,39 +60,34 @@ def format_year_range(years: Optional[List[int]]) -> str:
     return ", ".join(ranges)
 
 
-def get_event_by_track_id(year: int, track_id: str, tracks_config: dict):
+def get_event_by_track_id(
+    year: int,
+    track_id: str,
+    tracks_config: Optional[dict] = None,
+    root_dir: Optional[Path] = None,
+):
     track_key = resolve_circuit_key(track_id) or str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
-    try:
-        schedule = fastf1.get_event_schedule(year)
-    except Exception as e:
-        raise RuntimeError(f"Schedule unavailable for {year} (off-season or API error): {e}") from e
+    from apexgrid.data.calendar_service import CalendarService
 
-    if schedule is None or schedule.empty or "EventName" not in schedule.columns or "RoundNumber" not in schedule.columns:
-        raise RuntimeError(f"Official {year} FIA schedule has not been published yet.")
+    event = CalendarService(root_dir=root_dir).get_event_by_circuit(year, track_key)
+    if event is None:
+        raise RuntimeError(f"Could not locate {track_id} in the {year} season schedule.")
 
-    info = tracks_config.get(track_key)
-    if not info:
-        raise ValueError(f"Unknown track_id '{track_id}'.")
-
-    # Match by round if configured for this year
-    if f"round_{year}" in info:
-        r_num = info[f"round_{year}"]
-        match = schedule[schedule["RoundNumber"] == r_num]
-        if not match.empty:
-            return match.iloc[0]
-
-    # Match by event name patterns
-    patterns = "|".join(info.get("event_name_patterns", [track_id]))
-    match = schedule[schedule["EventName"].str.contains(patterns, case=False, na=False)]
-    if not match.empty:
-        return match.iloc[0]
-
-    if "Location" in schedule.columns:
-        match = schedule[schedule["Location"].fillna("").astype(str).str.contains(patterns, case=False, na=False)]
-        if not match.empty:
-            return match.iloc[0]
-
-    raise RuntimeError(f"Could not locate {track_id} in {year} schedule.")
+    event_row = {
+        "RoundNumber": event.round_number,
+        "EventName": event.event_name,
+        "OfficialEventName": event.official_event_name,
+        "Country": event.country,
+        "Location": event.location,
+        "EventDate": event.event_date,
+        "EventFormat": event.event_format,
+    }
+    for session_index, (session_name, session_date) in enumerate(event.sessions.items(), start=1):
+        if session_index > 5:
+            break
+        event_row[f"Session{session_index}"] = session_name
+        event_row[f"Session{session_index}DateUtc"] = session_date
+    return pd.Series(event_row)
 
 
 def save_practice_laps(session, target_path: Path, force: bool = False):
@@ -241,12 +236,10 @@ def collect_historical_track_data(
 
     # Target directory setup
     hist_dir = output_dir or (root / "data" / "raw" / "tracks" / t_key / "history")
-    from apexgrid.utils.paths import get_cache_dir
-    cache_dir = get_cache_dir(root)
+    from apexgrid.utils.paths import enable_fastf1_cache
     hist_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir.mkdir(parents=True, exist_ok=True)
 
-    fastf1.Cache.enable_cache(str(cache_dir))
+    enable_fastf1_cache(root)
     logger.info(f"Collecting historical data for {display_name} ({t_key}) across years: {years}")
 
     newly_saved_race = False
@@ -255,7 +248,7 @@ def collect_historical_track_data(
     for y in sorted(years):
         # 1. Locate event in season schedule
         try:
-            event = get_event_by_track_id(y, t_key, tracks_config)
+            event = get_event_by_track_id(y, t_key, tracks_config, root_dir=root)
             round_num = int(event["RoundNumber"])
             event_name = event["EventName"]
         except Exception as e:

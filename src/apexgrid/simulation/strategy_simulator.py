@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.features.track_profile_resolver import TrackProfile, resolve_circuit_prior
 from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("strategy_simulator")
@@ -42,23 +42,20 @@ class PitStrategySimulator:
         })
         self.circuit_priors = self.config.get("circuit_priors", {})
 
-    def get_circuit_pit_loss(self, circuit_key: Optional[str]) -> float:
+    def get_circuit_pit_loss(
+        self,
+        circuit_key: Optional[str],
+        circuit_type: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
+    ) -> float:
         """Returns total pit-lane time loss for a given circuit."""
-        raw = str(circuit_key).lower().strip() if circuit_key else "default"
-        canon = resolve_circuit_key(raw)
-        candidates = [c for c in [canon, raw] if c]
-        if "japan" in candidates and "suzuka" not in candidates:
-            candidates.append("suzuka")
-        if "suzuka" in candidates and "japan" not in candidates:
-            candidates.append("japan")
-        if "sao_paulo" in candidates and "interlagos" not in candidates:
-            candidates.append("interlagos")
-        if "interlagos" in candidates and "sao_paulo" not in candidates:
-            candidates.append("sao_paulo")
-        for k in candidates:
-            if k in self.circuit_priors:
-                return float(self.circuit_priors[k].get("pit_loss_seconds", self.default_pit_loss))
-        return float(self.circuit_priors.get("default", {}).get("pit_loss_seconds", self.default_pit_loss))
+        prior = resolve_circuit_prior(
+            self.circuit_priors,
+            circuit_key,
+            circuit_type=circuit_type,
+            track_profile=track_profile,
+        )
+        return float(prior.get("pit_loss_seconds", self.default_pit_loss))
 
     def calculate_stint_time(
         self,
@@ -100,12 +97,14 @@ class PitStrategySimulator:
         circuit_key: Optional[str] = None,
         driver_deg_rates: Optional[Dict[str, float]] = None,
         is_wet: bool = False,
+        circuit_type: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
     ) -> List[Dict[str, Any]]:
         """
         Generates and ranks plausible strategy candidates for a race distance.
         Enforces 2-compound rule for dry races.
         """
-        pit_loss = self.get_circuit_pit_loss(circuit_key)
+        pit_loss = self.get_circuit_pit_loss(circuit_key, circuit_type, track_profile)
         deg_rates = driver_deg_rates or {}
         candidates = []
 
@@ -242,6 +241,8 @@ class PitStrategySimulator:
         total_laps: int = 56,
         circuit_key: Optional[str] = None,
         is_wet: bool = False,
+        circuit_type: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
     ) -> pd.DataFrame:
         """
         Runs strategy simulation for every driver on the target starting grid.
@@ -284,6 +285,8 @@ class PitStrategySimulator:
                 circuit_key=circuit_key,
                 driver_deg_rates=d_deg,
                 is_wet=is_wet,
+                circuit_type=circuit_type,
+                track_profile=track_profile,
             )
             driver_candidates.append((drv, strategies, conf))
 
@@ -330,6 +333,8 @@ def build_pit_strategy_features(
     total_laps: int = 56,
     circuit_key: Optional[str] = None,
     is_wet: bool = False,
+    circuit_type: Optional[str] = None,
+    track_profile: Optional[TrackProfile] = None,
 ) -> pd.DataFrame:
     """Unified entry point for generating pit strategy features."""
     sim = PitStrategySimulator()
@@ -338,5 +343,7 @@ def build_pit_strategy_features(
         total_laps=total_laps,
         circuit_key=circuit_key,
         is_wet=is_wet,
+        circuit_type=circuit_type,
+        track_profile=track_profile,
     )
 

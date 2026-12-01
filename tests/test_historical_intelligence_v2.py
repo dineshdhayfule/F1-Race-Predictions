@@ -223,6 +223,21 @@ def test_era_analytics_service():
     assert cmp_res["era_1"]["name"] == "Atmospheric V10 / High-Rev Era"
 
 
+def test_historical_analytics_results_do_not_expose_mutable_class_data():
+    records = AllTimeRecordsService()
+    wins = records.get_all_time_wins(top_n=1)
+    wins[0]["driver"] = "Corrupted"
+    assert records.get_all_time_wins(top_n=1)[0]["driver"] == "Lewis Hamilton"
+
+    eras = EraAnalyticsService()
+    eras.get_era_overview()[0]["name"] = "Corrupted"
+    assert eras.get_era_overview()[0]["name"] == "Front-Engine Era"
+
+    reliability = ReliabilityAnalyticsService()
+    reliability.get_season_attrition_rates()[0]["races"] = -1
+    assert reliability.get_season_attrition_rates()[0]["races"] == 84
+
+
 def test_historical_menu_instantiation():
     """HistoricalStatsMenu instantiates all 11 service attributes cleanly."""
     menu = HistoricalStatsMenu()

@@ -28,31 +28,176 @@ from apexgrid.features.grid_features import (
     resolve_fia_starting_grid,
 )
 from apexgrid.utils.driver_mapping import DRIVER_CATALOG, NAME_TO_CODE, normalize_driver_series
+from apexgrid.utils.json_cache import read_json_cache, write_json_cache
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("grid_retriever")
+
+GRID_CACHE_TTL_SECONDS = 30 * 60
+GRID_CACHE_SCHEMA_VERSION = 1
 
 
 class StartingGridRetriever:
     """Authoritative multi-source retrieval and validation engine for F1 starting grids."""
 
     def __init__(self, root_dir: Optional[Union[str, Path]] = None):
-        from apexgrid.utils.paths import get_runtime_root
+        from apexgrid.utils.paths import get_cache_dir, get_runtime_root
         self.root_dir = Path(root_dir) if root_dir else get_runtime_root()
         self.grids_dir = self.root_dir / "data" / "grids"
         self.raw_grids_dir = self.root_dir / "data" / "raw" / "grids"
+        self.cache_dir = get_cache_dir(self.root_dir)
+        self.grid_cache_dir = self.cache_dir / "grids"
 
     def get_manifest_path(self, year: int, round_num: int) -> Path:
         """Returns the canonical path for an official starting grid manifest."""
         return self.grids_dir / str(year) / f"{year}_round_{round_num}_starting_grid.json"
 
-    def get_openf1_cache_path(self, year: int, round_num: int) -> Path:
-        """Returns the canonical path for cached OpenF1 starting grid data."""
-        return self.raw_grids_dir / str(year) / f"{year}_round_{round_num}_openf1_grid.json"
+    @staticmethod
+    def _cache_context(
+        source: str,
+        year: int,
+        round_num: int,
+        track_key: str,
+        stage: str,
+    ) -> Dict[str, Any]:
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
-    def get_f1_website_cache_path(self, year: int, round_num: int) -> Path:
-        """Returns the canonical path for cached official F1 website starting grid data."""
-        return self.raw_grids_dir / str(year) / f"{year}_round_{round_num}_f1_website_grid.json"
+        circuit = resolve_circuit_key(track_key) or str(track_key).strip().lower()
+        if not re.fullmatch(r"[a-z0-9_-]+", circuit):
+            raise ValueError(f"Invalid circuit identifier for grid cache: {track_key!r}")
+        stage_key = re.sub(r"[^a-z0-9_-]+", "_", str(stage or "after_qualifying").lower().strip()).strip("_")
+        if not stage_key:
+            stage_key = "after_qualifying"
+        return {
+            "type": "starting_grid",
+            "schema_version": GRID_CACHE_SCHEMA_VERSION,
+            "source": source,
+            "year": int(year),
+            "round": int(round_num),
+            "circuit": circuit,
+            "stage": stage_key,
+        }
+
+    def _grid_cache_path(self, context: Dict[str, Any], source: str) -> Path:
+        return (
+            self.grid_cache_dir
+            / str(context["year"])
+            / str(context["circuit"])
+            / f"round_{context['round']}"
+            / str(context["stage"])
+            / f"{source}.json"
+        )
+
+    def get_openf1_cache_path(
+        self,
+        year: int,
+        round_num: int,
+        track_key: str = "unknown",
+        stage: str = "after_qualifying",
+    ) -> Path:
+        """Return the namespaced OpenF1 cache path for a grid retrieval context."""
+        context = self._cache_context("openf1", year, round_num, track_key, stage)
+        return self._grid_cache_path(context, "openf1")
+
+    def get_f1_website_cache_path(
+        self,
+        year: int,
+        round_num: int,
+        track_key: str = "unknown",
+        stage: str = "after_qualifying",
+    ) -> Path:
+        """Return the namespaced F1 website cache path for a grid retrieval context."""
+        context = self._cache_context("f1_website", year, round_num, track_key, stage)
+        return self._grid_cache_path(context, "f1_website")
+
+    def _legacy_grid_cache_path(self, source: str, year: int, round_num: int) -> Path:
+        return self.raw_grids_dir / str(year) / f"{year}_round_{round_num}_{source}_grid.json"
+
+    @staticmethod
+    def _read_legacy_grid_cache(path: Path) -> Optional[Dict[str, Any]]:
+        if not path.exists():
+            return None
+        try:
+            with path.open("r", encoding="utf-8") as cache_file:
+                data = json.load(cache_file)
+            return data if isinstance(data, dict) else None
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Could not read legacy grid cache %s: %s", path, exc)
+            return None
+
+    @staticmethod
+    def _grid_payload_matches(
+        data: Dict[str, Any],
+        year: int,
+        round_num: int,
+        track_key: str,
+    ) -> bool:
+        if "season" not in data or "round" not in data or not data.get("circuit_key"):
+            return False
+        try:
+            if int(data["season"]) != int(year) or int(data["round"]) != int(round_num):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            return False
+        payload_circuit = str(data["circuit_key"]).strip().lower()
+        if payload_circuit != str(track_key).strip().lower():
+            from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
+            payload_key = resolve_circuit_key(payload_circuit)
+            requested_key = resolve_circuit_key(track_key)
+            if not payload_key or payload_key != requested_key:
+                return False
+        return True
+
+    def _load_grid_cache(
+        self,
+        path: Path,
+        legacy_path: Path,
+        context: Dict[str, Any],
+        year: int,
+        round_num: int,
+        track_key: str,
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        entry = read_json_cache(path)
+        if (
+            entry is not None
+            and entry.domain == "starting_grid"
+            and entry.domain_version == GRID_CACHE_SCHEMA_VERSION
+            and entry.context == context
+            and isinstance(entry.payload, dict)
+        ):
+            if self._grid_payload_matches(entry.payload, year, round_num, track_key):
+                return entry.payload, entry.is_fresh()
+
+        legacy_data = self._read_legacy_grid_cache(legacy_path)
+        if legacy_data is not None and self._grid_payload_matches(legacy_data, year, round_num, track_key):
+            try:
+                age_seconds = max(0, int(datetime.now(timezone.utc).timestamp() - legacy_path.stat().st_mtime))
+                age_description = f"{age_seconds} seconds"
+            except OSError:
+                age_description = "unknown (modification time unavailable)"
+            logger.warning(
+                "Using legacy grid cache %s (age: %s; season=%s, round=%s, source=%s). "
+                "This file has no retrieval timestamp or stage metadata.",
+                legacy_path,
+                age_description,
+                year,
+                round_num,
+                context.get("source", "unknown"),
+            )
+            return legacy_data, False
+        return None, False
+
+    @staticmethod
+    def _write_grid_cache(path: Path, data: Dict[str, Any], context: Dict[str, Any]) -> None:
+        write_json_cache(
+            path,
+            data,
+            context=context,
+            ttl_seconds=GRID_CACHE_TTL_SECONDS,
+            domain="starting_grid",
+            domain_version=GRID_CACHE_SCHEMA_VERSION,
+        )
 
     def validate_manifest_json(self, data: Dict[str, Any]) -> Tuple[bool, List[str]]:
         """
@@ -219,6 +364,7 @@ class StartingGridRetriever:
         quali_df: Optional[pd.DataFrame] = None,
         penalties: Optional[Dict[str, Any]] = None,
         expected_grid_size: Optional[int] = None,
+        force_refresh: bool = False,
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
         """
         Retrieves starting grid using strict multi-source priority:
@@ -268,6 +414,7 @@ class StartingGridRetriever:
             stage=stage_clean,
             quali_df=quali_df,
             expected_grid_size=expected_grid_size,
+            force_refresh=force_refresh,
         )
         if df_f1 is not None:
             return df_f1, meta_f1
@@ -282,6 +429,7 @@ class StartingGridRetriever:
             stage=stage_clean,
             quali_df=quali_df,
             expected_grid_size=expected_grid_size,
+            force_refresh=force_refresh,
         )
         if df_openf1 is not None:
             return df_openf1, meta_openf1
@@ -406,26 +554,20 @@ class StartingGridRetriever:
         quali_df: Optional[pd.DataFrame] = None,
         expected_grid_size: int = 22,
         timeout: float = 10.0,
+        force_refresh: bool = False,
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
-        f1_path = self.get_f1_website_cache_path(year, round_num)
+        context = self._cache_context("f1_website", year, round_num, track_key, stage)
+        f1_path = self._grid_cache_path(context, "f1_website")
+        legacy_path = self._legacy_grid_cache_path("f1_website", year, round_num)
+        cached_data, is_fresh = self._load_grid_cache(
+            f1_path, legacy_path, context, year, round_num, track_key
+        )
         data = None
 
-        # 1. Check local persistent cache first
-        if f1_path.exists():
-            try:
-                with open(f1_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                valid, errs = self.validate_manifest_json(data)
-                if not valid:
-                    logger.warning(f"Cached F1 website grid at {f1_path} failed manifest validation: {errs}")
-                    data = None
-                else:
-                    logger.info(f"Loaded cached official F1 website starting grid from {f1_path}")
-            except Exception as e:
-                logger.warning(f"Error loading cached F1 website grid from {f1_path}: {e}")
-                data = None
+        if not force_refresh and is_fresh and cached_data is not None:
+            data = cached_data
 
-        # 2. If not cached, attempt live query from formula1.com
+        # Refresh stale/missing entries or bypass a fresh entry on explicit refresh.
         if not data:
             data = self._fetch_f1_website_live(
                 track_key=track_key,
@@ -436,22 +578,27 @@ class StartingGridRetriever:
             )
             if data:
                 valid, errs = self.validate_manifest_json(data)
-                if valid:
+                if valid and self._grid_payload_matches(data, year, round_num, track_key):
                     try:
-                        f1_path.parent.mkdir(parents=True, exist_ok=True)
-                        with open(f1_path, "w", encoding="utf-8") as f:
-                            json.dump(data, f, indent=2)
+                        self._write_grid_cache(f1_path, data, context)
                         logger.info(f"Cached validated official F1 website grid to {f1_path}")
-                    except Exception as e:
+                    except OSError as e:
                         logger.warning(f"Could not write F1 website cache {f1_path}: {e}")
                 else:
-                    logger.warning(f"Live F1 website grid failed manifest validation: {errs}")
+                    logger.warning(f"Live F1 website grid failed validation: {errs}")
                     data = None
+            if not data and cached_data is not None:
+                logger.warning("F1 website grid refresh failed; using cached data from %s.", f1_path)
+                data = cached_data
 
         if not data:
             return None, {}
 
         try:
+            valid, errs = self.validate_manifest_json(data)
+            if not valid or not self._grid_payload_matches(data, year, round_num, track_key):
+                logger.warning("Cached F1 website grid at %s failed validation: %s", f1_path, errs)
+                return None, {}
             df = self._manifest_to_dataframe(data, expected_grid_size=expected_grid_size)
             valid_df, df_errs = self.validate_grid_dataframe(df, expected_grid_size=expected_grid_size)
             if not valid_df:
@@ -747,31 +894,33 @@ class StartingGridRetriever:
         stage: str,
         quali_df: Optional[pd.DataFrame] = None,
         expected_grid_size: int = 22,
+        force_refresh: bool = False,
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
-        cache_path = self.get_openf1_cache_path(year, round_num)
+        context = self._cache_context("openf1", year, round_num, track_key, stage)
+        cache_path = self._grid_cache_path(context, "openf1")
+        legacy_path = self._legacy_grid_cache_path("openf1", year, round_num)
+        cached_data, is_fresh = self._load_grid_cache(
+            cache_path, legacy_path, context, year, round_num, track_key
+        )
         data = None
 
-        # 1. Check local persistent cache first
-        if cache_path.exists():
-            try:
-                with open(cache_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                logger.info(f"Loaded cached OpenF1 starting grid from {cache_path}")
-            except Exception as e:
-                logger.warning(f"Error reading OpenF1 cache {cache_path}: {e}")
-                data = None
+        if not force_refresh and is_fresh and cached_data is not None:
+            data = cached_data
 
-        # 2. If not cached, attempt live API query
         if not data:
             data = self._fetch_openf1_live(track_key=track_key, year=year, round_num=round_num)
             if data and "grid" in data and len(data["grid"]) > 0:
-                try:
-                    cache_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(cache_path, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=2)
-                    logger.info(f"Cached OpenF1 starting grid to {cache_path}")
-                except Exception as e:
-                    logger.warning(f"Could not write OpenF1 cache {cache_path}: {e}")
+                if self._grid_payload_matches(data, year, round_num, track_key):
+                    try:
+                        self._write_grid_cache(cache_path, data, context)
+                    except OSError as e:
+                        logger.warning(f"Could not write OpenF1 cache {cache_path}: {e}")
+                else:
+                    logger.warning("Live OpenF1 grid did not match the requested event context.")
+                    data = None
+            if not data and cached_data is not None:
+                logger.warning("OpenF1 grid refresh failed; using cached data from %s.", cache_path)
+                data = cached_data
 
         if not data or "grid" not in data or not data["grid"]:
             return None, {}

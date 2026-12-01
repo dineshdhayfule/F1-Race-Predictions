@@ -26,6 +26,7 @@ from apexgrid.features.weekend_features import (
 from apexgrid.models.train import create_feature_imputer
 from apexgrid.utils.driver_mapping import normalize_driver_series
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
 
@@ -36,6 +37,8 @@ class QualifyingPredictor:
     """Forecasts Saturday qualifying order and pole position probabilities."""
 
     QUALI_FEATURE_COLS = [
+        "circuit_laps", "circuit_length_km", "circuit_turns",
+        "circuit_overtaking_ease", "circuit_is_street",
         "practice_gap_pct", "practice_rank", "practice_laps_norm",
         "fp1_gap_pct", "fp2_gap_pct", "fp3_gap_pct",
         "driver_quali_ewma", "driver_finish_ewma", "driver_dnf_rate", "recent_grid",
@@ -70,10 +73,14 @@ class QualifyingPredictor:
         year: Optional[int] = None,
         stage: str = "after_sprint_race",
         round_num: Optional[int] = None,
+        track_profile: Optional[TrackProfile] = None,
     ) -> Dict[str, Any]:
         """Predicts Race Qualifying outcome when qualifying has not yet occurred."""
         year = year or get_active_season()
-        track_key_clean = resolve_circuit_key(track_key) or track_key.lower().strip()
+        track_key_clean = (
+            resolve_circuit_key(track_key, root_dir=self.root_dir)
+            or track_key.lower().strip()
+        )
         tracks = self.tracks_config.get("tracks", {})
         default_track_info = {
             "display_name": track_key_clean.replace("_", " ").title(),
@@ -85,26 +92,40 @@ class QualifyingPredictor:
             "historical_data_available": False,
         }
         track_info = tracks.get(track_key_clean, default_track_info)
+        from apexgrid.data.calendar_service import CalendarService
+
+        calendar = CalendarService(root_dir=self.root_dir)
         if round_num is not None:
             try:
                 target_round = int(round_num)
-            except (ValueError, TypeError):
-                target_round = None
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"Invalid championship round: {round_num!r}.") from exc
+            event = calendar.get_event_by_round(year, target_round)
+            if (
+                event is not None
+                and event.circuit_key
+                and resolve_circuit_key(track_key_clean, root_dir=self.root_dir)
+            ):
+                requested_key = resolve_circuit_key(track_key_clean, root_dir=self.root_dir)
+                if event.circuit_key != requested_key:
+                    raise ValueError(
+                        f"Round {target_round} in {year} is {event.circuit_key}, not the requested circuit {requested_key}."
+                    )
         else:
-            target_round = track_info.get(f"round_{year}")
-            if target_round is None:
-                from apexgrid.data.calendar_service import CalendarService
-                try:
-                    ev = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, track_key_clean)
-                    if ev is not None:
-                        target_round = ev.round_number
-                except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
-                    logger.debug("CalendarService round lookup failed for %s %s: %s", track_key_clean, year, exc)
-                    target_round = None
+            event = calendar.get_event_by_circuit(year, track_key_clean)
+            target_round = event.round_number if event is not None else None
 
-        if target_round is None:
+        if target_round is None or event is None:
             raise MissingSessionTelemetryError(year=year, round_num=None)
-        track_name = track_info.get("display_name", track_key_clean.title())
+        track_profile = TrackProfileResolver.get_profile(
+            event.circuit_key
+            or (track_profile.track_key if track_profile is not None else track_key_clean),
+            root_dir=self.root_dir,
+        )
+        track_key_clean = track_profile.track_key
+        if event.circuit_key:
+            track_info = tracks.get(track_key_clean, default_track_info)
+        track_name = event.event_name or track_info.get("display_name", track_key_clean.title())
 
         stage = str(stage or "after_sprint_race").lower().strip()
         if stage == "after_sprint":
@@ -214,6 +235,11 @@ class QualifyingPredictor:
             target_rows.append({
                 "Abbreviation": drv,
                 "TeamName": team,
+                "circuit_laps": float(track_profile.laps),
+                "circuit_length_km": float(track_profile.track_length_km),
+                "circuit_turns": float(track_profile.turns),
+                "circuit_overtaking_ease": float(track_profile.overtaking_ease),
+                "circuit_is_street": float(track_profile.circuit_type in {"street", "temporary"}),
                 "practice_gap_pct": pf.get("practice_gap_pct", np.nan),
                 "practice_rank": pf.get("practice_rank", np.nan),
                 "practice_laps_norm": pf.get("practice_laps_norm", 0.0),

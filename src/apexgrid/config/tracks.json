@@ -10,7 +10,6 @@
         "Melbourne",
         "Albert Park"
       ],
-      "round_2026": 1,
       "circuit_type": "temporary",
       "track_length_km": 5.278,
       "laps": 58,
@@ -24,8 +23,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "albert_park",
       "turns": 14,
       "drs_zones": 4,
@@ -53,7 +50,6 @@
         "China",
         "Shanghai"
       ],
-      "round_2026": 2,
       "circuit_type": "permanent",
       "track_length_km": 5.451,
       "laps": 56,
@@ -65,8 +61,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": true,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "shanghai",
       "turns": 16,
       "drs_zones": 2,
@@ -93,7 +87,6 @@
         "Japan",
         "Suzuka"
       ],
-      "round_2026": 3,
       "circuit_type": "permanent",
       "track_length_km": 5.807,
       "laps": 53,
@@ -107,8 +100,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "suzuka",
       "turns": 18,
       "drs_zones": 1,
@@ -134,7 +125,6 @@
         "Miami",
         "Miami Grand Prix"
       ],
-      "round_2026": 4,
       "circuit_type": "temporary",
       "track_length_km": 5.412,
       "laps": 57,
@@ -148,8 +138,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": true,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "miami",
       "turns": 19,
       "drs_zones": 3,
@@ -176,7 +164,6 @@
         "Montreal",
         "Gilles-Villeneuve"
       ],
-      "round_2026": 5,
       "circuit_type": "temporary",
       "track_length_km": 4.361,
       "laps": 70,
@@ -190,8 +177,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": true,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "villeneuve",
       "turns": 14,
       "drs_zones": 3,
@@ -218,7 +203,6 @@
         "Monaco",
         "Monte Carlo"
       ],
-      "round_2026": 6,
       "circuit_type": "street",
       "track_length_km": 3.337,
       "laps": 78,
@@ -232,8 +216,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "monaco",
       "turns": 19,
       "drs_zones": 1,
@@ -261,7 +243,6 @@
         "Barcelona",
         "Barcelona-Catalunya"
       ],
-      "round_2026": 7,
       "circuit_type": "permanent",
       "track_length_km": 4.657,
       "laps": 66,
@@ -275,8 +256,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "catalunya",
       "turns": 14,
       "drs_zones": 2,
@@ -306,7 +285,6 @@
         "Spielberg",
         "Red Bull Ring"
       ],
-      "round_2026": 8,
       "circuit_type": "permanent",
       "track_length_km": 4.318,
       "laps": 71,
@@ -320,8 +298,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "red_bull_ring",
       "turns": 10,
       "drs_zones": 3,
@@ -348,7 +324,6 @@
         "Great Britain",
         "Silverstone"
       ],
-      "round_2026": 9,
       "circuit_type": "permanent",
       "track_length_km": 5.891,
       "laps": 52,
@@ -362,8 +337,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": true,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "silverstone",
       "turns": 18,
       "drs_zones": 2,
@@ -391,7 +364,6 @@
         "Spa",
         "Spa-Francorchamps"
       ],
-      "round_2026": 10,
       "circuit_type": "permanent",
       "track_length_km": 7.004,
       "laps": 44,
@@ -405,8 +377,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "spa",
       "turns": 19,
       "drs_zones": 2,
@@ -434,7 +404,6 @@
         "Budapest",
         "Hungaroring"
       ],
-      "round_2026": 11,
       "circuit_type": "permanent",
       "track_length_km": 4.381,
       "laps": 70,
@@ -448,8 +417,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "hungaroring",
       "turns": 14,
       "drs_zones": 2,
@@ -477,7 +444,6 @@
         "Netherlands",
         "Zandvoort"
       ],
-      "round_2026": 12,
       "circuit_type": "permanent",
       "track_length_km": 4.259,
       "laps": 72,
@@ -491,8 +457,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": true,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "zandvoort",
       "turns": 14,
       "drs_zones": 2,
@@ -519,7 +483,6 @@
         "Italy",
         "Monza"
       ],
-      "round_2026": 13,
       "circuit_type": "permanent",
       "track_length_km": 5.793,
       "laps": 53,
@@ -533,8 +496,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "monza",
       "turns": 11,
       "drs_zones": 2,
@@ -562,7 +523,6 @@
         "Madrid",
         "Madring"
       ],
-      "round_2026": 14,
       "circuit_type": "street",
       "track_length_km": 5.414,
       "laps": 57,
@@ -571,8 +531,6 @@
       "overtaking_ease": 0.5,
       "historical_data_available": false,
       "historical_years": [],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "madrid",
       "turns": 20,
       "drs_zones": 2,
@@ -596,7 +554,6 @@
         "Azerbaijan Grand Prix",
         "Baku"
       ],
-      "round_2026": 15,
       "circuit_type": "street",
       "track_length_km": 6.003,
       "laps": 51,
@@ -611,8 +568,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "baku",
       "turns": 20,
       "drs_zones": 2,
@@ -639,7 +594,6 @@
         "Sakhir",
         "Bahrain Grand Prix"
       ],
-      "round_2026": 16,
       "circuit_type": "permanent",
       "track_length_km": 5.412,
       "laps": 57,
@@ -653,8 +607,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "bahrain",
       "turns": 15,
       "drs_zones": 3,
@@ -690,8 +642,6 @@
       "overtaking_ease": 0.48,
       "historical_data_available": false,
       "historical_years": [],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "sepang",
       "turns": 15,
       "drs_zones": 2,
@@ -717,7 +667,6 @@
         "Singapore",
         "Marina Bay"
       ],
-      "round_2026": 17,
       "circuit_type": "street",
       "track_length_km": 4.94,
       "laps": 62,
@@ -733,8 +682,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": true,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "marina_bay",
       "turns": 19,
       "drs_zones": 4,
@@ -762,7 +709,6 @@
         "COTA",
         "Circuit of the Americas"
       ],
-      "round_2026": 18,
       "circuit_type": "permanent",
       "track_length_km": 5.513,
       "laps": 56,
@@ -776,8 +722,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "americas",
       "turns": 20,
       "drs_zones": 2,
@@ -805,7 +749,6 @@
         "Mexican",
         "Hermanos Rodríguez"
       ],
-      "round_2026": 19,
       "circuit_type": "permanent",
       "track_length_km": 4.304,
       "laps": 71,
@@ -819,8 +762,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "rodriguez",
       "turns": 17,
       "drs_zones": 3,
@@ -849,7 +790,6 @@
         "Brazil",
         "Interlagos"
       ],
-      "round_2026": 20,
       "circuit_type": "permanent",
       "track_length_km": 4.309,
       "laps": 71,
@@ -863,8 +803,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "interlagos",
       "turns": 15,
       "drs_zones": 2,
@@ -892,7 +830,6 @@
         "Vegas",
         "Las Vegas Strip"
       ],
-      "round_2026": 21,
       "circuit_type": "street",
       "track_length_km": 6.201,
       "laps": 50,
@@ -905,8 +842,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "las_vegas",
       "turns": 17,
       "drs_zones": 2,
@@ -931,7 +866,6 @@
         "Qatar",
         "Lusail"
       ],
-      "round_2026": 22,
       "circuit_type": "permanent",
       "track_length_km": 5.419,
       "laps": 57,
@@ -944,8 +878,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "losail",
       "turns": 16,
       "drs_zones": 1,
@@ -970,7 +902,6 @@
         "Abu Dhabi",
         "Yas Marina"
       ],
-      "round_2026": 23,
       "circuit_type": "permanent",
       "track_length_km": 5.281,
       "laps": 58,
@@ -984,8 +915,6 @@
         2024,
         2025
       ],
-      "sprint_weekend_2026": false,
-      "known_penalties_2026": {},
       "ergast_circuit_id": "yas_marina",
       "turns": 16,
       "drs_zones": 2,

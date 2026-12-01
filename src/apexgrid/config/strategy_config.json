@@ -221,6 +221,20 @@
       "pit_loss_seconds": 21.5,
       "deg_multiplier": 1.30
     },
+    "default_permanent": {
+      "sc_probability": 0.50,
+      "vsc_probability": 0.40,
+      "red_flag_probability": 0.15,
+      "pit_loss_seconds": 22.0,
+      "deg_multiplier": 1.00
+    },
+    "default_street": {
+      "sc_probability": 0.50,
+      "vsc_probability": 0.40,
+      "red_flag_probability": 0.15,
+      "pit_loss_seconds": 22.0,
+      "deg_multiplier": 1.00
+    },
     "default": {
       "sc_probability": 0.50,
       "vsc_probability": 0.40,

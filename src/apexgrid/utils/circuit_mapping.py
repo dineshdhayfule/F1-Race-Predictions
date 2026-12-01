@@ -12,8 +12,9 @@ from pathlib import Path
 import json
 from typing import Dict, List, Optional, Any
 from functools import lru_cache
+import copy
 
-from apexgrid.utils.paths import get_config_path
+from apexgrid.utils.paths import get_config_path, resolve_config_file
 
 TRACKS_CONFIG_PATH = get_config_path("tracks.json")
 
@@ -59,23 +60,40 @@ CANONICAL_ALIASES: Dict[str, str] = {
 }
 
 
-@lru_cache(maxsize=1)
-def load_tracks_config() -> Dict[str, Any]:
-    """Loads and caches tracks configuration from config/tracks.json."""
-    if TRACKS_CONFIG_PATH.exists():
-        with open(TRACKS_CONFIG_PATH, "r", encoding="utf-8") as f:
-            return json.load(f).get("tracks", {})
-    return {}
+@lru_cache(maxsize=16)
+def _load_tracks_config_cached(path: str, mtime_ns: int) -> Dict[str, Any]:
+    config_path = Path(path)
+    if not config_path.exists():
+        return {}
+    with config_path.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    tracks = data.get("tracks", {}) if isinstance(data, dict) else {}
+    return tracks if isinstance(tracks, dict) else {}
 
 
-def get_canonical_circuit_keys() -> List[str]:
+def load_tracks_config(root_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Loads tracks configuration, reloading when its path or modification time changes."""
+    config_path = (
+        resolve_config_file("tracks.json", root_dir)
+        if root_dir is not None
+        else TRACKS_CONFIG_PATH
+    )
+    try:
+        mtime_ns = config_path.stat().st_mtime_ns
+    except OSError:
+        return {}
+    return copy.deepcopy(_load_tracks_config_cached(str(config_path.resolve()), mtime_ns))
+
+
+def get_canonical_circuit_keys(root_dir: Optional[Path] = None) -> List[str]:
     """Returns sorted list of all 23 canonical circuit keys configured in tracks.json."""
-    return sorted(list(load_tracks_config().keys()))
+    return sorted(list(load_tracks_config(root_dir).keys()))
 
 
 def resolve_circuit_key(
     identifier: Optional[str],
-    fallback: Optional[str] = None
+    fallback: Optional[str] = None,
+    root_dir: Optional[Path] = None,
 ) -> Optional[str]:
     """
     Resolves any track identifier (canonical key, display name, circuit name,
@@ -101,7 +119,7 @@ def resolve_circuit_key(
         return fallback
 
     clean_key = raw.lower().replace("-", "_").replace(" ", "_").strip()
-    tracks_cfg = load_tracks_config()
+    tracks_cfg = load_tracks_config(root_dir)
 
     # 1. Exact match against canonical keys in tracks.json
     if clean_key in tracks_cfg:
@@ -118,6 +136,15 @@ def resolve_circuit_key(
     for k, info in tracks_cfg.items():
         disp_name = str(info.get("display_name", "")).lower().strip()
         circ_name = str(info.get("circuit_name", "")).lower().strip()
+        aliases = info.get("aliases", [])
+        if isinstance(aliases, str):
+            aliases = [aliases]
+        if any(
+            clean_spaces == str(alias).lower().strip()
+            or clean_key == str(alias).lower().replace(" ", "_").replace("-", "_").strip()
+            for alias in aliases
+        ):
+            return k
 
         # Check exact display_name or slugified display_name
         if clean_spaces == disp_name or clean_key == disp_name.replace(" ", "_"):
@@ -149,7 +176,7 @@ def resolve_circuit_key(
     return fallback
 
 
-def resolve_ergast_circuit_id(user_input: Optional[str]) -> str:
+def resolve_ergast_circuit_id(user_input: Optional[str], root_dir: Optional[Path] = None) -> str:
     """
     Resolves any circuit identifier (canonical key, nickname, country, or Ergast ID)
     into the Jolpica/Ergast API circuitId string.
@@ -163,8 +190,8 @@ def resolve_ergast_circuit_id(user_input: Optional[str]) -> str:
     if not cleaned:
         return ""
 
-    tracks_cfg = load_tracks_config()
-    canonical = resolve_circuit_key(cleaned)
+    tracks_cfg = load_tracks_config(root_dir)
+    canonical = resolve_circuit_key(cleaned, root_dir=root_dir)
     if canonical and canonical in tracks_cfg:
         ergast_id = tracks_cfg[canonical].get("ergast_circuit_id")
         if ergast_id:

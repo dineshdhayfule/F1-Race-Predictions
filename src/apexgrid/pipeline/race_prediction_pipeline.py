@@ -20,6 +20,7 @@ from apexgrid.features.build_features import (
     WEEKEND_ONLY_FEATURES,
 )
 from apexgrid.features.grid_features import GridProvenance
+from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.models.train import ModelTrainer
 from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.predict import Predictor
@@ -56,7 +57,7 @@ class RacePredictionPipeline:
         self.data_dir = self.root_dir / (paths_cfg.get("raw_data_dir") or paths_cfg.get("data_raw") or "data/raw")
         self.output_dir = self.root_dir / (paths_cfg.get("outputs_dir") or paths_cfg.get("outputs") or "outputs")
 
-        self.data_loader = DataLoader(self.data_dir)
+        self.data_loader = DataLoader(root_dir=self.root_dir)
         self.data_validator = DataValidator()
         self.feature_engineer = FeatureEngineer(
             ewma_alpha=self.model_config.get(
@@ -64,9 +65,10 @@ class RacePredictionPipeline:
                 self.model_config.get("feature_engineering", {}).get("ewma_alpha", 0.3),
             ),
             capabilities=self.model_config.get("capabilities", {}),
+            root_dir=self.root_dir,
         )
         self.model_trainer = ModelTrainer(self.model_config)
-        self.model_evaluator = ModelEvaluator(self.model_config)
+        self.model_evaluator = ModelEvaluator(self.model_config, root_dir=self.root_dir)
         self.predictor = Predictor(self.model_config)
         self.simulator = MonteCarloSimulator(self.model_config)
         self.dnf_hazard_model: Optional[DNFHazardModel] = None
@@ -199,42 +201,51 @@ class RacePredictionPipeline:
         self.feature_engineer.enable_weather = active_caps.get("weather_aware_prediction", False)
 
         year = year or get_active_season()
-        canon_key = resolve_circuit_key(track_key)
+        canon_key = resolve_circuit_key(track_key, root_dir=self.root_dir)
         if canon_key:
             track_key = canon_key
 
         tracks = self.tracks_config.get("tracks", {})
-        default_track_info = {
-            "display_name": track_key.replace("_", " ").title(),
-            "circuit_type": "permanent",
-            "track_length_km": 5.0,
-            "straightness": 0.50,
-            "speed_bias": 0.50,
-            "overtaking_ease": 0.50,
-            "historical_data_available": False,
-        }
-        track_info = tracks.get(track_key, default_track_info)
+        from apexgrid.data.calendar_service import CalendarService
+
+        calendar = CalendarService(root_dir=self.root_dir)
         if round_num is not None:
             try:
                 target_round = int(round_num)
-            except (ValueError, TypeError):
-                target_round = None
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"Invalid championship round: {round_num!r}.") from exc
+            event = calendar.get_event_by_round(year, target_round)
+            if event is not None:
+                event_key = event.circuit_key
+                if event_key and canon_key and event_key != canon_key:
+                    raise ValueError(
+                        f"Round {target_round} in {year} is {event_key}, not the requested circuit {canon_key}."
+                    )
         else:
-            target_round = track_info.get(f"round_{year}")
-            if target_round is None:
-                from apexgrid.data.calendar_service import CalendarService
-                try:
-                    ev = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, track_key)
-                    if ev is not None:
-                        target_round = ev.round_number
-                except (OSError, ValueError, RuntimeError, KeyError, AttributeError):
-                    target_round = None
+            event = calendar.get_event_by_circuit(year, track_key)
+            target_round = event.round_number if event is not None else None
 
-        if target_round is None:
+        if target_round is None or event is None:
             raise MissingSessionTelemetryError(year=year, round_num=None)
 
-        track_name = track_info.get("display_name", track_info.get("name", track_key.title()))
-        penalties = track_info.get(f"known_penalties_{year}", {})
+        if event.circuit_key:
+            track_key = event.circuit_key
+        track_profile = TrackProfileResolver.get_profile(
+            track_key,
+            root_dir=self.root_dir,
+        )
+        track_key = track_profile.track_key
+        track_info = {
+            **tracks.get(track_key, {}),
+            "display_name": track_profile.display_name,
+            "circuit_type": track_profile.circuit_type,
+            "laps": track_profile.laps,
+            "track_length_km": track_profile.track_length_km,
+            "turns": track_profile.turns,
+            "overtaking_ease": track_profile.overtaking_ease,
+        }
+        track_name = event.event_name or track_profile.display_name
+        penalties = {}
         stage = str(stage or "after_qualifying").lower().strip()
         if stage == "after_sprint":
             stage = "after_sprint_race"
@@ -253,8 +264,10 @@ class RacePredictionPipeline:
             "weekend_only": weekend_only,
             "tracks": tracks,
             "track_info": track_info,
+            "track_profile": track_profile,
             "track_name": track_name,
             "target_round": target_round,
+            "event": event,
             "penalties": penalties,
         }
 
@@ -430,6 +443,7 @@ class RacePredictionPipeline:
             track_key=track_key,
             expected_grid_size=expected_grid_size,
             weekend_only=weekend_only,
+            track_profile=ctx["track_profile"],
         )
 
         configured_features = list(self.model_config.get("features", []))
@@ -492,7 +506,7 @@ class RacePredictionPipeline:
         model_choice = ctx["model_choice"]
         custom_weights = ctx["custom_weights"]
         weekend_only = ctx["weekend_only"]
-        circuit_type = ctx["track_info"].get("circuit_type", "permanent")
+        circuit_type = ctx["track_profile"].circuit_type
 
         starting_grid_df = data_ctx["starting_grid_df"]
         training_features = data_ctx["training_features"]

@@ -15,7 +15,7 @@ import pandas as pd
 
 from apexgrid.utils.driver_mapping import normalize_driver, normalize_driver_series
 from apexgrid.utils.timing import timedelta_to_seconds
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.features.track_profile_resolver import TrackProfile, resolve_circuit_prior
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import get_config_path
 
@@ -104,26 +104,19 @@ class TireDegradationModel:
         self.compounds_cfg = self.cfg.get("compounds", {})
         self.circuit_priors = self.cfg.get("circuit_priors", {})
 
-    def get_circuit_prior(self, circuit_key: Optional[str]) -> Dict[str, Any]:
+    def get_circuit_prior(
+        self,
+        circuit_key: Optional[str],
+        circuit_type: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
+    ) -> Dict[str, Any]:
         """Retrieves circuit-specific baseline tyre degradation multiplier."""
-        raw = str(circuit_key).lower().strip() if circuit_key else "default"
-        canon = resolve_circuit_key(raw)
-        candidates = [c for c in [canon, raw] if c]
-        if "japan" in candidates and "suzuka" not in candidates:
-            candidates.append("suzuka")
-        if "suzuka" in candidates and "japan" not in candidates:
-            candidates.append("japan")
-        if "sao_paulo" in candidates and "interlagos" not in candidates:
-            candidates.append("interlagos")
-        if "interlagos" in candidates and "sao_paulo" not in candidates:
-            candidates.append("sao_paulo")
-        for k in candidates:
-            if k in self.circuit_priors:
-                return self.circuit_priors[k]
-        return self.circuit_priors.get("default", {
-            "deg_multiplier": 1.0,
-            "pit_loss_seconds": 22.0
-        })
+        return resolve_circuit_prior(
+            self.circuit_priors,
+            circuit_key,
+            circuit_type=circuit_type,
+            track_profile=track_profile,
+        )
 
     def extract_driver_compound_degradation(
         self,
@@ -132,6 +125,8 @@ class TireDegradationModel:
         circuit_key: Optional[str] = None,
         track_temperature: Optional[float] = None,
         team_map: Optional[Dict[str, str]] = None,
+        circuit_type: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
     ) -> pd.DataFrame:
         """
         Extracts driver and compound-specific degradation rates from valid practice stints.
@@ -161,7 +156,7 @@ class TireDegradationModel:
             - compound_pace_delta
             - tyre_deg_confidence
         """
-        circuit_info = self.get_circuit_prior(circuit_key)
+        circuit_info = self.get_circuit_prior(circuit_key, circuit_type, track_profile)
         deg_mult = circuit_info.get("deg_multiplier", 1.0)
 
         # Temperature sensitivity adjustment (+1.5% deg per degree above 30 C track temp)
@@ -336,6 +331,8 @@ def build_tire_degradation_features(
     circuit_key: Optional[str] = None,
     track_temperature: Optional[float] = None,
     team_map: Optional[Dict[str, str]] = None,
+    circuit_type: Optional[str] = None,
+    track_profile: Optional[TrackProfile] = None,
 ) -> pd.DataFrame:
     """
     Unified entry point for tyre degradation feature calculation.
@@ -364,6 +361,8 @@ def build_tire_degradation_features(
         circuit_key=circuit_key,
         track_temperature=track_temperature,
         team_map=team_map,
+        circuit_type=circuit_type,
+        track_profile=track_profile,
     )
     if result.empty and drivers:
         logger.warning(

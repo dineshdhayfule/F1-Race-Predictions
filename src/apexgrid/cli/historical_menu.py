@@ -457,20 +457,16 @@ class HistoricalStatsMenu:
         """Guided workflow to view track history, technical specs, and historical winners."""
         print_header("Circuit History & Track Records", "Venue Specifications & Historical Winners")
         tracks_cfg = self._load_tracks_registry()
-        sorted_tracks = sorted(
-            tracks_cfg.items(),
-            key=lambda kv: (kv[1].get("round_2026") if kv[1].get("round_2026") is not None else 99, kv[0]),
-        )
+        sorted_tracks = sorted(tracks_cfg.items(), key=lambda item: item[0])
 
         index_map: Dict[str, tuple] = {}
         dir_rows: List[List[str]] = []
         for idx, (key, info) in enumerate(sorted_tracks, start=1):
             index_map[str(idx)] = (key, info)
-            rnd = str(info.get("round_2026", "-"))
             venue = str(info.get("circuit_name") or info.get("display_name") or key)
             country = str(info.get("country", "-"))
             ergast_id = str(info.get("ergast_circuit_id") or key)
-            dir_rows.append([str(idx), rnd, venue, country, ergast_id])
+            dir_rows.append([str(idx), venue, country, ergast_id])
 
         if dir_rows:
             console = get_console()
@@ -478,7 +474,6 @@ class HistoricalStatsMenu:
                 from rich.table import Table
                 tbl = Table(title="Configured Championship Circuits", border_style="dim", header_style="bold #00B4D8")
                 tbl.add_column("#", justify="right", style="bold")
-                tbl.add_column("Round", justify="right")
                 tbl.add_column("Circuit / Venue")
                 tbl.add_column("Country")
                 tbl.add_column("Ergast ID", style="dim")
@@ -486,7 +481,7 @@ class HistoricalStatsMenu:
                     tbl.add_row(*row)
                 console.print(tbl)
             else:
-                print_table(["#", "Round", "Circuit / Venue", "Country", "Ergast ID"], dir_rows, align_right=[True, True, False, False, False])
+                print_table(["#", "Circuit / Venue", "Country", "Ergast ID"], dir_rows, align_right=[True, False, False, False])
 
         print("\n  0. Return to Historical Menu\n")
         circuit_input = prompt_str(

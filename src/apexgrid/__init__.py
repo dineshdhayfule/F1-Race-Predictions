@@ -2,6 +2,6 @@
 
 from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 __all__ = ["__version__", "RacePredictionPipeline"]

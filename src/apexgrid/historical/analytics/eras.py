@@ -13,6 +13,7 @@ Compares Formula 1's eight major technical and regulatory eras across 1950–202
 """
 
 from typing import Optional, List, Dict, Any
+from copy import deepcopy
 
 class EraAnalyticsService:
     """Provides macro-metric comparisons across technical eras from 1950 to 2026."""
@@ -129,7 +130,7 @@ class EraAnalyticsService:
 
     def get_era_overview(self) -> List[Dict[str, Any]]:
         """Returns macro comparison summary across all 8 technical eras."""
-        return self.CANONICAL_ERAS
+        return deepcopy(self.CANONICAL_ERAS)
 
     def compare_two_eras(self, era1_id: str, era2_id: str) -> Optional[Dict[str, Any]]:
         """Direct head-to-head metrics comparison between two technical eras."""
@@ -140,6 +141,6 @@ class EraAnalyticsService:
         if not e1 or not e2:
             return None
         return {
-            "era_1": e1,
-            "era_2": e2,
+            "era_1": deepcopy(e1),
+            "era_2": deepcopy(e2),
         }

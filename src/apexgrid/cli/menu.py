@@ -57,7 +57,7 @@ from apexgrid.data.season_discovery import SeasonDiscovery
 from apexgrid.features.build_features import FeatureEngineer, PRE_QUALI_STAGES
 from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 from apexgrid.data.data_manager import DataManager
-from apexgrid.data.calendar_service import CalendarService
+from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.network import is_internet_available
@@ -417,9 +417,12 @@ class InteractiveMenu:
         If no rounds completed, returns round 1.
         Returns (track_key, round_num).
         """
+        from apexgrid.data.calendar_service import CalendarUnavailableError
+
         try:
-            calendar = self.calendar_service.get_calendar(year)
-        except Exception:
+            calendar = self.calendar_service.get_season_schedule(year)
+        except CalendarUnavailableError as exc:
+            print_warning(f"Calendar unavailable for {year}; cannot choose a default event: {exc}")
             calendar = []
 
         if calendar:
@@ -440,35 +443,7 @@ class InteractiveMenu:
             last_ev = calendar[-1]
             return last_ev.circuit_key, last_ev.round_number
 
-        circuits = []
-        for k, info in self.tracks_cfg.items():
-            r = info.get(f"round_{year}" if year != 2026 else "round_2026")
-            if r is not None and isinstance(r, int):
-                circuits.append((r, k))
-
-        if not circuits:
-            return None, None
-
-        circuits.sort(key=lambda x: x[0])
-
-        season_raw = self.loader.raw_data_dir / "season" / str(year)
-        season_proc = self.loader.processed_data_dir / "season" / str(year)
-
-        completed_rounds = set()
-        for r_num, k in circuits:
-            has_race = (
-                (season_raw / f"{year}_round_{r_num}_race.csv").exists()
-                or (season_proc / f"{year}_round_{r_num}_race.csv").exists()
-                or (self.loader.raw_data_dir / "tracks" / k / str(year) / "race.csv").exists()
-            )
-            if has_race:
-                completed_rounds.add(r_num)
-
-        for r_num, k in circuits:
-            if r_num not in completed_rounds:
-                return k, r_num
-
-        return circuits[-1][1], circuits[-1][0]
+        return None, None
 
     def _prompt_forecast_mode(self, year: int, round_num: int, track_display: str, stage: str) -> Optional[str]:
         """Prompts for Full Weekend vs Qualifying & Pole Only when stage is pre-qualifying."""
@@ -2033,20 +2008,30 @@ class InteractiveMenu:
         print_header("Dataset Integrity & Anti-Leakage Audit")
         active_year = get_active_season()
         def_k, def_r = self._get_default_circuit_for_season(active_year)
-        def_k = def_k or "sepang"
+        def_k = def_k or ""
         t_key = prompt_str("Enter circuit key to audit against", default=def_k)
-        if t_key not in self.tracks_cfg:
-            print_error(f"Unknown circuit '{t_key}'.")
+        try:
+            event = self.calendar_service.get_event_by_circuit(active_year, t_key)
+        except CalendarUnavailableError as exc:
+            print_error(f"Unable to resolve the {active_year} calendar: {exc}")
             prompt_str("Press [Enter] to return", allow_empty=True)
             return
 
+        if event is None:
+            print_error(f"Circuit '{t_key}' is not in the {active_year} season schedule.")
+            prompt_str("Press [Enter] to return", allow_empty=True)
+            return
+        t_key = event.circuit_key or resolve_circuit_key(t_key) or t_key.lower().strip()
+        track_info = self.tracks_cfg.get(t_key, {})
         pipeline = self._get_pipeline()
-        r_num = self.tracks_cfg[t_key].get(f"round_{active_year}", self.tracks_cfg[t_key].get("round_2026", def_r or 16))
+        r_num = event.round_number
         train_rounds = list(range(1, r_num))
 
         races_df, qualis_df = pipeline.data_loader.load_season_rounds(active_year, train_rounds)
         sessions_by_round = pipeline.data_loader.load_all_practice_sessions(active_year, train_rounds)
-        weekend_sessions = pipeline.data_loader.load_weekend_sessions(t_key, active_year, stage="after_qualifying")
+        weekend_sessions = pipeline.data_loader.load_weekend_sessions(
+            t_key, active_year, stage="after_qualifying", round_num=r_num
+        )
         target_q = pipeline.data_loader.load_target_qualifying(t_key, active_year)
 
         if target_q is None:
@@ -2063,12 +2048,12 @@ class InteractiveMenu:
         )
         target_feats = pipeline.feature_engineer.build_target_dataset(
             target_round=r_num,
-            track_name=self.tracks_cfg[t_key].get("display_name", t_key.title()),
+            track_name=event.event_name or track_info.get("display_name", t_key.title()),
             quali_df=target_q,
             practice_sessions=weekend_sessions,
             season_races_df=races_df,
             season_qualis_df=qualis_df,
-            penalties=self.tracks_cfg[t_key].get("known_penalties_2026", {}),
+            penalties={},
             track_key=t_key,
         )
 
@@ -2343,10 +2328,13 @@ class InteractiveMenu:
         if resolved_circ and resolved_circ not in c_keys:
             c_keys.append(resolved_circ)
 
-        for k, info in self.tracks_cfg.items():
-            if info.get(f"round_{year}") == round_num or info.get("round_2026") == round_num:
-                if k not in c_keys:
-                    c_keys.append(k)
+        try:
+            scheduled_event = self.calendar_service.get_event_by_round(year, round_num)
+        except CalendarUnavailableError as exc:
+            logger.warning("Calendar unavailable while resolving Round %s in %s: %s", round_num, year, exc)
+            scheduled_event = None
+        if scheduled_event and scheduled_event.circuit_key and scheduled_event.circuit_key not in c_keys:
+            c_keys.append(scheduled_event.circuit_key)
 
         for c_k in c_keys:
             for base_dir in [
@@ -2397,61 +2385,16 @@ class InteractiveMenu:
     def _get_calendar_events_for_year(self, year: int) -> List[Any]:
         """
         Retrieves normalized CalendarEvent objects for the given year.
-        Uses CalendarService with fallback to tracks.json for 2026.
+        Uses CalendarService; it never synthesizes a season schedule from venue profiles.
         """
         try:
-            from apexgrid.data.calendar_service import CalendarService
-            cs = CalendarService(root_dir=self.root_dir)
-            events = cs.get_calendar(year)
-            if events:
-                return events
-        except Exception as e:
-            from apexgrid.utils.logging_utils import get_logger
-            get_logger("menu").warning(f"FastF1 schedule retrieval failed for season {year}: {e}")
-
-        # Resilient fallback for 2026 using tracks.json if CalendarService retrieval fails
-        if year == 2026 and self.tracks_cfg:
-            from apexgrid.data.calendar_service import CalendarEvent
-            fallback_events = []
-            for k, info in self.tracks_cfg.items():
-                r = info.get("round_2026")
-                if r is not None and isinstance(r, int) and r > 0:
-                    is_sprint = info.get("sprint_weekend_2026", False)
-                    if is_sprint:
-                        sessions = {
-                            "Practice 1": "",
-                            "Sprint Qualifying": "",
-                            "Sprint": "",
-                            "Qualifying": "",
-                            "Race": "",
-                        }
-                    else:
-                        sessions = {
-                            "Practice 1": "",
-                            "Practice 2": "",
-                            "Practice 3": "",
-                            "Qualifying": "",
-                            "Race": "",
-                        }
-                    ev = CalendarEvent(
-                        year=2026,
-                        round_number=r,
-                        event_name=info.get("display_name", k.title()),
-                        official_event_name=info.get("display_name", k.title()),
-                        country=info.get("country", ""),
-                        location="",
-                        circuit_name=info.get("circuit_name", k.title()),
-                        circuit_key=k,
-                        event_date=None,
-                        event_format="sprint" if is_sprint else "conventional",
-                        is_sprint=is_sprint,
-                        sessions=sessions,
-                    )
-                    fallback_events.append(ev)
-            fallback_events.sort(key=lambda x: x.round_number)
-            return fallback_events
-
-        return []
+            return self.calendar_service.get_season_schedule(year)
+        except CalendarUnavailableError as exc:
+            print_warning(
+                f"Calendar for {year} is unavailable offline and no cached schedule exists. "
+                f"Connect to the schedule provider and retry. Details: {exc}"
+            )
+            return []
 
     def _view_calendar_missing_sessions(self) -> None:
         """Backward-compatibility alias for _browse_session_availability_by_year."""
@@ -2608,14 +2551,17 @@ class InteractiveMenu:
         if actual_df is None or actual_df.empty:
             print_warning(f"Official race results not found for {track_folder.title()} {year}.")
             if prompt_confirm("Attempt to collect official race results via FastF1?", default=True):
-                info = self.tracks_cfg.get(track_folder, {})
-                r_num = info.get(f"round_{year}", info.get("round_2026"))
-                if r_num is not None:
+                try:
+                    event = self.calendar_service.get_event_by_circuit(year, track_folder)
+                except CalendarUnavailableError as exc:
+                    print_error(f"Calendar unavailable for {year}; cannot resolve the event: {exc}")
+                    event = None
+                if event is not None:
                     from apexgrid.data.collect_season import collect_season_data
-                    collect_season_data(year=year, rounds=[r_num])
+                    collect_season_data(year=year, rounds=[event.round_number])
                     actual_df = self.loader.load_target_race(track_folder, year=year)
                 else:
-                    print_error(f"Round number not configured for {track_folder} in {year}.")
+                    print_error(f"Could not resolve {track_folder} to a round in the {year} calendar.")
 
         if actual_df is None or actual_df.empty:
             print_error(f"Cannot evaluate: official race results unavailable for {track_folder.title()}.")
@@ -2735,6 +2681,7 @@ class InteractiveMenu:
         # 4. Storage & Directories
         print(f"\n{Colors.BOLD}Data & Storage Directories:{Colors.RESET}")
         cache_dir = get_cache_dir(self.root_dir)
+        cache_status = self.data_manager.get_cache_status()
         storage_dirs = [
             ("data/raw/season", self.root_dir / "data" / "raw" / "season"),
             ("data/raw/tracks", self.root_dir / "data" / "raw" / "tracks"),
@@ -2746,6 +2693,12 @@ class InteractiveMenu:
                 print_success(f"Directory '{d_name}' accessible.")
             else:
                 print_warning(f"Directory '{d_name}' not yet created.")
+        fastf1_state = "enabled in this process" if cache_status["fastf1_active"] else "not enabled in this process"
+        print_info(f"FastF1 cache: {fastf1_state} ({cache_status['namespaces']['fastf1']['file_count']} files).")
+        for namespace in ("calendar", "grids"):
+            details = cache_status["namespaces"][namespace]
+            state = "populated" if details["file_count"] else "empty"
+            print_info(f"{namespace.title()} disk cache: {state} ({details['file_count']} files).")
 
         prompt_str("\nPress [Enter] to return to Main Menu", allow_empty=True)
 
@@ -2785,19 +2738,26 @@ class InteractiveMenu:
         print(f"  • Race Control Incident Model  : {Colors.GREEN}Available{Colors.RESET}{desc_sc}")
         print(f"  • Weather-Aware Predictions    : {Colors.GREEN}Available{Colors.RESET}{desc_wet}")
 
-        print(f"\n{Colors.BOLD}2026 Championship Calendar (23 Configured Circuits):{Colors.RESET}")
-        rows = []
-        for k, info in sorted(self.tracks_cfg.items(), key=lambda x: x[1].get("round_2026", 99)):
-            r = info.get("round_2026", "-")
-            name = info.get("display_name", k.title())
-            c_type = info.get("circuit_type", "permanent")
-            km = f"{info.get('track_length_km', 0.0):.3f} km"
-            sprint = "Yes" if info.get("sprint_weekend_2026", False) else "No"
-            penalties = len(info.get("known_penalties_2026", {}))
-            pen_str = f"{penalties} penalties" if penalties > 0 else "None"
-            rows.append([r, name, c_type, km, sprint, pen_str, k])
+        active_year = get_active_season()
+        try:
+            calendar_events = self.calendar_service.get_season_schedule(active_year)
+        except CalendarUnavailableError as exc:
+            print_warning(f"Calendar unavailable for {active_year}; no cached schedule is available: {exc}")
+            calendar_events = []
 
-        print_table(["Round", "Grand Prix", "Type", "Length", "Sprint", "Grid Penalties", "Key"], rows)
+        print(f"\n{Colors.BOLD}{active_year} Championship Calendar:{Colors.RESET}")
+        rows = []
+        for event in calendar_events:
+            k = event.circuit_key or "-"
+            info = self.tracks_cfg.get(k, {})
+            r = event.round_number
+            name = event.event_name or event.circuit_name or k.title()
+            c_type = info.get("circuit_type", "unknown")
+            km = f"{info.get('track_length_km', 0.0):.3f} km"
+            sprint = "Yes" if event.is_sprint else "No"
+            rows.append([r, name, c_type, km, sprint, k])
+
+        print_table(["Round", "Grand Prix", "Type", "Length", "Sprint", "Key"], rows)
         print(f"{Colors.DIM}Note: Configuration is read-only. Settings live in src/apexgrid/config/tracks.json and src/apexgrid/config/model_config.json.{Colors.RESET}\n")
         prompt_str("Press [Enter] to return to Main Menu", allow_empty=True)
 
@@ -2927,6 +2887,7 @@ class InteractiveMenu:
             year_filter = prompt_int("Enter season year to clean cache for", min_val=2015, max_val=default, default=default)
             if year_filter is None:
                 return
+            print_info("Year-scoped cleanup targets calendar/grid caches; the shared FastF1 cache is all-or-nothing.")
 
         cache_files = self.data_manager.discover_cache_data(year=year_filter)
         op_label = f"Delete Cached Data ({year_filter if year_filter else 'All Seasons'})"
@@ -2939,6 +2900,7 @@ class InteractiveMenu:
 
         if prompt_confirm("Are you sure you want to delete these cached files?", default=False):
             result = self.data_manager.execute_deletion_plan(plan, confirmed=True)
+            self.calendar_service.clear_cache()
             self._render_deletion_summary(result)
         else:
             result = self.data_manager.execute_deletion_plan(plan, confirmed=False)
@@ -3090,14 +3052,19 @@ class InteractiveMenu:
         if year is None:
             return
 
-        # List circuits
-        circuits = []
-        for k, info in sorted(self.tracks_cfg.items(), key=lambda x: x[1].get(f"round_{year}" if year != 2026 else "round_2026", 99)):
-            r = info.get(f"round_{year}" if year != 2026 else "round_2026")
-            name = info.get("display_name", k.title())
-            circuits.append((k, name, r))
+        # List events from the authoritative season schedule.
+        calendar_events = self._get_calendar_events_for_year(year)
+        circuits = [
+            (event.circuit_key, event.event_name or event.circuit_name, event.round_number)
+            for event in calendar_events
+            if event.circuit_key
+        ]
+        if not circuits:
+            print_warning(f"No usable calendar events are available for {year}.")
+            prompt_str("Press [Enter] to return", allow_empty=True)
+            return
 
-        print(f"\n{Colors.BOLD}Configured Circuits for {year}:{Colors.RESET}")
+        print(f"\n{Colors.BOLD}Scheduled Circuits for {year}:{Colors.RESET}")
         for idx, (k, name, r) in enumerate(circuits, 1):
             r_str = f"Round {r}" if r is not None else "No round"
             print(f"  {idx:>2}. {name:<32} ({r_str}, key: {k})")
@@ -3184,6 +3151,7 @@ class InteractiveMenu:
                 confirmed=True,
                 confirmation_phrase=phrase
             )
+            self.calendar_service.clear_cache()
             self._render_deletion_summary(result)
         else:
             print_warning("Confirmation phrase did not match. Operation cancelled.")

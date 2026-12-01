@@ -146,11 +146,18 @@ def test_configured_cache_dir_is_used_by_runtime_paths(tmp_path, monkeypatch):
 
     cache_paths = []
     monkeypatch.setattr(paths_module, "get_runtime_root", lambda: tmp_path)
-    monkeypatch.setattr(
-        season_module.fastf1.Cache,
-        "enable_cache",
-        lambda cache_path: cache_paths.append(cache_path),
-    )
+    if hasattr(season_module.fastf1.Cache, "configure"):
+        monkeypatch.setattr(
+            season_module.fastf1.Cache,
+            "configure",
+            lambda **kwargs: cache_paths.append(kwargs["cache_dir"]),
+        )
+    else:
+        monkeypatch.setattr(
+            season_module.fastf1.Cache,
+            "enable_cache",
+            lambda cache_path: cache_paths.append(cache_path),
+        )
     monkeypatch.setattr(
         season_module.fastf1,
         "get_event_schedule",
@@ -164,7 +171,7 @@ def test_configured_cache_dir_is_used_by_runtime_paths(tmp_path, monkeypatch):
         verbose=False,
     )
 
-    assert cache_paths == [str(expected_cache_dir)]
+    assert cache_paths == [str(expected_cache_dir / "fastf1")]
 
 
 def test_post_race_session_plan_includes_only_observed_results():

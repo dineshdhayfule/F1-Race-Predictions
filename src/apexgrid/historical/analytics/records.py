@@ -9,6 +9,7 @@ Computes all-time Formula 1 milestones across 1950–2026:
 """
 
 from typing import List, Dict, Any
+from copy import deepcopy
 
 
 class AllTimeRecordsService:
@@ -139,17 +140,17 @@ class AllTimeRecordsService:
         pass
 
     def get_all_time_wins(self, top_n: int = 20) -> List[Dict[str, Any]]:
-        return self.ALL_TIME_WINS[:top_n]
+        return deepcopy(self.ALL_TIME_WINS[:top_n])
 
     def get_all_time_poles(self, top_n: int = 20) -> List[Dict[str, Any]]:
-        return self.ALL_TIME_POLES[:top_n]
+        return deepcopy(self.ALL_TIME_POLES[:top_n])
 
     def get_all_time_podiums(self, top_n: int = 20) -> List[Dict[str, Any]]:
-        return self.ALL_TIME_PODIUMS[:top_n]
+        return deepcopy(self.ALL_TIME_PODIUMS[:top_n])
 
     def get_consecutive_records(self, record_type: str = "consecutive_wins") -> List[Dict[str, Any]]:
         rtype = str(record_type).lower().strip()
-        return self.STREAKS.get(rtype, self.STREAKS["consecutive_wins"])
+        return deepcopy(self.STREAKS.get(rtype, self.STREAKS["consecutive_wins"]))
 
     def get_age_milestones(self) -> Dict[str, List[Dict[str, Any]]]:
-        return self.AGE_MILESTONES
+        return deepcopy(self.AGE_MILESTONES)

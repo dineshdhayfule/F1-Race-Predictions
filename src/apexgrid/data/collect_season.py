@@ -802,14 +802,11 @@ def collect_season_data(
     elif include_practice is False and session_mode == "full":
         session_mode = "prediction_only"
 
-    from apexgrid.utils.paths import get_cache_dir, get_runtime_root
+    from apexgrid.utils.paths import enable_fastf1_cache, get_runtime_root
     root = get_runtime_root()
     out_dir = output_dir or (root / "data" / "raw" / "season" / str(year))
-    cache_dir = get_cache_dir(root)
     out_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-
-    fastf1.Cache.enable_cache(str(cache_dir))
+    enable_fastf1_cache(root)
 
     if verbose:
         print("\n" + "=" * 80)
@@ -988,8 +985,9 @@ def collect_grand_prix(
     elif include_practice is False and session_mode == "full":
         session_mode = "prediction_only"
 
-    from apexgrid.utils.paths import get_cache_dir, get_runtime_root
+    from apexgrid.utils.paths import enable_fastf1_cache, get_runtime_root
     root = get_runtime_root()
+    enable_fastf1_cache(root)
     from apexgrid.utils.paths import get_config_path
     config_file = get_config_path("tracks.json")
     with open(config_file, "r", encoding="utf-8") as f:
@@ -997,21 +995,15 @@ def collect_grand_prix(
 
     from apexgrid.data.collect_track import get_event_by_track_id
 
-    event_row = get_event_by_track_id(year, track_id, tracks_config)
+    event_row = get_event_by_track_id(year, track_id, tracks_config, root_dir=root)
     round_num = int(event_row["RoundNumber"])
     event_name = event_row["EventName"]
     circuit_loc = event_row.get("Location", "")
 
     s_dir = season_output_dir or (root / "data" / "raw" / "season" / str(year))
     t_dir = output_dir or (root / "data" / "raw" / "tracks" / track_id.lower().strip() / str(year))
-    cache_dir = get_cache_dir(root)
-
     s_dir.mkdir(parents=True, exist_ok=True)
     t_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-
-    fastf1.Cache.enable_cache(str(cache_dir))
-
     format_info = detect_event_format_and_sessions(
         event_row,
         session_mode=session_mode,

@@ -60,6 +60,11 @@
     "weather_aware_prediction": false
   },
   "features": [
+    "circuit_laps",
+    "circuit_length_km",
+    "circuit_turns",
+    "circuit_overtaking_ease",
+    "circuit_is_street",
     "GridPosition",
     "grid_norm",
     "expected_grid_finish",

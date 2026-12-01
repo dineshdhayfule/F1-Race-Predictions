@@ -19,7 +19,12 @@ import re
 import shutil
 
 from apexgrid.data.deletion_audit import DeletionAuditLogger
-from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
+from apexgrid.utils.paths import (
+    get_cache_dir,
+    get_runtime_root,
+    is_fastf1_cache_active,
+    resolve_config_file,
+)
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 
@@ -42,7 +47,34 @@ class DataManager:
     def __init__(self, root_dir: Optional[Path] = None, audit_logger: Optional[DeletionAuditLogger] = None):
         self.root_dir = (Path(root_dir) if root_dir is not None else get_runtime_root()).resolve()
         self.cache_dir = get_cache_dir(self.root_dir)
+        if self.cache_dir == self.root_dir or self.root_dir.is_relative_to(self.cache_dir):
+            raise ValueError("Configured cache_dir must not equal or contain the runtime root.")
         self.audit_logger = audit_logger or DeletionAuditLogger(root_dir=self.root_dir)
+
+        settings_path = resolve_config_file("settings.json", self.root_dir)
+        try:
+            with settings_path.open("r", encoding="utf-8") as settings_file:
+                configured_paths = json.load(settings_file).get("paths", {})
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Unable to load configured data paths from %s: %s", settings_path, exc)
+            configured_paths = {}
+
+        def resolve_data_path(configured: Optional[str], default: str) -> Path:
+            path = Path(configured or default).expanduser()
+            return (path if path.is_absolute() else self.root_dir / path).resolve()
+
+        self.raw_data_dir = resolve_data_path(
+            configured_paths.get("raw_data_dir") or configured_paths.get("data_raw"),
+            "data/raw",
+        )
+        self.processed_data_dir = resolve_data_path(
+            configured_paths.get("processed_data_dir") or configured_paths.get("data_processed"),
+            "data/processed",
+        )
+        self.outputs_dir = resolve_data_path(
+            configured_paths.get("outputs_dir") or configured_paths.get("outputs"),
+            "outputs",
+        )
 
         # Configured tracks
         self.tracks_config_path = resolve_config_file("tracks.json", root_dir)
@@ -60,29 +92,51 @@ class DataManager:
 
     def validate_path(self, target: Path) -> Path:
         """
-        Validates that a path is strictly inside the project root and safe to touch.
-        Raises ValueError if outside root, traversal attempt, or resolving to project root.
+        Validates paths inside the project root or configured cache root.
+        Raises ValueError for other paths, traversal attempts, or managed roots.
         """
         resolved = target.resolve()
 
-        if resolved == self.root_dir:
-            raise ValueError(f"Safety violation: Target cannot be project root directory ({self.root_dir}).")
-
-        try:
-            resolved.relative_to(self.root_dir)
-        except ValueError:
-            raise ValueError(f"Safety violation: Target '{target}' resolves outside project root ({self.root_dir}).")
+        inside_project = resolved.is_relative_to(self.root_dir)
+        inside_configured_cache = (
+            self.cache_dir != self.root_dir
+            and resolved.is_relative_to(self.cache_dir)
+        )
+        if not inside_project and not inside_configured_cache:
+            raise ValueError(f"Safety violation: Target '{target}' is outside managed storage roots.")
+        if resolved == self.root_dir or resolved == self.cache_dir:
+            raise ValueError(f"Safety violation: Target cannot be a managed root directory ({resolved}).")
 
         # Disallow symlinks pointing outside root
         if target.is_symlink():
             link_target = target.readlink()
             link_resolved = (target.parent / link_target).resolve()
-            try:
-                link_resolved.relative_to(self.root_dir)
-            except ValueError:
-                raise ValueError(f"Safety violation: Symlink '{target}' points outside project root.")
+            if not (
+                link_resolved.is_relative_to(self.root_dir)
+                or (
+                    self.cache_dir != self.root_dir
+                    and link_resolved.is_relative_to(self.cache_dir)
+                )
+            ):
+                raise ValueError(f"Safety violation: Symlink '{target}' points outside managed storage roots.")
 
         return resolved
+
+    def _display_path(self, target: Path) -> str:
+        resolved = target.resolve()
+        if resolved.is_relative_to(self.root_dir):
+            return resolved.relative_to(self.root_dir).as_posix()
+        return str(resolved)
+
+    def _is_managed_discovery_root(self, path: Path) -> bool:
+        resolved = path.resolve()
+        return (
+            resolved != self.root_dir
+            and resolved.is_relative_to(self.root_dir)
+        ) or (
+            resolved != self.cache_dir
+            and resolved.is_relative_to(self.cache_dir)
+        )
 
     def is_protected(self, target: Path, include_historical: bool = False) -> Tuple[bool, str]:
         """
@@ -94,7 +148,10 @@ class DataManager:
         except ValueError as e:
             return True, str(e)
 
-        rel = resolved.relative_to(self.root_dir)
+        if resolved.is_relative_to(self.root_dir):
+            rel = resolved.relative_to(self.root_dir)
+        else:
+            rel = resolved.relative_to(self.cache_dir)
         parts = rel.parts
 
         # Top-level directory protection
@@ -109,8 +166,8 @@ class DataManager:
         if resolved.name.lower().startswith("readme") or (len(parts) == 1 and resolved.suffix.lower() == ".md"):
             return True, f"Documentation file: '{resolved.name}'"
 
-        # Protect executive reports in outputs root
-        if len(parts) == 2 and parts[0] == "outputs" and resolved.name.startswith("EXECUTIVE_REPORT"):
+        # Protect executive reports in the configured outputs root
+        if resolved.parent == self.outputs_dir and resolved.name.startswith("EXECUTIVE_REPORT"):
             return True, f"Protected executive architecture documentation: '{resolved.name}'"
 
         # Protect official FIA starting grid manifests
@@ -125,23 +182,30 @@ class DataManager:
         if not include_historical:
             from apexgrid.utils.season_utils import get_active_season
             active_year = get_active_season()
-            # Past seasons (e.g. data/raw/season/<year> where year < active_year)
-            if len(parts) >= 4 and parts[0] == "data" and parts[1] == "raw" and parts[2] == "season":
+            # Past seasons are retained regardless of the configured storage directory.
+            raw_parts = resolved.relative_to(self.raw_data_dir).parts if resolved.is_relative_to(self.raw_data_dir) else ()
+            processed_parts = (
+                resolved.relative_to(self.processed_data_dir).parts
+                if resolved.is_relative_to(self.processed_data_dir)
+                else ()
+            )
+            season_parts = raw_parts if raw_parts and raw_parts[0] == "season" else processed_parts
+            if len(season_parts) >= 2 and season_parts[0] == "season":
                 try:
-                    yr = int(parts[3])
+                    yr = int(season_parts[1])
                     if yr < active_year:
                         return True, f"Protected historical training dataset ({yr})"
                 except ValueError:
                     pass
 
-            # Historical track sessions (data/raw/tracks/<track>/<year> or <track>/history)
-            if len(parts) >= 5 and parts[0] == "data" and parts[1] == "raw" and parts[2] == "tracks":
-                if parts[4].lower() == "history":
-                    return True, f"Protected historical circuit dataset ({parts[3]} history)"
+            track_parts = raw_parts if raw_parts and raw_parts[0] == "tracks" else processed_parts
+            if len(track_parts) >= 3 and track_parts[0] == "tracks":
+                if track_parts[2].lower() == "history":
+                    return True, f"Protected historical circuit dataset ({track_parts[1]} history)"
                 try:
-                    yr = int(parts[4])
+                    yr = int(track_parts[2])
                     if yr < active_year:
-                        return True, f"Protected historical circuit dataset ({parts[3]} {yr})"
+                        return True, f"Protected historical circuit dataset ({track_parts[1]} {yr})"
                 except ValueError:
                     pass
 
@@ -157,52 +221,92 @@ class DataManager:
         track: Optional[str] = None
     ) -> List[Path]:
         """
-        Discovers temporary and reproducible cache files:
-        - data/cache/**
-        - fastf1_cache/**, .cache/**, cache/**
-        - temporary files (*.tmp, *.temp)
-        Optionally filters by year and/or circuit identifier.
+        Discovers disposable cache files only beneath the configured cache root.
+        Event filters apply to structured calendar/grid namespaces; FastF1's
+        shared HTTP database is included only for unfiltered cache cleanup.
         """
         candidates: List[Path] = []
-        cache_roots = [
-            self.root_dir / "data" / "cache",
-            self.root_dir / "fastf1_cache",
-            self.root_dir / ".cache",
-            self.root_dir / "cache",
-        ]
-        if self.cache_dir.is_relative_to(self.root_dir):
-            cache_roots.insert(0, self.cache_dir)
+        if not self.cache_dir.exists():
+            return candidates
 
-        for c_root in dict.fromkeys(cache_roots):
-            if c_root.exists():
-                for root, _, files in os.walk(c_root):
-                    for f in files:
-                        p = Path(root) / f
-                        if year is not None and str(year) not in p.as_posix():
-                            continue
-                        if track is not None and track.lower() not in p.as_posix().lower():
-                            continue
-                        prot, _ = self.is_protected(p)
-                        if not prot:
-                            candidates.append(p)
+        track_key = track.lower().strip() if track else None
+        if track_key:
+            track_key = resolve_circuit_key(track_key, root_dir=self.root_dir) or track_key
+        year_pattern = re.compile(rf"(?<!\d){re.escape(str(year))}(?!\d)") if year is not None else None
 
-        # Temporary files in root or data
-        for root_dir in [self.root_dir, self.root_dir / "data"]:
-            if root_dir.exists():
-                for f in root_dir.glob("*.tmp"):
-                    if year is not None and str(year) not in f.name:
+        def contains_year(path: Path, base: Path) -> bool:
+            relative_parts = path.relative_to(base).parts
+            return any(year_pattern.search(part) for part in relative_parts) if year_pattern else True
+
+        for root, _, files in os.walk(self.cache_dir):
+            for filename in files:
+                path = Path(root) / filename
+                relative_parts = [part.lower() for part in path.relative_to(self.cache_dir).parts]
+                namespace = relative_parts[0] if relative_parts else ""
+
+                if year is not None and not contains_year(path, self.cache_dir):
+                    continue
+                if track_key:
+                    if namespace in {"calendar", "fastf1"}:
                         continue
-                    prot, _ = self.is_protected(f)
-                    if not prot:
-                        candidates.append(f)
-                for f in root_dir.glob("*.temp"):
-                    if year is not None and str(year) not in f.name:
+                    if not any(track_key in part for part in relative_parts):
                         continue
-                    prot, _ = self.is_protected(f)
-                    if not prot:
-                        candidates.append(f)
+                elif year is not None and namespace == "fastf1":
+                    continue
+
+                protected, _ = self.is_protected(path)
+                if not protected:
+                    candidates.append(path)
+
+        # Remove pre-namespace grid-cache files without treating raw datasets
+        # or authoritative manifests as disposable cache.
+        legacy_grid_root = self.raw_data_dir / "grids"
+        if legacy_grid_root.exists() and self._is_managed_discovery_root(legacy_grid_root):
+            for path in legacy_grid_root.rglob("*.json"):
+                if not path.name.endswith(("_openf1_grid.json", "_f1_website_grid.json")):
+                    continue
+                if year is not None and not contains_year(path, legacy_grid_root):
+                    continue
+                if track_key and not self._legacy_grid_cache_matches_track(path, track_key):
+                    continue
+                protected, _ = self.is_protected(path)
+                if not protected:
+                    candidates.append(path)
 
         return sorted(list(set(candidates)))
+
+    def _legacy_grid_cache_matches_track(self, path: Path, track_key: str) -> bool:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Could not inspect legacy grid cache %s: %s", path, exc)
+            return False
+        if not isinstance(data, dict):
+            logger.warning("Ignoring legacy grid cache with a non-object payload: %s", path)
+            return False
+        payload_circuit = str(data.get("circuit_key", "")).strip().lower()
+        return (
+            resolve_circuit_key(payload_circuit, root_dir=self.root_dir) or payload_circuit
+        ) == track_key
+
+    def get_cache_status(self) -> Dict[str, Any]:
+        """Return cache namespace presence, size, and current FastF1 activation."""
+        namespaces: Dict[str, Dict[str, Any]] = {}
+        for name in ("calendar", "grids", "fastf1"):
+            namespace_path = self.cache_dir / name
+            files = [path for path in namespace_path.rglob("*") if path.is_file()] if namespace_path.exists() else []
+            namespaces[name] = {
+                "path": namespace_path,
+                "exists": namespace_path.exists(),
+                "file_count": len(files),
+                "size_bytes": sum(path.stat().st_size for path in files),
+            }
+        return {
+            "root": self.cache_dir,
+            "root_exists": self.cache_dir.exists(),
+            "fastf1_active": is_fastf1_cache_active(self.cache_dir),
+            "namespaces": namespaces,
+        }
 
     def discover_prediction_outputs(
         self,
@@ -216,7 +320,10 @@ class DataManager:
         - Model comparison tables
         """
         candidates: List[Path] = []
-        out_root = (self.root_dir / "outputs").resolve()
+        out_root = self.outputs_dir
+        if not self._is_managed_discovery_root(out_root):
+            logger.warning("Skipping output discovery outside managed roots: %s", out_root)
+            return []
         if not out_root.exists():
             return []
 
@@ -226,7 +333,7 @@ class DataManager:
             if any(sep in clean_track for sep in ["/", "\\", ".."]) or not re.match(r"^[a-z0-9_-]+$", clean_track):
                 raise ValueError(f"Invalid or unsafe circuit identifier: '{track_key}'")
             try:
-                canon = resolve_circuit_key(clean_track)
+                canon = resolve_circuit_key(clean_track, root_dir=self.root_dir)
                 if canon:
                     clean_track = canon
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -270,11 +377,11 @@ class DataManager:
         selected_cats = set(categories) if categories else valid_cats
 
         classified: Dict[str, List[Path]] = {cat: [] for cat in selected_cats}
-        raw_root = self.root_dir / "data" / "raw"
-        proc_root = self.root_dir / "data" / "processed"
+        raw_root = self.raw_data_dir
+        proc_root = self.processed_data_dir
 
         # Search data/raw
-        if raw_root.exists():
+        if raw_root.exists() and self._is_managed_discovery_root(raw_root):
             for root, _, files in os.walk(raw_root):
                 for f in files:
                     p = Path(root) / f
@@ -298,9 +405,15 @@ class DataManager:
                     elif any(s in f_lower for s in ["race", "sprint"]):
                         if "race" in selected_cats:
                             classified["race"].append(p)
+        elif raw_root.exists():
+            logger.warning("Skipping raw dataset discovery outside managed roots: %s", raw_root)
 
         # Search data/processed
-        if "processed" in selected_cats and proc_root.exists():
+        if (
+            "processed" in selected_cats
+            and proc_root.exists()
+            and self._is_managed_discovery_root(proc_root)
+        ):
             for root, _, files in os.walk(proc_root):
                 for f in files:
                     p = Path(root) / f
@@ -309,6 +422,8 @@ class DataManager:
                     prot, _ = self.is_protected(p, include_historical=include_historical)
                     if not prot:
                         classified["processed"].append(p)
+        elif "processed" in selected_cats and proc_root.exists():
+            logger.warning("Skipping processed dataset discovery outside managed roots: %s", proc_root)
 
         return {k: sorted(list(set(v))) for k, v in classified.items()}
 
@@ -334,7 +449,7 @@ class DataManager:
             if any(sep in clean_track for sep in ["/", "\\", ".."]) or not re.match(r"^[a-z0-9_-]+$", clean_track):
                 raise ValueError(f"Invalid or unsafe circuit identifier: '{raw_track}'")
             try:
-                canon = resolve_circuit_key(clean_track)
+                canon = resolve_circuit_key(clean_track, root_dir=self.root_dir)
                 if canon:
                     clean_track = canon
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
@@ -342,8 +457,22 @@ class DataManager:
 
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
-        t_info = self.tracks_config.get(clean_track, {})
-        resolved_round = round_num or t_info.get(f"round_{year}") or t_info.get("round")
+        resolved_round = round_num
+        if resolved_round is None and clean_track:
+            from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+
+            try:
+                event = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, clean_track)
+            except CalendarUnavailableError as exc:
+                logger.warning(
+                    "Calendar unavailable for Grand Prix cleanup %s %s; round-numbered session files "
+                    "will not be included: %s",
+                    clean_track,
+                    year,
+                    exc,
+                )
+            else:
+                resolved_round = event.round_number if event is not None else None
 
         event_files: Dict[str, List[Path]] = {
             "session_data": [],
@@ -354,28 +483,20 @@ class DataManager:
 
         # 1. Round session data in data/raw/season/{year}
         if resolved_round is not None:
-            season_dir = self.root_dir / "data" / "raw" / "season" / str(year)
-            if season_dir.exists():
+            season_dir = self.raw_data_dir / "season" / str(year)
+            if season_dir.exists() and self._is_managed_discovery_root(season_dir):
                 for f in season_dir.glob(f"{year}_round_{resolved_round}_*.csv"):
-                    prot, _ = self.is_protected(f, include_historical=include_historical)
-                    if not prot:
-                        event_files["session_data"].append(f)
-
-            # Cached OpenF1 grid
-            grid_dir = self.root_dir / "data" / "raw" / "grids" / str(year)
-            if grid_dir.exists():
-                for f in grid_dir.glob(f"{year}_round_{resolved_round}_*.json"):
                     prot, _ = self.is_protected(f, include_historical=include_historical)
                     if not prot:
                         event_files["session_data"].append(f)
 
         # 2. Track data in data/raw/tracks/{clean_track}/{year}
         if clean_track:
-            raw_tracks_root = (self.root_dir / "data" / "raw" / "tracks").resolve()
+            raw_tracks_root = (self.raw_data_dir / "tracks").resolve()
             track_dir = (raw_tracks_root / clean_track / str(year)).resolve()
             if not track_dir.is_relative_to(raw_tracks_root):
                 raise ValueError(f"Unsafe track directory traversal: '{clean_track}'")
-            if track_dir.exists():
+            if track_dir.exists() and self._is_managed_discovery_root(track_dir):
                 for root, _, files in os.walk(track_dir):
                     for f in files:
                         p = Path(root) / f
@@ -384,11 +505,17 @@ class DataManager:
                             event_files["track_data"].append(p)
 
             # 3. Prediction outputs in outputs/{clean_track}
-            out_root = (self.root_dir / "outputs").resolve()
-            out_dir = (out_root / clean_track).resolve()
-            if not out_dir.is_relative_to(out_root):
+            out_root = self.outputs_dir
+            if not self._is_managed_discovery_root(out_root):
+                logger.warning("Skipping Grand Prix output discovery outside managed roots: %s", out_root)
+                out_root = None
+            if out_root is None:
+                out_dir = None
+            else:
+                out_dir = (out_root / clean_track).resolve()
+            if out_dir is not None and not out_dir.is_relative_to(out_root):
                 raise ValueError(f"Unsafe output directory traversal: '{clean_track}'")
-            if out_dir.exists():
+            if out_dir is not None and out_dir.exists():
                 for f in out_dir.iterdir():
                     if f.is_file() and f"{year}" in f.name:
                         prot, _ = self.is_protected(f, include_historical=include_historical)
@@ -396,20 +523,9 @@ class DataManager:
                             event_files["prediction_outputs"].append(f)
 
             # 4. Cache files in data/cache/{year} matching track patterns
-            cache_year = self.cache_dir / str(year)
-            patterns = list(t_info.get("event_name_patterns", [clean_track]))
-            patterns.append(clean_track.replace("_", " "))
-            if cache_year.is_relative_to(self.root_dir) and cache_year.exists():
-                for d in cache_year.iterdir():
-                    if d.is_dir():
-                        d_name_clean = d.name.lower().replace("_", " ")
-                        if any(p.lower() in d_name_clean for p in patterns):
-                            for root, _, files in os.walk(d):
-                                for f in files:
-                                    p = Path(root) / f
-                                    prot, _ = self.is_protected(p, include_historical=include_historical)
-                                    if not prot:
-                                        event_files["cached_data"].append(p)
+            event_files["cached_data"].extend(
+                self.discover_cache_data(year=year, track=clean_track)
+            )
 
         return {k: sorted(list(set(v))) for k, v in event_files.items()}
 
@@ -418,12 +534,16 @@ class DataManager:
         Discovers all project-generated data across caches, datasets, and predictions.
         Strictly preserves historical training data unless include_historical=True.
         """
+        cached_data = self.discover_cache_data()
+        prediction_outputs = self.discover_prediction_outputs()
+        collected_datasets = [
+            f for flist in self.discover_collected_datasets(include_historical=include_historical).values()
+            for f in flist
+        ]
         return {
-            "cached_data": self.discover_cache_data(),
-            "prediction_outputs": self.discover_prediction_outputs(),
-            "collected_datasets": [
-                f for flist in self.discover_collected_datasets(include_historical=include_historical).values() for f in flist
-            ],
+            "cached_data": sorted(set(cached_data)),
+            "prediction_outputs": sorted(set(prediction_outputs)),
+            "collected_datasets": sorted(set(collected_datasets) - set(cached_data)),
         }
 
     # =========================================================================
@@ -446,7 +566,7 @@ class DataManager:
         excluded_files: List[Tuple[Path, str]] = []
         total_bytes = 0
 
-        for f in files:
+        for f in dict.fromkeys(files):
             try:
                 prot, reason = self.is_protected(f, include_historical=include_historical)
                 if prot:
@@ -463,8 +583,12 @@ class DataManager:
         # Categorize valid files
         categories: Dict[str, int] = {}
         for vf in valid_files:
-            rel = vf.relative_to(self.root_dir).as_posix()
-            if "cache" in rel or vf.suffix.lower() in [".tmp", ".temp"]:
+            rel = self._display_path(vf)
+            is_legacy_grid_cache = (
+                vf.is_relative_to(self.raw_data_dir / "grids")
+                and vf.name.endswith(("_openf1_grid.json", "_f1_website_grid.json"))
+            )
+            if vf.is_relative_to(self.cache_dir) or is_legacy_grid_cache or vf.suffix.lower() in [".tmp", ".temp"]:
                 cat = "Cache data"
             elif "outputs" in rel:
                 cat = "Prediction outputs"
@@ -505,13 +629,13 @@ class DataManager:
             "operation": operation_name,
             "operation_type": operation_type,
             "target_files": valid_files,
-            "target_paths": [p.relative_to(self.root_dir).as_posix() for p in valid_files],
+            "target_paths": [self._display_path(p) for p in valid_files],
             "file_count": len(valid_files),
             "total_bytes": total_bytes,
             "storage_formatted": self._format_size(total_bytes),
             "categories": categories,
             "excluded_count": len(excluded_files),
-            "excluded_files": [(p.relative_to(self.root_dir).as_posix() if p.is_relative_to(self.root_dir) else str(p), r) for p, r in excluded_files],
+            "excluded_files": [(self._display_path(p) if p.is_relative_to(self.root_dir) or p.resolve().is_relative_to(self.cache_dir) else str(p), r) for p, r in excluded_files],
             "historical_included": include_historical,
             "required_confirmation_phrase": req_phrase,
             "metadata": extra_metadata or {},
@@ -529,6 +653,7 @@ class DataManager:
         """
         op_name = preview.get("operation", "Unknown Deletion")
         target_files: List[Path] = preview.get("target_files", [])
+        target_paths = preview.get("target_paths", [])
         hist_inc = preview.get("historical_included", False)
         req_phrase = preview.get("required_confirmation_phrase")
 
@@ -560,12 +685,36 @@ class DataManager:
                 "reclaimed_bytes": 0,
             }
 
+        if not isinstance(target_paths, (list, tuple, set)) or not target_paths:
+            return {
+                "status": "REJECTED",
+                "message": "Safety violation: deletion preview has no approved target paths.",
+                "files_deleted_count": 0,
+                "reclaimed_bytes": 0,
+            }
+
+        approved_paths = {str(path) for path in target_paths}
+        try:
+            for target in target_files:
+                resolved_target = self.validate_path(Path(target))
+                if self._display_path(resolved_target) not in approved_paths:
+                    raise ValueError(
+                        f"Safety violation: Path '{target}' was not included in approved deletion preview."
+                    )
+        except (OSError, TypeError, ValueError) as exc:
+            return {
+                "status": "REJECTED",
+                "message": str(exc),
+                "files_deleted_count": 0,
+                "reclaimed_bytes": 0,
+            }
+
         deleted_paths: List[str] = []
         failed_deletions: List[Dict[str, str]] = []
         reclaimed_bytes = 0
 
         affected_dirs: Set[Path] = set()
-        preview_target_paths = set(preview.get("target_paths", []))
+        preview_target_paths = approved_paths
 
         for f in target_files:
             try:
@@ -576,7 +725,7 @@ class DataManager:
                     continue
 
                 res = self.validate_path(f)
-                rel_path = res.relative_to(self.root_dir).as_posix()
+                rel_path = self._display_path(res)
 
                 # Verify path was included in approved preview (preview tampering defense)
                 if preview_target_paths and rel_path not in preview_target_paths:
@@ -605,16 +754,15 @@ class DataManager:
         for d in sorted(list(affected_dirs), key=lambda x: len(x.parts), reverse=True):
             try:
                 if d.exists() and d != self.root_dir and not any(d.iterdir()):
-                    # Only remove if inside data/cache, fastf1_cache, cache, .cache, or outputs
-                    rel = d.relative_to(self.root_dir).parts
-                    in_configured_cache = d == self.cache_dir or self.cache_dir in d.parents
-                    if (
-                        rel[0] in ["outputs", "fastf1_cache", "cache", ".cache"]
-                        or (len(rel) >= 2 and rel[0] == "data" and rel[1] == "cache")
-                        or in_configured_cache
+                    in_configured_cache = d.is_relative_to(self.cache_dir)
+                    in_outputs = d.is_relative_to(self.outputs_dir)
+                    legacy_grid_root = self.raw_data_dir / "grids"
+                    in_legacy_grid_cache = d.is_relative_to(legacy_grid_root)
+                    if d != self.cache_dir and d != legacy_grid_root and (
+                        in_configured_cache or in_outputs or in_legacy_grid_cache
                     ):
                         d.rmdir()
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 logger.debug("Could not remove empty directory %s: %s", d, exc)
 
         status = "COMPLETED"
@@ -633,6 +781,16 @@ class DataManager:
             status=status,
             metadata=preview.get("metadata"),
         )
+
+        if preview.get("operation_type") in {
+            "cache",
+            "all_generated_data",
+            "clean_all",
+            "all_project_generated_data",
+        }:
+            from apexgrid.historical.api_client import HistoricalAPIClient
+
+            HistoricalAPIClient.clear_shared_cache()
 
         return {
             "status": status,

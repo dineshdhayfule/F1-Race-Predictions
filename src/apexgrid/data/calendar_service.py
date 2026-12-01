@@ -7,25 +7,31 @@ relying on hardcoded 2026 calendar assumptions or silent year substitution.
 """
 
 from dataclasses import dataclass, asdict
+from copy import deepcopy
 from datetime import datetime, date
 from pathlib import Path
-from typing import Dict, List, Optional, Any
-import json
+from typing import Dict, List, Optional, Any, Tuple
 import fastf1
 import pandas as pd
 
 from apexgrid.utils.circuit_mapping import resolve_circuit_key, load_tracks_config
+from apexgrid.utils.json_cache import read_json_cache, write_json_cache
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("calendar_service")
 
 MIN_CHAMPIONSHIP_YEAR = 1950
-MAX_CHAMPIONSHIP_YEAR = 2050
+SCHEDULE_CACHE_TTL_SECONDS = 6 * 60 * 60
+SCHEDULE_CACHE_SCHEMA_VERSION = 1
 
 
 class CalendarRetrievalError(Exception):
     """Raised when FastF1 schedule retrieval fails due to network, API, or system errors."""
     pass
+
+
+class CalendarUnavailableError(CalendarRetrievalError):
+    """Raised when no usable schedule is available online or in the persistent cache."""
 
 
 @dataclass
@@ -57,30 +63,94 @@ class CalendarService:
     def __init__(
         self,
         root_dir: Optional[Path] = None,
-        enable_cache: bool = False,
+        enable_cache: bool = True,
         cache_dir: Optional[Path] = None,
     ):
+        """Create a calendar service.
+
+        ``enable_cache`` controls FastF1's HTTP cache; normalized schedules are
+        independently persisted under ``cache_dir/calendar``.
+        """
         from apexgrid.utils.paths import get_cache_dir, get_runtime_root
         self.root_dir = Path(root_dir) if root_dir else get_runtime_root()
         self.enable_cache = enable_cache
-        self.cache_dir = Path(cache_dir) if cache_dir is not None else get_cache_dir(self.root_dir)
+        self.cache_dir = (
+            Path(cache_dir).expanduser().resolve()
+            if cache_dir is not None
+            else get_cache_dir(self.root_dir)
+        )
+        self.calendar_cache_dir = self.cache_dir / "calendar"
         self._memory_cache: Dict[int, List[CalendarEvent]] = {}
         self._fastf1_cache_initialized = False
 
     def _ensure_fastf1_cache(self) -> None:
         if self.enable_cache and not self._fastf1_cache_initialized:
-            try:
-                self.cache_dir.mkdir(parents=True, exist_ok=True)
-                fastf1.Cache.enable_cache(str(self.cache_dir))
-                self._fastf1_cache_initialized = True
-            except Exception as e:
-                logger.debug(f"FastF1 cache initialization notice: {e}")
+            from apexgrid.utils.paths import enable_fastf1_cache
+
+            enable_fastf1_cache(cache_dir=self.cache_dir / "fastf1")
+            self._fastf1_cache_initialized = True
 
     def clear_cache(self) -> None:
-        """Clears in-memory cached calendars."""
+        """Clears in-memory calendars without deleting persistent schedule entries."""
         self._memory_cache.clear()
 
-    def get_calendar(self, year: int, force_refresh: bool = False) -> List[CalendarEvent]:
+    def get_schedule_cache_path(self, year: int) -> Path:
+        """Return the persistent normalized schedule cache path for a season."""
+        return self.calendar_cache_dir / f"schedule_{year}.json"
+
+    def _read_schedule_cache(self, year: int) -> Optional[Tuple[List[CalendarEvent], bool]]:
+        entry = read_json_cache(self.get_schedule_cache_path(year))
+        expected_context = {
+            "type": "calendar_schedule",
+            "year": year,
+            "schema_version": SCHEDULE_CACHE_SCHEMA_VERSION,
+        }
+        if (
+            entry is None
+            or entry.domain != "calendar_schedule"
+            or entry.domain_version != SCHEDULE_CACHE_SCHEMA_VERSION
+            or entry.context != expected_context
+        ):
+            return None
+        if not isinstance(entry.payload, list):
+            logger.warning("Ignoring invalid cached schedule payload for %s.", year)
+            return None
+        try:
+            events = [CalendarEvent(**event) for event in entry.payload]
+            if not events:
+                logger.warning("Ignoring empty cached schedule for %s.", year)
+                return None
+            if any(event.year != year for event in events):
+                raise ValueError("Cached schedule contains an event for a different year.")
+        except (TypeError, ValueError) as exc:
+            logger.warning("Ignoring invalid cached schedule for %s: %s", year, exc)
+            return None
+        return events, entry.is_fresh()
+
+    def _write_schedule_cache(self, year: int, events: List[CalendarEvent]) -> None:
+        write_json_cache(
+            self.get_schedule_cache_path(year),
+            [event.to_dict() for event in events],
+            context={
+                "type": "calendar_schedule",
+                "year": year,
+                "schema_version": SCHEDULE_CACHE_SCHEMA_VERSION,
+            },
+            ttl_seconds=SCHEDULE_CACHE_TTL_SECONDS,
+            domain="calendar_schedule",
+            domain_version=SCHEDULE_CACHE_SCHEMA_VERSION,
+        )
+
+    def _fetch_schedule(self, year: int, force_refresh: bool) -> Any:
+        self._ensure_fastf1_cache()
+        if force_refresh:
+            # FastF1's cache is global; use its scoped bypass so this refresh
+            # cannot leave force-renew enabled for unrelated requests.
+            with fastf1.Cache.disabled():
+                return fastf1.get_event_schedule(year)
+        return fastf1.get_event_schedule(year)
+
+    def get_season_schedule(self, year: int, force_refresh: bool = False) -> List[CalendarEvent]:
         """
         Retrieves and normalizes the full championship calendar for a season.
 
@@ -89,7 +159,8 @@ class CalendarService:
         year : int
             Championship year (e.g. 2024, 2026).
         force_refresh : bool, default False
-            If True, bypasses memory cache and re-fetches from FastF1.
+            If True, bypasses memory, disk, and FastF1 HTTP caches. If fetching
+            fails, the last valid cached schedule is returned when available.
 
         Returns
         -------
@@ -99,9 +170,9 @@ class CalendarService:
         Raises
         ------
         ValueError
-            If year is outside valid championship history (1950-2050).
+            If year is outside valid championship history (before 1950).
         CalendarRetrievalError
-            If FastF1 schedule retrieval fails.
+            If no usable online or cached schedule is available.
         """
         if not isinstance(year, int):
             try:
@@ -109,56 +180,108 @@ class CalendarService:
             except (ValueError, TypeError):
                 raise ValueError(f"Invalid championship year: {year}. Year must be an integer.")
 
-        if year < MIN_CHAMPIONSHIP_YEAR or year > MAX_CHAMPIONSHIP_YEAR:
-            raise ValueError(
-                f"Year {year} is out of valid championship range ({MIN_CHAMPIONSHIP_YEAR}–{MAX_CHAMPIONSHIP_YEAR})."
-            )
+        if year < MIN_CHAMPIONSHIP_YEAR:
+            raise ValueError(f"Year {year} is earlier than the first F1 championship ({MIN_CHAMPIONSHIP_YEAR}).")
 
-        if not force_refresh and year in self._memory_cache:
-            logger.debug(f"Using in-memory cached calendar for season {year}.")
-            return self._memory_cache[year]
+        cached_schedule = self._read_schedule_cache(year)
+        fallback_schedule = (
+            cached_schedule[0]
+            if cached_schedule is not None
+            else self._memory_cache.get(year)
+        )
+        if not force_refresh and cached_schedule is not None and cached_schedule[1]:
+            self._memory_cache[year] = deepcopy(cached_schedule[0])
+            logger.debug("Using persistent cached calendar for season %s.", year)
+            return deepcopy(cached_schedule[0])
 
-        self._ensure_fastf1_cache()
         logger.info(f"Retrieving FastF1 event schedule for season {year}...")
         try:
-            raw_schedule = fastf1.get_event_schedule(year)
+            raw_schedule = self._fetch_schedule(year, force_refresh)
         except Exception as e:
+            if fallback_schedule is not None:
+                logger.warning(
+                    "Schedule refresh failed for %s; using the last cached schedule: %s",
+                    year,
+                    e,
+                )
+                self._memory_cache[year] = deepcopy(fallback_schedule)
+                return deepcopy(fallback_schedule)
             err_msg = f"Failed to retrieve FastF1 schedule for season {year}: {e}"
             logger.error(err_msg)
-            raise CalendarRetrievalError(err_msg) from e
+            raise CalendarUnavailableError(err_msg) from e
 
         if raw_schedule is None or (isinstance(raw_schedule, pd.DataFrame) and raw_schedule.empty):
             logger.warning(f"FastF1 returned empty schedule for season {year}.")
-            self._memory_cache[year] = []
-            return []
+            if fallback_schedule is not None:
+                self._memory_cache[year] = deepcopy(fallback_schedule)
+                return deepcopy(fallback_schedule)
+            raise CalendarUnavailableError(
+                f"FastF1 returned no schedule for season {year}, and no cached schedule is available."
+            )
 
         events = self._normalize_schedule(year, raw_schedule)
-        self._memory_cache[year] = events
-        return events
+        if not events:
+            logger.warning("FastF1 schedule for %s contained no usable championship events.", year)
+            if fallback_schedule is not None:
+                self._memory_cache[year] = deepcopy(fallback_schedule)
+                return deepcopy(fallback_schedule)
+            raise CalendarUnavailableError(
+                f"FastF1 returned no usable championship events for season {year}, "
+                "and no cached schedule is available."
+            )
 
-    def get_event_by_round(self, year: int, round_num: int) -> Optional[CalendarEvent]:
+        try:
+            self._write_schedule_cache(year, events)
+        except OSError as exc:
+            logger.warning("Could not write schedule cache for %s: %s", year, exc)
+        self._memory_cache[year] = deepcopy(events)
+        return deepcopy(events)
+
+    def get_calendar(self, year: int, force_refresh: bool = False) -> List[CalendarEvent]:
+        """Backward-compatible alias for :meth:`get_season_schedule`."""
+        return self.get_season_schedule(year, force_refresh=force_refresh)
+
+    def get_event_by_round(
+        self,
+        year: int,
+        round_number: Optional[int] = None,
+        *,
+        round_num: Optional[int] = None,
+    ) -> Optional[CalendarEvent]:
         """Looks up a specific Grand Prix event by season year and round number."""
-        calendar = self.get_calendar(year)
+        selected_round = round_number if round_number is not None else round_num
+        if selected_round is None:
+            raise ValueError("round_number is required.")
+        calendar = self.get_season_schedule(year)
         for ev in calendar:
-            if ev.round_number == round_num:
+            if ev.round_number == int(selected_round):
                 return ev
         return None
 
-    def get_event_by_circuit(self, year: int, circuit_identifier: str) -> Optional[CalendarEvent]:
+    def get_event_by_circuit(
+        self,
+        year: int,
+        track_key: Optional[str] = None,
+        *,
+        circuit_identifier: Optional[str] = None,
+    ) -> Optional[CalendarEvent]:
         """
         Looks up a Grand Prix event in a season by circuit identifier,
         name pattern, display name, or alias.
         """
-        canon_key = resolve_circuit_key(circuit_identifier)
-        calendar = self.get_calendar(year)
+        identifier = track_key if track_key is not None else circuit_identifier
+        if not identifier:
+            raise ValueError("track_key is required.")
+        canon_key = resolve_circuit_key(identifier, root_dir=self.root_dir)
+        calendar = self.get_season_schedule(year)
         for ev in calendar:
             if ev.circuit_key and canon_key and ev.circuit_key == canon_key:
                 return ev
-            if canon_key and resolve_circuit_key(ev.event_name) == canon_key:
+            if canon_key and resolve_circuit_key(ev.event_name, root_dir=self.root_dir) == canon_key:
                 return ev
-            if circuit_identifier.lower() in ev.event_name.lower():
+            if identifier.lower() in ev.event_name.lower():
                 return ev
-            if circuit_identifier.lower() in ev.location.lower():
+            if identifier.lower() in ev.location.lower():
                 return ev
         return None
 
@@ -218,9 +341,9 @@ class CalendarService:
                         sessions_dict[s_name] = s_date
 
             # Sprint format detection
-            is_sprint = (
-                "sprint" in fmt_raw
-                or any("sprint" in s.lower() for s in session_names)
+            sprint_formats = {"sprint", "sprint_shootout", "sprint_qualifying"}
+            is_sprint = fmt_raw in sprint_formats or any(
+                "sprint" in session_name.lower() for session_name in session_names
             )
 
             # Resolve canonical circuit key
@@ -270,25 +393,25 @@ class CalendarService:
         multiple heuristics (EventName, Location, Country, OfficialEventName).
         """
         # 1. Direct resolution via event name
-        key = resolve_circuit_key(event_name)
+        key = resolve_circuit_key(event_name, root_dir=self.root_dir)
         if key:
             return key
 
         # 2. Location
         if location:
-            key = resolve_circuit_key(location)
+            key = resolve_circuit_key(location, root_dir=self.root_dir)
             if key:
                 return key
 
         # 3. Country
         if country:
-            key = resolve_circuit_key(country)
+            key = resolve_circuit_key(country, root_dir=self.root_dir)
             if key:
                 return key
 
         # 4. Official event name
         if official_name:
-            key = resolve_circuit_key(official_name)
+            key = resolve_circuit_key(official_name, root_dir=self.root_dir)
             if key:
                 return key
 

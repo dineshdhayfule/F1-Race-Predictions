@@ -25,9 +25,16 @@ def _load_config():
     return json.loads((ROOT / "src" / "apexgrid" / "config" / "model_config.json").read_text(encoding="utf-8"))
 
 
-def test_exact_40_feature_configuration():
+def test_exact_45_feature_configuration():
     config = _load_config()
-    assert len(config["features"]) == 40
+    assert len(config["features"]) == 45
+    assert {
+        "circuit_laps",
+        "circuit_length_km",
+        "circuit_turns",
+        "circuit_overtaking_ease",
+        "circuit_is_street",
+    }.issubset(config["features"])
     assert "sprint_quali_pos" not in config["features"]
     assert "is_pit_lane_start" in config["features"]
     assert "long_run_pace_gap_pct" in config["features"]
@@ -37,7 +44,7 @@ def test_exact_40_feature_configuration():
 def test_feature_pruning_flags_are_authoritative():
     config = _load_config()
     pruned = {"sprint_quali_pos"}
-    assert len(config["features"]) == 40
+    assert len(config["features"]) == 45
     assert pruned.isdisjoint(set(config["features"]))
 
 

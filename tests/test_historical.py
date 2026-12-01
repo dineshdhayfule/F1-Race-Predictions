@@ -13,6 +13,41 @@ def test_historical_api_cache_is_process_scoped():
     assert cache.get("key") == {"value": 1}
 
 
+def test_default_historical_clients_share_memory_cache():
+    from apexgrid.historical.api_client import HistoricalAPIClient
+
+    HistoricalAPIClient.clear_shared_cache()
+    first = HistoricalAPIClient()
+    second = HistoricalAPIClient()
+    assert first.cache is second.cache
+    first.cache.set("shared-test-key", {"value": 1})
+    assert second.cache.get("shared-test-key") == {"value": 1}
+    HistoricalAPIClient.clear_shared_cache()
+
+
+def test_memory_cache_expires_entries_before_lru_eviction(monkeypatch):
+    cache = InMemoryTTLCache(default_ttl_seconds=10, max_entries=2)
+    now = [100.0]
+    monkeypatch.setattr("apexgrid.historical.in_memory_cache.time.monotonic", lambda: now[0])
+
+    cache.set("expired", "old", ttl_seconds=1)
+    cache.set("live", "keep", ttl_seconds=10)
+    now[0] = 102.0
+    cache.set("new", "new", ttl_seconds=10)
+
+    assert cache.get("expired") is None
+    assert cache.get("live") == "keep"
+    assert cache.get("new") == "new"
+
+
+def test_memory_cache_rejects_non_finite_ttl():
+    import pytest
+
+    cache = InMemoryTTLCache()
+    with pytest.raises(ValueError):
+        cache.set("invalid", "value", ttl_seconds=float("nan"))
+
+
 def test_event_status_unknown_for_missing_date():
     service = HistoricalEventsService()
     is_completed, is_upcoming, is_cancelled, label = service._evaluate_event_status(
@@ -86,8 +121,8 @@ def test_view_circuit_history_numeric_selection_qatar(monkeypatch):
     )
     menu.circuit_service.get_circuit_history = MagicMock(return_value=mock_summary)
 
-    # Round 22 in tracks.json corresponds to Qatar -> 'losail'
-    prompts = iter(["22", ""])
+    # Select the stable circuit key rather than relying on a season's round ordering.
+    prompts = iter(["qatar", ""])
     monkeypatch.setattr("apexgrid.cli.historical_menu.prompt_str", lambda *args, **kwargs: next(prompts))
 
     menu.view_circuit_history()

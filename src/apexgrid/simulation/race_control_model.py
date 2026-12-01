@@ -13,6 +13,11 @@ import numpy as np
 import pandas as pd
 
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.features.track_profile_resolver import (
+    TrackProfile,
+    TrackProfileResolver,
+    resolve_circuit_prior,
+)
 from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("race_control")
@@ -39,25 +44,23 @@ class RaceControlModel:
         self,
         circuit_key: Optional[str] = None,
         is_wet: bool = False,
+        circuit_type: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
     ) -> Dict[str, float]:
         """
         Retrieves smoothed empirical probabilities for SC, VSC, and Red Flag.
         Applies wet-weather hazard multipliers when track is wet.
         """
-        from apexgrid.utils.circuit_mapping import resolve_circuit_key
-        canonical = resolve_circuit_key(circuit_key)
-        ck = canonical or (str(circuit_key).lower().strip() if circuit_key else "default")
-        info = self.circuit_priors.get(ck)
-        if not info and ck == "japan":
-            info = self.circuit_priors.get("suzuka")
-        if not info and ck == "sao_paulo":
-            info = self.circuit_priors.get("interlagos")
-        if not info:
-            info = self.circuit_priors.get("default", {
-                "sc_probability": 0.50,
-                "vsc_probability": 0.40,
-                "red_flag_probability": 0.15,
-            })
+        info = resolve_circuit_prior(
+            self.circuit_priors,
+            circuit_key,
+            circuit_type=circuit_type,
+            track_profile=track_profile,
+        )
+        resolved_profile = track_profile or (
+            TrackProfileResolver.get_profile(circuit_key) if circuit_key else None
+        )
+        ck = resolved_profile.track_key if resolved_profile is not None else "default"
 
         p_sc = float(info.get("sc_probability", 0.50))
         p_vsc = float(info.get("vsc_probability", 0.40))
@@ -196,12 +199,19 @@ def build_race_control_features(
     circuit_key: Optional[str] = None,
     is_wet: bool = False,
     drivers: Optional[List[str]] = None,
+    circuit_type: Optional[str] = None,
+    track_profile: Optional[TrackProfile] = None,
 ) -> pd.DataFrame:
     """
     Generates circuit race-control features for driver feature matrices.
     """
     model = RaceControlModel()
-    probs = model.get_circuit_event_probabilities(circuit_key, is_wet=is_wet)
+    probs = model.get_circuit_event_probabilities(
+        circuit_key,
+        is_wet=is_wet,
+        circuit_type=circuit_type,
+        track_profile=track_profile,
+    )
     drvs = drivers or []
     rows = []
     for drv in drvs:

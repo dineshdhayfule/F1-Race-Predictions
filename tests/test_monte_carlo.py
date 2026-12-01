@@ -1,3 +1,5 @@
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -94,6 +96,35 @@ def test_incident_shock_scale_changes_red_flag_scores():
     )
 
     assert not np.array_equal(no_shock, with_shock)
+
+
+def test_race_control_uses_layout_prior_and_circuit_override(tmp_path):
+    config_path = tmp_path / "strategy_config.json"
+    config_path.write_text(json.dumps({
+        "circuit_priors": {
+            "default": {
+                "sc_probability": 0.5,
+                "vsc_probability": 0.4,
+                "red_flag_probability": 0.15,
+            },
+            "default_street": {
+                "sc_probability": 0.7,
+                "vsc_probability": 0.5,
+                "red_flag_probability": 0.2,
+            },
+            "partial_street": {"red_flag_probability": 0.3},
+        }
+    }), encoding="utf-8")
+    model = RaceControlModel(config_path)
+
+    probabilities = model.get_circuit_event_probabilities(
+        "partial_street",
+        circuit_type="street",
+    )
+
+    assert probabilities["p_safety_car"] == 0.7
+    assert probabilities["p_vsc"] == 0.5
+    assert probabilities["p_red_flag"] == 0.3
 
 
 @pytest.mark.slow

@@ -5,7 +5,7 @@ Performs chronological out-of-fold walk-forward validation across season rounds.
 Calculates MAE, RMSE, Spearman correlation, Top-K overlap, and calibration residuals.
 """
 
-import json
+from pathlib import Path
 from typing import Dict, List, Tuple, Any, Optional
 import numpy as np
 import pandas as pd
@@ -20,9 +20,8 @@ import xgboost as xgb
 
 from apexgrid.features.build_features import PRE_QUALI_STAGES, apply_stage_feature_mask
 from apexgrid.models.train import create_feature_imputer, prepare_pace_training_rows
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.paths import resolve_config_file
 
 logger = get_logger("model_evaluate")
 
@@ -37,8 +36,9 @@ def top_k_overlap(pred_series: pd.Series, actual_series: pd.Series, k: int) -> f
 class ModelEvaluator:
     """Evaluates predictive models using chronological walk-forward cross-validation."""
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: Dict[str, Any], root_dir: Optional[Path] = None):
         self.config = config
+        self.root_dir = Path(root_dir) if root_dir is not None else None
         self.feature_cols = config.get("features", config.get("feature_columns", []))
         self.random_state = config.get("random_seed", 42)
         self.val_cfg = config.get("validation", {})
@@ -55,37 +55,41 @@ class ModelEvaluator:
             "temporary": {"grid_weight": 0.45, "ml_weight": 0.55},
             "default": {"grid_weight": 0.35, "ml_weight": 0.65},
         })
-        self._tracks_cfg: Dict[str, Any] = {}
-        try:
-            tracks_path = resolve_config_file("tracks.json")
-            if tracks_path.exists():
-                with open(tracks_path, "r", encoding="utf-8") as f:
-                    self._tracks_cfg = json.load(f).get("tracks", {})
-        except Exception:
-            self._tracks_cfg = {}
-
     def _resolve_circuit_type(self, test_df: pd.DataFrame, round_num: Any) -> str:
-        if "circuit_type" in test_df.columns and pd.notna(test_df["circuit_type"].iloc[0]):
-            return str(test_df["circuit_type"].iloc[0]).lower()
+        year_val = (
+            int(test_df["Year"].iloc[0])
+            if "Year" in test_df.columns and pd.notna(test_df["Year"].iloc[0])
+            else None
+        )
+        if year_val is not None:
+            from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+
+            try:
+                event = CalendarService(root_dir=self.root_dir).get_event_by_round(year_val, int(round_num))
+            except CalendarUnavailableError as exc:
+                logger.warning(
+                    "Calendar unavailable for %s Round %s during evaluation; using profile fallback: %s",
+                    year_val,
+                    round_num,
+                    exc,
+                )
+                event = None
+            if event is not None:
+                return TrackProfileResolver.get_profile(
+                    event.circuit_key or event.event_name,
+                    root_dir=self.root_dir,
+                ).circuit_type
+
         for col in ("Race", "Track", "Circuit", "track_key"):
             if col in test_df.columns and pd.notna(test_df[col].iloc[0]):
-                val = str(test_df[col].iloc[0]).strip()
-                ck = resolve_circuit_key(val)
-                if ck in self._tracks_cfg:
-                    return str(self._tracks_cfg[ck].get("circuit_type", "default")).lower()
-                val_lower = val.lower()
-                for tk, tinfo in self._tracks_cfg.items():
-                    display = str(tinfo.get("display_name", tinfo.get("name", ""))).lower()
-                    patterns = [str(e).lower() for e in tinfo.get("event_name_patterns", tinfo.get("event_names", []))]
-                    if display == val_lower or val_lower in patterns or any(p in val_lower for p in patterns if p):
-                        return str(tinfo.get("circuit_type", "default")).lower()
-        year_val = int(test_df["Year"].iloc[0]) if "Year" in test_df.columns and pd.notna(test_df["Year"].iloc[0]) else None
-        for tinfo in self._tracks_cfg.values():
-            r_match = tinfo.get(f"round_{year_val}") if year_val else None
-            if r_match is None:
-                r_match = tinfo.get("round")
-            if r_match is not None and int(r_match) == int(round_num):
-                return str(tinfo.get("circuit_type", "default")).lower()
+                return TrackProfileResolver.get_profile(
+                    str(test_df[col].iloc[0]).strip(),
+                    root_dir=self.root_dir,
+                ).circuit_type
+        if "circuit_type" in test_df.columns and pd.notna(test_df["circuit_type"].iloc[0]):
+            circuit_type = str(test_df["circuit_type"].iloc[0]).lower().strip()
+            if circuit_type in {"permanent", "street", "temporary"}:
+                return circuit_type
         return "default"
 
     def evaluate_walk_forward(

@@ -15,6 +15,7 @@ from typing import Optional
 # Anchor to package root (src/apexgrid) and repository root
 _PACKAGE_DIR = Path(__file__).resolve().parents[1]
 _REPO_ROOT = Path(__file__).resolve().parents[3]
+_FASTF1_CACHE_PATH: Optional[Path] = None
 
 
 def is_dev_mode() -> bool:
@@ -88,7 +89,7 @@ def resolve_config_file(filename: str, root_dir: Optional[Path] = None) -> Path:
 
 
 def get_cache_dir(root_dir: Optional[Path] = None) -> Path:
-    """Resolve the configured FastF1 cache directory relative to the runtime root."""
+    """Resolve the configured application cache root relative to the runtime root."""
     root = Path(root_dir) if root_dir is not None else get_runtime_root()
     if root.name == "raw" and root.parent.name == "data":
         root = root.parent.parent
@@ -104,6 +105,46 @@ def get_cache_dir(root_dir: Optional[Path] = None) -> Path:
 
     cache_dir = Path(configured_dir).expanduser()
     return cache_dir.resolve() if cache_dir.is_absolute() else (root / cache_dir).resolve()
+
+
+def get_fastf1_cache_dir(root_dir: Optional[Path] = None) -> Path:
+    """Return the FastF1 namespace inside the configured cache root."""
+    return get_cache_dir(root_dir) / "fastf1"
+
+
+def enable_fastf1_cache(
+    root_dir: Optional[Path] = None,
+    cache_dir: Optional[Path] = None,
+) -> Path:
+    """Enable FastF1's persistent HTTP cache in the configured namespace."""
+    import fastf1
+
+    global _FASTF1_CACHE_PATH
+    cache_path = (
+        Path(cache_dir).expanduser().resolve()
+        if cache_dir is not None
+        else get_fastf1_cache_dir(root_dir)
+    )
+    cache_path.mkdir(parents=True, exist_ok=True)
+    configure_cache = getattr(fastf1.Cache, "configure", None)
+    if configure_cache is not None:
+        configure_cache(cache_dir=str(cache_path))
+    else:
+        fastf1.Cache.enable_cache(str(cache_path))
+    _FASTF1_CACHE_PATH = cache_path.resolve()
+    return _FASTF1_CACHE_PATH
+
+
+def is_fastf1_cache_active(cache_dir: Optional[Path] = None) -> bool:
+    """Report whether ApexGrid enabled FastF1 caching for this process/path."""
+    if _FASTF1_CACHE_PATH is None:
+        return False
+    if cache_dir is None:
+        return True
+    expected_path = Path(cache_dir).expanduser().resolve()
+    if expected_path.name != "fastf1":
+        expected_path = expected_path / "fastf1"
+    return _FASTF1_CACHE_PATH == expected_path
 
 
 def get_workspace_dir(category: str) -> Path:

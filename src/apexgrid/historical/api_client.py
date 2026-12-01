@@ -26,6 +26,8 @@ from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("historical_api_client")
 
+_SHARED_CACHE = InMemoryTTLCache()
+
 DEFAULT_USER_AGENT = "ApexGrid-F1/1.0 (Motorsport Intelligence Platform; fetch-only)"
 DEFAULT_BASE_URL = "https://api.jolpi.ca/ergast/f1"
 
@@ -57,10 +59,15 @@ class HistoricalAPIClient:
     ):
         self.base_url = base_url.rstrip("/")
         self.user_agent = user_agent
-        self.cache = cache or InMemoryTTLCache()
+        self.cache = cache if cache is not None else _SHARED_CACHE
         self.rate_limiter = rate_limiter or RateLimiter()
         self.timeout = float(timeout_seconds)
         self.max_retries = int(max_retries)
+
+    @staticmethod
+    def clear_shared_cache() -> None:
+        """Clear historical API responses shared by default client instances."""
+        _SHARED_CACHE.clear()
 
     def _build_url(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> str:
         """Constructs full URL with normalized query parameters."""
@@ -70,7 +77,9 @@ class HistoricalAPIClient:
 
         full_url = f"{self.base_url}/{endpoint}"
         if params:
-            query_str = urlencode({k: v for k, v in params.items() if v is not None})
+            query_str = urlencode(
+                {key: value for key, value in sorted(params.items()) if value is not None}
+            )
             if query_str:
                 full_url = f"{full_url}?{query_str}"
         return full_url

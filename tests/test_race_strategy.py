@@ -1,8 +1,10 @@
+import json
+
 import numpy as np
 import pandas as pd
 
 from apexgrid.features.race_pace import build_race_pace_features
-from apexgrid.features.tire_degradation import estimate_stint_degradation_slope
+from apexgrid.features.tire_degradation import TireDegradationModel, estimate_stint_degradation_slope
 from apexgrid.features.weekend_features import build_practice_features
 from apexgrid.simulation.strategy_simulator import PitStrategySimulator
 
@@ -92,3 +94,26 @@ def test_wet_race_allows_single_compound():
         is_wet=True,
     )
     assert options
+
+
+def test_layout_priors_fill_partial_circuit_values(tmp_path):
+    config_path = tmp_path / "strategy_config.json"
+    config_path.write_text(json.dumps({
+        "default_pit_loss_seconds": 22.0,
+        "compounds": {},
+        "circuit_priors": {
+            "default": {"pit_loss_seconds": 22.0, "deg_multiplier": 1.0},
+            "default_street": {"pit_loss_seconds": 25.0, "deg_multiplier": 1.2},
+            "partial_street": {"deg_multiplier": 1.4},
+            "exact_street": {"pit_loss_seconds": 18.0},
+        },
+    }), encoding="utf-8")
+    simulator = PitStrategySimulator(config_path)
+    degradation = TireDegradationModel(config_path)
+
+    assert simulator.get_circuit_pit_loss("partial_street", circuit_type="street") == 25.0
+    assert simulator.get_circuit_pit_loss("exact_street", circuit_type="street") == 18.0
+    assert degradation.get_circuit_prior("partial_street", circuit_type="street") == {
+        "pit_loss_seconds": 25.0,
+        "deg_multiplier": 1.4,
+    }
