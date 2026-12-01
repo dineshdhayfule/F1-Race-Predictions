@@ -115,9 +115,15 @@ Subcommands: `driver` · `h2h` · `qualifying` · `race` · `circuit` · `standi
 
 ```bash
 apexgrid collect --year 2026
-apexgrid clean --target cache --preview
-apexgrid clean --target cache --force
+apexgrid clean --cache --preview
+apexgrid clean --cache --force
 ```
+
+Disposable caches live under the configured `paths.cache_dir` (default: `data/cache`).
+Calendar schedules, starting-grid retrievals, and FastF1 HTTP responses use separate
+`calendar/`, `grids/`, and `fastf1/` namespaces. Collected session CSVs remain durable
+datasets under `data/raw`; cleaning the cache does not delete those datasets or official
+starting-grid manifests.
 
 ---
 
