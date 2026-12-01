@@ -12,6 +12,7 @@ import argparse
 import fastf1
 import pandas as pd
 from typing import Optional, List
+from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
 from apexgrid.utils.logging_utils import get_logger
 
@@ -60,6 +61,7 @@ def format_year_range(years: Optional[List[int]]) -> str:
 
 
 def get_event_by_track_id(year: int, track_id: str, tracks_config: dict):
+    track_key = resolve_circuit_key(track_id) or str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
     try:
         schedule = fastf1.get_event_schedule(year)
     except Exception as e:
@@ -68,7 +70,7 @@ def get_event_by_track_id(year: int, track_id: str, tracks_config: dict):
     if schedule is None or schedule.empty or "EventName" not in schedule.columns or "RoundNumber" not in schedule.columns:
         raise RuntimeError(f"Official {year} FIA schedule has not been published yet.")
 
-    info = tracks_config.get(track_id.lower().strip())
+    info = tracks_config.get(track_key)
     if not info:
         raise ValueError(f"Unknown track_id '{track_id}'.")
 
@@ -85,9 +87,10 @@ def get_event_by_track_id(year: int, track_id: str, tracks_config: dict):
     if not match.empty:
         return match.iloc[0]
 
-    match = schedule[schedule["Location"].str.contains(patterns, case=False, na=False)]
-    if not match.empty:
-        return match.iloc[0]
+    if "Location" in schedule.columns:
+        match = schedule[schedule["Location"].fillna("").astype(str).str.contains(patterns, case=False, na=False)]
+        if not match.empty:
+            return match.iloc[0]
 
     raise RuntimeError(f"Could not locate {track_id} in {year} schedule.")
 
@@ -111,7 +114,11 @@ def save_practice_laps(session, target_path: Path, force: bool = False):
 
         laps = laps.copy().reset_index(drop=True)
         if "LapTime" in laps.columns:
-            laps["LapTimeSeconds"] = laps["LapTime"].dt.total_seconds()
+            lap_times = laps["LapTime"]
+            if hasattr(lap_times, "dt"):
+                laps["LapTimeSeconds"] = lap_times.dt.total_seconds()
+            else:
+                laps["LapTimeSeconds"] = pd.to_timedelta(lap_times, errors="coerce").dt.total_seconds()
         else:
             return None
 
@@ -154,6 +161,7 @@ def collect_track_data(
     """
     from apexgrid.data.collect_season import collect_grand_prix
     from apexgrid.utils.season_utils import get_active_season
+    track_id = resolve_circuit_key(track_id) or str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
     year = year or get_active_season()
     return collect_grand_prix(
         track_id=track_id,
@@ -194,7 +202,7 @@ def collect_historical_track_data(
         with open(config_file, "r", encoding="utf-8") as f:
             tracks_config = json.load(f).get("tracks", {})
 
-    t_key = track_id.lower().strip()
+    t_key = resolve_circuit_key(track_id) or track_id.lower().strip().replace("-", "_").replace(" ", "_")
     info = tracks_config.get(t_key)
     display_name = info.get("display_name", t_key.title()) if info else t_key.title()
 

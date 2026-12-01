@@ -10,6 +10,7 @@ import os
 import sys
 import shutil
 import re
+import math
 from typing import List, Optional, Any, Sequence, Dict, Tuple
 
 try:
@@ -152,6 +153,29 @@ def get_console() -> Optional[Any]:
         )
         _CONSOLE_INSTANCE._apex_no_color = no_color
     return _CONSOLE_INSTANCE
+
+
+def _podium_team(entry: Dict[str, Any]) -> str:
+    value = entry.get("Team", entry.get("TeamName", ""))
+    if value is None:
+        return ""
+    try:
+        if math.isnan(float(value)):
+            return ""
+    except (TypeError, ValueError):
+        pass
+    text = str(value).strip()
+    return "" if text.lower() in {"nan", "none", "<na>"} else text[:18]
+
+
+def _podium_percentage(value: Any) -> str:
+    try:
+        percentage = float(value)
+    except (TypeError, ValueError):
+        return "N/A"
+    if not math.isfinite(percentage):
+        return "N/A"
+    return f"{percentage:.1f}%"
 
 
 def clear_screen() -> None:
@@ -632,10 +656,10 @@ def print_podium(
                 t2 = Text()
                 t2.append("🥈 P2 PODIUM\n", style="bold #C0C0C0")
                 t2.append(f"{p2.get('Driver', p2.get('Abbreviation', 'P2'))}\n", style="bold white")
-                t2.append(f"{p2.get('Team', p2.get('TeamName', ''))[:18]}\n", style="#8E8E93")
+                t2.append(f"{_podium_team(p2)}\n", style="#8E8E93")
                 win_pct = p2.get("WinProbability", 0.0)
                 pod_pct = p2.get("Top3Probability", 0.0)
-                t2.append(f"Win: {win_pct:.1f}% | Pod: {pod_pct:.1f}%", style="cyan")
+                t2.append(f"Win: {_podium_percentage(win_pct)} | Pod: {_podium_percentage(pod_pct)}", style="cyan")
                 cards.append(Panel(Align.center(t2), box=ROUNDED, border_style="#C0C0C0", width=24))
 
             # P1 Card (Center, highlighted)
@@ -643,10 +667,10 @@ def print_podium(
                 t1 = Text()
                 t1.append("🏆 P1 WINNER\n", style="bold #FFD700")
                 t1.append(f"{p1.get('Driver', p1.get('Abbreviation', 'P1'))}\n", style="bold white")
-                t1.append(f"{p1.get('Team', p1.get('TeamName', ''))[:18]}\n", style="#8E8E93")
+                t1.append(f"{_podium_team(p1)}\n", style="#8E8E93")
                 win_pct = p1.get("WinProbability", 0.0)
                 pod_pct = p1.get("Top3Probability", 0.0)
-                t1.append(f"Win: {win_pct:.1f}% | Pod: {pod_pct:.1f}%", style="bold #00D084")
+                t1.append(f"Win: {_podium_percentage(win_pct)} | Pod: {_podium_percentage(pod_pct)}", style="bold #00D084")
                 cards.append(Panel(Align.center(t1), box=ROUNDED, border_style="#FFD700", width=26))
 
             # P3 Card
@@ -654,10 +678,10 @@ def print_podium(
                 t3 = Text()
                 t3.append("🥉 P3 PODIUM\n", style="bold #CD7F32")
                 t3.append(f"{p3.get('Driver', p3.get('Abbreviation', 'P3'))}\n", style="bold white")
-                t3.append(f"{p3.get('Team', p3.get('TeamName', ''))[:18]}\n", style="#8E8E93")
+                t3.append(f"{_podium_team(p3)}\n", style="#8E8E93")
                 win_pct = p3.get("WinProbability", 0.0)
                 pod_pct = p3.get("Top3Probability", 0.0)
-                t3.append(f"Win: {win_pct:.1f}% | Pod: {pod_pct:.1f}%", style="cyan")
+                t3.append(f"Win: {_podium_percentage(win_pct)} | Pod: {_podium_percentage(pod_pct)}", style="cyan")
                 cards.append(Panel(Align.center(t3), box=ROUNDED, border_style="#CD7F32", width=24))
 
             if cards:
@@ -669,25 +693,25 @@ def print_podium(
             podium_text = Text()
             if p1:
                 p1_name = p1.get('Driver', p1.get('Abbreviation', 'P1'))
-                p1_team = p1.get('Team', p1.get('TeamName', ''))[:18]
+                p1_team = _podium_team(p1)
                 p1_win = p1.get("WinProbability", 0.0)
                 p1_pod = p1.get("Top3Probability", 0.0)
                 podium_text.append(f"🏆 P1: {p1_name} ({p1_team})\n", style="bold #FFD700")
-                podium_text.append(f"   Win: {p1_win:.1f}% | Pod: {p1_pod:.1f}%\n", style="bold #00D084")
+                podium_text.append(f"   Win: {_podium_percentage(p1_win)} | Pod: {_podium_percentage(p1_pod)}\n", style="bold #00D084")
             if p2:
                 p2_name = p2.get('Driver', p2.get('Abbreviation', 'P2'))
-                p2_team = p2.get('Team', p2.get('TeamName', ''))[:18]
+                p2_team = _podium_team(p2)
                 p2_win = p2.get("WinProbability", 0.0)
                 p2_pod = p2.get("Top3Probability", 0.0)
                 podium_text.append(f"🥈 P2: {p2_name} ({p2_team})\n", style="bold #C0C0C0")
-                podium_text.append(f"   Win: {p2_win:.1f}% | Pod: {p2_pod:.1f}%\n", style="cyan")
+                podium_text.append(f"   Win: {_podium_percentage(p2_win)} | Pod: {_podium_percentage(p2_pod)}\n", style="cyan")
             if p3:
                 p3_name = p3.get('Driver', p3.get('Abbreviation', 'P3'))
-                p3_team = p3.get('Team', p3.get('TeamName', ''))[:18]
+                p3_team = _podium_team(p3)
                 p3_win = p3.get("WinProbability", 0.0)
                 p3_pod = p3.get("Top3Probability", 0.0)
                 podium_text.append(f"🥉 P3: {p3_name} ({p3_team})\n", style="bold #CD7F32")
-                podium_text.append(f"   Win: {p3_win:.1f}% | Pod: {p3_pod:.1f}%", style="cyan")
+                podium_text.append(f"   Win: {_podium_percentage(p3_win)} | Pod: {_podium_percentage(p3_pod)}", style="cyan")
 
             card_width = min(term_width, 55)
             panel = Panel(

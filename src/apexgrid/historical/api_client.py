@@ -13,6 +13,7 @@ Enforces:
 
 import http.client
 import json
+import math
 import time
 import urllib.request
 import urllib.error
@@ -123,18 +124,25 @@ class HistoricalAPIClient:
                 with urllib.request.urlopen(req, timeout=self.timeout) as response:
                     raw_bytes = response.read()
                     data = json.loads(raw_bytes.decode("utf-8"))
+                    if not isinstance(data, dict):
+                        raise HistoricalAPIError(f"Expected a JSON object from {url}, received {type(data).__name__}.")
                     return data
 
             except urllib.error.HTTPError as e:
                 if e.code == 429:
                     retry_after = e.headers.get("Retry-After")
-                    raw_delay = float(self.rate_limiter.handle_rate_limit_response(retry_after))
-                    max_retry_delay = 30.0
-                    if raw_delay > max_retry_delay or attempt >= self.max_retries:
+                    try:
+                        raw_delay = float(self.rate_limiter.handle_rate_limit_response(retry_after))
+                    except (TypeError, ValueError, OverflowError) as delay_error:
                         raise RateLimitExceededError(
-                            f"HTTP 429 rate limit exceeded for {url} (retry_after={raw_delay:.1f}s, attempt={attempt}/{self.max_retries})."
+                            f"Invalid Retry-After delay for {url}: {retry_after!r}."
+                        ) from delay_error
+                    max_retry_delay = 30.0
+                    if not math.isfinite(raw_delay) or raw_delay > max_retry_delay or attempt >= self.max_retries:
+                        raise RateLimitExceededError(
+                            f"HTTP 429 rate limit exceeded for {url} (retry_after={raw_delay!r}s, attempt={attempt}/{self.max_retries})."
                         ) from e
-                    delay = min(raw_delay, max_retry_delay)
+                    delay = max(0.0, min(raw_delay, max_retry_delay))
                     logger.warning(f"HTTP 429 Rate limited for {url}. Waiting {delay:.1f}s before retry {attempt}/{self.max_retries}...")
                     time.sleep(delay)
                     continue
@@ -200,7 +208,8 @@ class HistoricalAPIClient:
                 bypass_cache=bypass_cache,
             )
 
-            mrdata = response.get("MRData", {})
+            mrdata = response.get("MRData") if isinstance(response, dict) else None
+            mrdata = mrdata if isinstance(mrdata, dict) else {}
             try:
                 total = int(mrdata.get("total", 0))
             except (ValueError, TypeError):
@@ -214,8 +223,10 @@ class HistoricalAPIClient:
             if limit_applied <= 0:
                 limit_applied = page_size
 
-            table = mrdata.get(table_key, {})
-            items = table.get(items_key, [])
+            table = mrdata.get(table_key)
+            table = table if isinstance(table, dict) else {}
+            items = table.get(items_key)
+            items = items if isinstance(items, list) else []
             if not items:
                 break
 
@@ -233,18 +244,19 @@ class HistoricalAPIClient:
             # Inspect records returned in this page to safely detect the final page.
             if total <= 0:
                 records_in_page = 0
-                for it in items:
-                    if isinstance(it, dict):
-                        for k in ("Results", "QualifyingResults", "SprintResults", "Laps", "PitStops"):
-                            if k in it and isinstance(it[k], list):
-                                records_in_page += len(it[k])
+                for item in items:
+                    if isinstance(item, dict):
+                        for key in ("Results", "QualifyingResults", "SprintResults", "Laps", "PitStops"):
+                            nested = item.get(key)
+                            if isinstance(nested, list):
+                                records_in_page += len(nested)
                                 break
                         else:
                             records_in_page += 1
                     else:
                         records_in_page += 1
 
-                if records_in_page == 0 or records_in_page < limit_applied:
+                if records_in_page < limit_applied:
                     break
 
         return all_items

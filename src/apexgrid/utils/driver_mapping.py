@@ -225,10 +225,19 @@ def resolve_driver_metadata(abbr: str, session_df: Optional[pd.DataFrame] = None
         match = session_df[session_df["Abbreviation"].astype(str).str.strip().str.upper() == code]
         if not match.empty:
             row = match.iloc[0]
+            full_name = row.get("FullName")
+            if full_name is None or pd.isna(full_name) or not str(full_name).strip():
+                full_name = fallback.get("full_name", code)
+            team_name = row.get("TeamName")
+            if team_name is None or pd.isna(team_name) or not str(team_name).strip():
+                team_name = fallback.get("default_team", "Unknown")
+            number = row.get("DriverNumber")
+            if number is None or pd.isna(number):
+                number = fallback.get("number")
             return {
-                "full_name": row.get("FullName") or fallback.get("full_name", code),
-                "number": row.get("DriverNumber") if pd.notna(row.get("DriverNumber")) else fallback.get("number"),
-                "default_team": row.get("TeamName") or fallback.get("default_team", "Unknown"),
+                "full_name": full_name,
+                "number": number,
+                "default_team": team_name,
             }
     return dict(fallback)
 

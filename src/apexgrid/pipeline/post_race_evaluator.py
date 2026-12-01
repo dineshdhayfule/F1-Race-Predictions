@@ -46,15 +46,25 @@ class PostRaceEvaluator:
         retirements = merged[merged["IsDNF"]].copy()
         dns_drivers = merged[merged["IsDNS"]].copy()
 
+        expected_finish = pd.to_numeric(classified["ExpectedFinish"], errors="coerce")
+        valid_expected = classified[np.isfinite(expected_finish)].copy()
+        valid_expected["ExpectedFinish"] = expected_finish.loc[valid_expected.index]
+        if not valid_expected.empty:
+            expected_values = pd.to_numeric(valid_expected["ExpectedFinish"], errors="coerce")
+            mae_exp = float(np.mean(np.abs(expected_values - valid_expected["NumericFinish"])))
+        else:
+            mae_exp = np.nan
+
         if not classified.empty:
-            mae_exp = float(np.mean(np.abs(classified["ExpectedFinish"] - classified["NumericFinish"])))
             mae_pred = float(np.mean(np.abs(classified["PredictedPosition"] - classified["NumericFinish"])))
             if (
-                len(classified) >= 2
-                and classified["ExpectedFinish"].nunique() >= 2
-                and classified["NumericFinish"].nunique() >= 2
+                len(valid_expected) >= 2
+                and valid_expected["ExpectedFinish"].nunique() >= 2
+                and valid_expected["NumericFinish"].nunique() >= 2
             ):
-                spearman_stat = float(spearmanr(classified["ExpectedFinish"], classified["NumericFinish"]).statistic)
+                spearman_stat = float(
+                    spearmanr(valid_expected["ExpectedFinish"], valid_expected["NumericFinish"]).statistic
+                )
             else:
                 spearman_stat = np.nan
             top1_act = set(classified.sort_values("NumericFinish").head(1)["Abbreviation"])
@@ -80,8 +90,17 @@ class PostRaceEvaluator:
         dnf_brier_score = np.nan
         dnf_accuracy = np.nan
         if not starters.empty and "DNFProbability" in starters.columns:
-            p_pred_dnf = starters["DNFProbability"] / 100.0
-            y_actual_dnf = starters["IsDNF"].astype(int)
+            dnf_probabilities = pd.to_numeric(starters["DNFProbability"], errors="coerce")
+            valid_dnf = starters.loc[dnf_probabilities.notna()].copy()
+            p_pred_dnf = pd.to_numeric(valid_dnf["DNFProbability"], errors="coerce") / 100.0
+            y_actual_dnf = valid_dnf["IsDNF"].astype(int)
+            valid_finite = np.isfinite(p_pred_dnf)
+            p_pred_dnf = p_pred_dnf[valid_finite]
+            y_actual_dnf = y_actual_dnf[valid_finite]
+        else:
+            p_pred_dnf = pd.Series(dtype=float)
+            y_actual_dnf = pd.Series(dtype=int)
+        if len(p_pred_dnf):
             dnf_brier_score = float(np.mean((p_pred_dnf - y_actual_dnf) ** 2))
             dnf_accuracy = float(np.mean((p_pred_dnf >= 0.5) == y_actual_dnf))
 

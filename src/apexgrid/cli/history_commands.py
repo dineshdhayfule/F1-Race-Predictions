@@ -521,12 +521,18 @@ def history_session(
                 table.add_column("Laps", justify="right")
 
                 for r in results:
-                    table.add_row(str(r["position"]), r["driver"], r["best_lap_time"], r["gap"], str(r["laps_completed"]))
+                    table.add_row(
+                        str(getattr(r, "position", "-")),
+                        getattr(r, "driver_name", "") or getattr(r, "driver_id", "-"),
+                        getattr(r, "best_lap_time", None) or getattr(r, "q1", None) or "-",
+                        getattr(r, "gap_to_pole", None) or "-",
+                        str(getattr(r, "laps", "-")),
+                    )
                 console.print(table)
 
             elif stype_clean in ("fp1", "fp2", "fp3", "practice"):
                 sess_name = stype_clean if stype_clean.startswith("fp") else "fp1"
-                results = svc.get_practice_results(year, round_num, session_name=sess_name)
+                results = svc.get_practice_classification(year, round_num, session_type=sess_name)
                 if not results:
                     console.print(f"[yellow]No {sess_name.upper()} practice telemetry recorded for {year} Round {round_num}.[/yellow]")
                     return

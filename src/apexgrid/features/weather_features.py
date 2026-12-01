@@ -147,7 +147,7 @@ class WeatherModel:
         confidence = 0.30
 
         # If session weather dataframes are supplied from completed sessions:
-        if observed_weather_list:
+        if observed_weather_list and str(stage or "").lower().strip() != "pre_fp1":
             valid_metrics = [extract_session_weather_metrics(w) for w in observed_weather_list if w is not None]
             valid_metrics = [m for m in valid_metrics if m]
 

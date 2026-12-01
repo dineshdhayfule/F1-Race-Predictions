@@ -156,10 +156,18 @@ class DataLoader:
             return json.load(f).get("tracks", {})
 
     def get_track_info(self, track_id: str) -> Dict:
-        track_key = track_id.lower().strip()
+        track_key = self._normalize_track_id(track_id)
         if track_key not in self.tracks_config:
             raise KeyError(f"Track '{track_id}' not found in tracks.json. Available: {list(self.tracks_config.keys())}")
         return self.tracks_config[track_key]
+
+    @staticmethod
+    def _normalize_track_id(track_id: Optional[str]) -> str:
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
+        raw_track = str(track_id or "").strip()
+        normalized = raw_track.lower().replace("-", "_").replace(" ", "_")
+        return resolve_circuit_key(raw_track, fallback=normalized) or normalized
 
     def get_supported_seasons(self, workflow: str = "prediction") -> list:
         """
@@ -215,19 +223,33 @@ class DataLoader:
         Determines whether a track is configured as a Sprint weekend for the given year.
         Checks 'sprint_weekend_{year}' first, then falls back to 'sprint_weekend'.
         """
-        from apexgrid.utils.circuit_mapping import resolve_circuit_key
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
         if year < 2021:
             return False
         try:
-            info = self.get_track_info(resolve_circuit_key(track_id))
+            track_key = self._normalize_track_id(track_id)
+            info = self.get_track_info(track_key)
         except KeyError:
             return False
 
         year_key = f"sprint_weekend_{year}"
         if year_key in info:
             return bool(info[year_key])
+
+        round_num = self._resolve_round_number(track_key, year)
+        if round_num is not None and self.is_historical_sprint_round(year, round_num):
+            return True
+
+        try:
+            from apexgrid.data.calendar_service import CalendarService
+
+            event = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, track_key)
+            if event is not None:
+                return bool(event.is_sprint)
+        except (ImportError, OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError) as exc:
+            logger.debug("CalendarService sprint lookup failed for %s %s: %s", track_key, year, exc)
+
         return bool(info.get("sprint_weekend", False))
 
     def is_historical_sprint_round(
@@ -459,8 +481,7 @@ class DataLoader:
         if not track_id:
             return None
 
-        from apexgrid.utils.circuit_mapping import resolve_circuit_key
-        track_k = resolve_circuit_key(str(track_id))
+        track_k = self._normalize_track_id(track_id)
         for cfg in (
             kwargs.get("historical_tracks") or kwargs.get("historical_rounds") or kwargs.get("tracks"),
             self.tracks_config,
@@ -492,7 +513,7 @@ class DataLoader:
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
         tid = track_id or track_key or kwargs.get("track") or ""
-        track_k = str(tid).lower().strip()
+        track_k = self._normalize_track_id(tid)
         candidates = [
             self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_qualifying.csv",
             self.raw_data_dir / "tracks" / track_k / str(year) / "qualifying.csv",
@@ -526,7 +547,7 @@ class DataLoader:
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
         tid = track_id or track_key or kwargs.get("track") or ""
-        track_k = str(tid).lower().strip()
+        track_k = self._normalize_track_id(tid)
         candidates = [
             self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_race.csv",
             self.raw_data_dir / "tracks" / track_k / str(year) / "race.csv",
@@ -553,7 +574,7 @@ class DataLoader:
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
         tid = track_id or track_key or kwargs.get("track") or ""
-        track_k = str(tid).lower().strip()
+        track_k = self._normalize_track_id(tid)
         candidates = [
             self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_sprint_qualifying.csv",
             self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_sprint_shootout.csv",
@@ -583,7 +604,7 @@ class DataLoader:
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
         tid = track_id or track_key or kwargs.get("track") or ""
-        track_k = str(tid).lower().strip()
+        track_k = self._normalize_track_id(tid)
         candidates = [
             self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_sprint_race.csv",
             self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_sprint.csv",
@@ -628,7 +649,7 @@ class DataLoader:
             raise ValueError(f"Invalid stage '{stage}'. Must be one of: {self.STAGES}")
 
         tid = track_id or track_key or kwargs.get("track") or ""
-        track_k = str(tid).lower().strip()
+        track_k = self._normalize_track_id(tid)
 
         if is_sprint is None:
             is_sprint = self.is_sprint_weekend(track_k, year)
@@ -692,13 +713,15 @@ class DataLoader:
         round_num = self._resolve_round_number(track_k, year, **kwargs)
 
         for s in allowed_sessions:
-            candidates = [
-                track_dir / f"{s}.csv",
+            candidates = []
+            if track_dir != self.processed_data_dir:
+                candidates.append(track_dir / f"{s}.csv")
+            candidates.extend([
                 track_dir / f"{year}_{track_k}_{s}.csv",
                 self.processed_data_dir / f"{year}_{track_k}_{s}.csv",
                 self.raw_data_dir / "tracks" / track_k / str(year) / f"{year}_{track_k}_{s}.csv",
                 self.raw_data_dir / "tracks" / track_k / str(year) / f"{s}.csv",
-            ]
+            ])
             if round_num is not None:
                 candidates.extend([
                     self.raw_data_dir / "season" / str(year) / f"{year}_round_{round_num}_{s}.csv",
@@ -744,7 +767,7 @@ class DataLoader:
         if not info.get("historical_data_available", False):
             return None, None
 
-        track_key = track_id.lower()
+        track_key = self._normalize_track_id(track_id)
         hist_dir = self.raw_data_dir / "tracks" / track_key / "history"
         if not hist_dir.exists():
             hist_dir = self.raw_data_dir / "tracks" / track_key / "historical"
@@ -784,8 +807,7 @@ class DataLoader:
         if expected_grid_size is None or expected_grid_size <= 0:
             expected_grid_size = RosterResolver.get_expected_grid_size(year, round_num)
 
-        from apexgrid.utils.circuit_mapping import resolve_circuit_key
-        track_k = resolve_circuit_key(track_id)
+        track_k = self._normalize_track_id(track_id)
         retriever = StartingGridRetriever(self.root_dir)
         return retriever.get_starting_grid(
             track_key=track_k,

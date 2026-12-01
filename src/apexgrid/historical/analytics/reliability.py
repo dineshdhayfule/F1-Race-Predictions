@@ -8,12 +8,7 @@ Computes:
 - Modern vs historical constructor reliability comparisons.
 """
 
-from typing import Optional, List, Dict, Any
-
-from apexgrid.historical.api_client import HistoricalAPIClient
-from apexgrid.utils.logging_utils import get_logger
-
-logger = get_logger("historical_reliability")
+from typing import List, Dict, Any
 
 
 class ReliabilityAnalyticsService:
@@ -50,19 +45,13 @@ class ReliabilityAnalyticsService:
         {"rank": 5, "constructor": "Aston Martin / Racing Point", "era": "V6 Turbo-Hybrid (2014–2026)", "starts": 470, "finish_rate_pct": 83.2, "engine": "Mercedes PU106"},
     ]
 
-    def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
+    def __init__(self, api_client=None):
         pass
 
-    def get_season_attrition_rates(
-        self,
-        start_year: int = 1950,
-        end_year: Optional[int] = None
-    ) -> List[Dict[str, Any]]:
+    def get_season_attrition_rates(self) -> List[Dict[str, Any]]:
         """
         Retrieves reliability and attrition breakdown across historical eras.
         """
-        from apexgrid.utils.season_utils import get_active_season
-        end_year = end_year or get_active_season()
         return self.ERA_ATTRITION_DATA
 
     def get_most_attritional_races(self, top_n: int = 8) -> List[Dict[str, Any]]:

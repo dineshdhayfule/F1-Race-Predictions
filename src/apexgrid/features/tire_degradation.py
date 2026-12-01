@@ -59,8 +59,9 @@ def estimate_stint_degradation_slope(
         return 0.05, 0.0
 
     n = len(laps_series)
-    x = tyre_age_series if tyre_age_series is not None and len(tyre_age_series) == n else np.arange(n)
-    y = np.array(laps_series, dtype=float)
+    x_values = tyre_age_series if tyre_age_series is not None and len(tyre_age_series) == n else np.arange(n)
+    x = pd.to_numeric(pd.Series(x_values), errors="coerce").to_numpy(dtype=float)
+    y = pd.to_numeric(pd.Series(laps_series), errors="coerce").to_numpy(dtype=float)
 
     # Filter any non-finite entries
     valid = np.isfinite(x) & np.isfinite(y)
@@ -192,6 +193,13 @@ class TireDegradationModel:
             return pd.DataFrame(results, columns=TIRE_FEATURE_COLUMNS)
 
         df = laps_df.copy()
+        if "Deleted" in df.columns:
+            deleted = df["Deleted"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
+            df = df.loc[~deleted].copy()
+        for pit_col in ("PitInTime", "PitOutTime"):
+            if pit_col in df.columns:
+                df = df.loc[df[pit_col].isna()].copy()
+
         driver_col = "Abbreviation" if "Abbreviation" in df.columns else ("Driver" if "Driver" in df.columns else None)
         if driver_col is None:
             logger.warning(

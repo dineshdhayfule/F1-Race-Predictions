@@ -14,7 +14,6 @@ from collections import defaultdict
 import re
 
 from apexgrid.historical.api_client import HistoricalAPIClient
-from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.analytics.models import RacePerformanceSummary
 from apexgrid.utils.logging_utils import get_logger
 
@@ -27,10 +26,8 @@ class RacePerformanceAnalyticsService:
     def __init__(
         self,
         api_client: Optional[HistoricalAPIClient] = None,
-        classification_service: Optional[HistoricalClassificationService] = None,
     ):
         self.api_client = api_client or HistoricalAPIClient()
-        self.classification_service = classification_service or HistoricalClassificationService(api_client=self.api_client)
 
     def get_driver_race_performance(
         self,
@@ -47,7 +44,9 @@ class RacePerformanceAnalyticsService:
         Returns:
             Optional[RacePerformanceSummary]: Performance statistics or None if not found.
         """
-        driver_clean = driver_id.strip().lower()
+        driver_clean = str(driver_id or "").strip().lower()
+        if not driver_clean or driver_clean == "nan":
+            return None
         if season is not None:
             endpoint = f"{season}/drivers/{driver_clean}/results"
         else:
@@ -80,14 +79,34 @@ class RacePerformanceAnalyticsService:
         retirements: Dict[str, int] = defaultdict(int)
 
         for race in races_raw:
-            for item in race.get("Results", []):
+            if not isinstance(race, dict):
+                continue
+            results = race.get("Results")
+            if not isinstance(results, list):
+                continue
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
                 total_races += 1
-                d_info = item.get("Driver", {})
-                if d_info.get("givenName") and d_info.get("familyName"):
-                    driver_name = f"{d_info['givenName']} {d_info['familyName']}"
+                d_info = item.get("Driver")
+                d_info = d_info if isinstance(d_info, dict) else {}
+                given_name = str(d_info.get("givenName") or "").strip()
+                family_name = str(d_info.get("familyName") or "").strip()
+                if given_name.lower() not in ("nan", "none") and family_name.lower() not in ("nan", "none"):
+                    driver_name = f"{given_name} {family_name}".strip()
 
                 status = str(item.get("status") or "Unknown")
-                is_dns = status.lower() in ("did not start", "withdrew", "not started", "excluded") or item.get("positionText") in ("W", "F")
+                status_lower = status.strip().lower()
+                position_text = str(item.get("positionText") or "").strip().upper()
+                is_dns = (
+                    position_text in ("W", "DNQ", "DNPQ", "DNA", "DNS", "F", "N")
+                    or status_lower in (
+                        "did not start", "withdrew", "withdrawn", "not started",
+                        "did not arrive", "did not qualify", "did not prequalify",
+                        "failed to qualify", "failed to prequalify",
+                    )
+                )
+                is_disqualified = position_text == "D" or status_lower in ("disqualified", "excluded")
                 if not is_dns:
                     starts += 1
 
@@ -99,9 +118,13 @@ class RacePerformanceAnalyticsService:
                     pos_int = None
 
                 is_classified = (
-                    status == "Finished"
-                    or bool(re.match(r"^\+\d+\s+laps?$", status.strip(), re.IGNORECASE))
-                    or (pos_int is not None and str(item.get("positionText", "")).isdigit())
+                    not is_dns
+                    and not is_disqualified
+                    and (
+                        status_lower in ("finished", "lapped")
+                        or bool(re.match(r"^\+\d+\s+laps?$", status.strip(), re.IGNORECASE))
+                        or (pos_int is not None and pos_int > 0)
+                    )
                 )
 
                 if is_classified:
@@ -116,16 +139,20 @@ class RacePerformanceAnalyticsService:
                         finishing_dist["P4-P10"] += 1
                     else:
                         finishing_dist["P11+"] += 1
-                else:
-                    status_lower = status.strip().lower()
-                    is_non_starter_or_dsq = any(
-                        tok in status_lower
-                        for tok in ("did not start", "dns", "disqualified", "dsq", "withdrawn")
-                    )
-                    if not is_non_starter_or_dsq:
+                    if status_lower not in ("finished", "lapped") and not status.strip().startswith("+"):
                         dnfs += 1
                         finishing_dist["DNF"] += 1
-                    retirements[status.strip()] += 1
+                        retirements[status.strip()] += 1
+                else:
+                    if is_dns:
+                        finishing_dist["DNQ" if position_text in ("DNQ", "DNPQ", "F", "N") or "qualif" in status_lower else "DNS"] += 1
+                    elif is_disqualified:
+                        finishing_dist["DSQ"] += 1
+                    else:
+                        dnfs += 1
+                        finishing_dist["DNF"] += 1
+                    if not is_dns:
+                        retirements[status.strip()] += 1
 
                 # Points
                 try:

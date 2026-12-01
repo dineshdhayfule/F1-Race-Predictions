@@ -5,7 +5,9 @@ Orchestrates training and target feature matrix construction for any F1 circuit.
 Enforces zero data leakage: target race result is strictly excluded from target features.
 """
 
+import json
 from typing import Dict, List, Optional, Any, Tuple
+
 import numpy as np
 import pandas as pd
 
@@ -31,6 +33,7 @@ from apexgrid.features.weather_features import build_weather_features
 from apexgrid.utils.driver_mapping import normalize_driver_series, filter_competing_drivers
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("build_features")
 
@@ -410,8 +413,8 @@ class FeatureEngineer:
                 laps = info.get("laps")
                 if laps is not None:
                     return int(laps)
-        except Exception:
-            pass
+        except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
+            logger.warning("Unable to read lap-count configuration for %s: %s", circuit_key, exc)
         return 56
 
     def build_training_dataset(
@@ -499,15 +502,24 @@ class FeatureEngineer:
                     for d in drivers
                     if not quali.empty and not quali[quali["Abbreviation"] == d].empty
                 }
-            rp_feats = build_race_pace_features(
-                weekend_sessions,
-                drivers,
-                quali_positions=q_pos_map,
-                expected_grid_size=self.expected_grid_size
+            rp_feats = (
+                build_race_pace_features(
+                    weekend_sessions,
+                    drivers,
+                    quali_positions=q_pos_map,
+                    expected_grid_size=self.expected_grid_size
+                )
+                if self.enable_race_pace
+                else pd.DataFrame(columns=["Abbreviation"])
             )
 
             # Capability 2: Tire Degradation Modeling
-            circuit_raw = str(race.iloc[0].get("Race", race.iloc[0].get("EventName", f"round_{r}")))
+            first_race = race.iloc[0]
+            circuit_raw = next(
+                (str(first_race[col]) for col in ("Race", "EventName")
+                 if col in first_race.index and pd.notna(first_race[col])),
+                f"round_{r}",
+            )
             circuit_key = resolve_circuit_key(circuit_raw) or circuit_raw.lower().replace(" ", "_")
             team_map = race.set_index("Abbreviation")["TeamName"].to_dict() if "TeamName" in race.columns else {}
             td_feats = (
@@ -535,7 +547,7 @@ class FeatureEngineer:
                 build_weather_features(
                     drivers=drivers,
                     circuit_key=circuit_key,
-                    session_weather_list=self._extract_weather_dataframes(round_sessions),
+                    session_weather_list=self._extract_weather_dataframes(weekend_sessions),
                     stage=stage or "after_qualifying",
                 )
                 if self.enable_weather
@@ -589,12 +601,12 @@ class FeatureEngineer:
                     actual_grid = 12.0
                     sim_rank = 12.0
                     effective_grid = 12.0
-                    grid_norm = (12.0 - 1.0) / float(self.expected_grid_size - 1)
+                    grid_norm = (12.0 - 1.0) / float(max(self.expected_grid_size - 1, 1))
                 else:
                     actual_grid = float(raw_grid)
                     sim_rank = float(raw_grid)
                     effective_grid = float(raw_grid)
-                    grid_norm = (float(raw_grid) - 1.0) / float(self.expected_grid_size - 1)
+                    grid_norm = (float(raw_grid) - 1.0) / float(max(self.expected_grid_size - 1, 1))
 
                 dfv = dform.get(drv, {})
                 tfv = tform.get(team, {})
@@ -608,11 +620,18 @@ class FeatureEngineer:
                     else 0 if race_status == "FINISHED"
                     else np.nan
                 )
-                q_pos_val = float(q_dict.get("QualifyingPosition", effective_grid))
+                q_pos_val = q_dict.get("QualifyingPosition")
+                if q_pos_val is None or pd.isna(q_pos_val):
+                    q_pos_val = effective_grid
+                q_pos_val = float(q_pos_val)
 
                 rows.append({
                     "Round": r,
-                    "RaceName": str(rr.get("Race", rr.get("EventName", f"Round_{r}"))),
+                    "RaceName": next(
+                        (str(rr[col]) for col in ("Race", "EventName")
+                         if col in rr.index and pd.notna(rr[col])),
+                        f"Round_{r}",
+                    ),
                     "Abbreviation": drv,
                     "TeamName": team,
                     "ActualFinish": finish,
@@ -655,8 +674,12 @@ class FeatureEngineer:
                     "fp2_gap_pct": p_dict.get("fp2_gap_pct", np.nan),
                     "fp3_gap_pct": p_dict.get("fp3_gap_pct", np.nan),
 
-                    "QualifyingPosition": float(q_dict.get("QualifyingPosition", effective_grid)),
-                    "quali_pos_norm": float(q_dict.get("quali_pos_norm", (effective_grid - 1.0) / float(self.expected_grid_size - 1))),
+                    "QualifyingPosition": q_pos_val,
+                    "quali_pos_norm": float(
+                        q_dict.get("quali_pos_norm")
+                        if pd.notna(q_dict.get("quali_pos_norm"))
+                        else (q_pos_val - 1.0) / float(max(self.expected_grid_size - 1, 1))
+                    ),
                     "quali_gap_pct": q_dict.get("quali_gap_pct", np.nan),
                     "quali_no_time": q_dict.get("quali_no_time", 1),
                     "q1_gap_pct": q_dict.get("q1_gap_pct", np.nan),
@@ -762,7 +785,6 @@ class FeatureEngineer:
         season_races_df: Optional[pd.DataFrame] = None,
         season_qualis_df: Optional[pd.DataFrame] = None,
         penalties: Optional[Dict[str, int]] = None,
-        historical_track_df: Optional[pd.DataFrame] = None,
         starting_grid_df: Optional[pd.DataFrame] = None,
         stage: str = "after_qualifying",
         track_key: Optional[str] = None,
@@ -792,8 +814,6 @@ class FeatureEngineer:
             Historical completed qualifying sessions of the season.
         penalties : dict, optional
             Driver grid penalties (e.g. {'HAD': 5, 'COL': 15, 'LIN': 30}).
-        historical_track_df : pd.DataFrame, optional
-            Multi-year historical data for this circuit if available.
         starting_grid_df : pd.DataFrame, optional
             Authoritative starting grid DataFrame (e.g. from StartingGridRetriever).
         stage : str
@@ -957,11 +977,15 @@ class FeatureEngineer:
             }
         else:
             q_pos_map = None
-        rp_feats = build_race_pace_features(
-            filtered_sessions,
-            drivers,
-            quali_positions=q_pos_map,
-            expected_grid_size=effective_expected_size
+        rp_feats = (
+            build_race_pace_features(
+                filtered_sessions,
+                drivers,
+                quali_positions=q_pos_map,
+                expected_grid_size=effective_expected_size
+            )
+            if self.enable_race_pace
+            else pd.DataFrame(columns=["Abbreviation"])
         )
 
         canonical_key = resolve_circuit_key(track_key) or resolve_circuit_key(track_name) or str(track_name).lower().replace(" ", "_")
@@ -992,7 +1016,7 @@ class FeatureEngineer:
             build_weather_features(
                 drivers=drivers,
                 circuit_key=canonical_key,
-                session_weather_list=self._extract_weather_dataframes(practice_sessions),
+                session_weather_list=self._extract_weather_dataframes(filtered_sessions),
                 stage=stage,
             )
             if self.enable_weather
@@ -1049,7 +1073,10 @@ class FeatureEngineer:
                 effective_grid = float(actual_grid)
                 actual_grid_val = float(actual_grid)
 
-            quali_pos = float(q_dict.get("QualifyingPosition", effective_grid))
+            quali_pos = q_dict.get("QualifyingPosition")
+            if quali_pos is None or pd.isna(quali_pos):
+                quali_pos = effective_grid
+            quali_pos = float(quali_pos)
             conv_feat = get_conversion_features_for_grid(effective_grid, target_conv_map, expected_grid_size=effective_expected_size)
             grid_norm_val = (effective_grid - 1.0) / float(max(effective_expected_size - 1, 1))
 

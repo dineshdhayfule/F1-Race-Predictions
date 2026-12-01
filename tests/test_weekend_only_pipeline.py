@@ -58,7 +58,10 @@ def sample_target_df():
 
 def test_calculate_analytical_weekend_score_shapes_and_bounds(sample_target_df):
     """Verifies scores are 1D float array bounded in [1.0, 22.0] with zero NaNs."""
-    for stage in ["pre_fp1", "after_fp1", "after_fp2", "after_fp3", "after_sprint_race", "after_qualifying"]:
+    for stage in [
+        "pre_fp1", "after_fp1", "after_fp2", "after_fp3",
+        "after_sprint_qualifying", "after_sprint_race", "after_qualifying",
+    ]:
         scores = calculate_analytical_weekend_score(
             sample_target_df, stage=stage, circuit_type="permanent"
         )
@@ -107,6 +110,18 @@ def test_sprint_telemetry_integration(sample_target_df):
     df.loc[1, "sprint_pos_delta"] = -10.0  # lost 10 spots
 
     scores = calculate_analytical_weekend_score(df, stage="after_sprint_race", circuit_type="permanent")
+    assert scores[0] < scores[1]
+
+
+def test_sprint_qualifying_order_is_used_at_after_sprint_qualifying():
+    target = pd.DataFrame({
+        "Abbreviation": ["VER", "HAM"],
+        "sprint_quali_pos": [1.0, 20.0],
+        "sprint_finish_pos": [np.nan, np.nan],
+    })
+    scores = calculate_analytical_weekend_score(
+        target, stage="after_sprint_qualifying", circuit_type="permanent"
+    )
     assert scores[0] < scores[1]
 
 

@@ -7,6 +7,8 @@ sprint classifications, and practice session timings across Formula 1 history (1
 
 from typing import Optional, List, Dict, Any
 from pathlib import Path
+import math
+import re
 import pandas as pd
 
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
@@ -19,6 +21,25 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("historical_session_results")
 
 
+def _clean_csv_text(value: Any, fallback: Optional[str] = None) -> Optional[str]:
+    if value is None or pd.isna(value):
+        return fallback
+    text = str(value).strip()
+    if not text or text.lower() in ("nan", "nat", "none", "null"):
+        return fallback
+    return text
+
+
+def _optional_csv_int(value: Any) -> Optional[int]:
+    if value is None or pd.isna(value):
+        return None
+    try:
+        numeric = float(value)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return int(numeric) if math.isfinite(numeric) and numeric.is_integer() else None
+
+
 def _format_lap_str(val: Any) -> Optional[str]:
     """Helper to convert raw lap time/timedelta strings to clean format (e.g. 1:28.723)."""
     if val is None or pd.isna(val):
@@ -28,10 +49,12 @@ def _format_lap_str(val: Any) -> Optional[str]:
         return None
     # Handle timedelta formats like '0 days 00:01:27.869000'
     if "days" in s:
-        parts = s.split()
-        if len(parts) >= 3:
-            s = parts[-1]
-    if s.startswith("00:"):
+        s = s.split()[-1]
+    clock_match = re.fullmatch(r"(\d+):(\d{2}):(\d{2}(?:\.\d+)?)", s)
+    if clock_match:
+        hours, minutes, seconds = clock_match.groups()
+        s = f"{int(hours) * 60 + int(minutes)}:{seconds}"
+    elif s.startswith("00:"):
         s = s[3:]
     if s.startswith("0") and len(s) > 1 and s[1].isdigit():
         s = s[1:]
@@ -94,8 +117,15 @@ class SessionResultsService:
         endpoint = f"{season}/{round_num}/sprint"
         try:
             response = self.api_client.get_json(endpoint)
-            races = response.get("MRData", {}).get("RaceTable", {}).get("Races", [])
-            if races and races[0].get("SprintResults"):
+            mrdata = response.get("MRData") if isinstance(response, dict) else None
+            mrdata = mrdata if isinstance(mrdata, dict) else {}
+            race_table = mrdata.get("RaceTable")
+            race_table = race_table if isinstance(race_table, dict) else {}
+            races = race_table.get("Races")
+            races = races if isinstance(races, list) else []
+            race = races[0] if races and isinstance(races[0], dict) else {}
+            sprint_results = race.get("SprintResults")
+            if isinstance(sprint_results, list) and sprint_results:
                 return True
         except (HistoricalAPIError, OSError, ValueError, KeyError, TypeError) as e:
             logger.debug(f"API sprint check failed for {season} R{round_num}: {e}")
@@ -150,63 +180,62 @@ class SessionResultsService:
         endpoint = f"{season}/{round_num}/sprint"
         try:
             response = self.api_client.get_json(endpoint)
-            mrdata = response.get("MRData", {})
-            race_table = mrdata.get("RaceTable", {})
-            races = race_table.get("Races", [])
-            if races:
-                sprint_results_raw = races[0].get("SprintResults", [])
-                if sprint_results_raw:
-                    results: List[SprintResultEntry] = []
-                    for item in sprint_results_raw:
-                        pos_text = str(item.get("positionText", "")).strip()
-                        try:
-                            pos = int(item.get("position", 0))
-                        except (ValueError, TypeError):
-                            pos = None
+            mrdata = response.get("MRData") if isinstance(response, dict) else None
+            mrdata = mrdata if isinstance(mrdata, dict) else {}
+            race_table = mrdata.get("RaceTable")
+            race_table = race_table if isinstance(race_table, dict) else {}
+            races = race_table.get("Races")
+            races = races if isinstance(races, list) else []
+            race = races[0] if races and isinstance(races[0], dict) else {}
+            sprint_results_raw = race.get("SprintResults")
+            if isinstance(sprint_results_raw, list) and sprint_results_raw:
+                results: List[SprintResultEntry] = []
+                for item in sprint_results_raw:
+                    if not isinstance(item, dict):
+                        continue
+                    pos_text = str(item.get("positionText", "")).strip()
+                    try:
+                        pos = int(item.get("position", 0))
+                    except (ValueError, TypeError, OverflowError):
+                        pos = None
 
-                        drv = item.get("Driver", {})
-                        driver_id = str(drv.get("driverId", "")).strip().lower()
-                        given = drv.get("givenName", "")
-                        family = drv.get("familyName", "")
-                        driver_name = f"{given} {family}".strip() or driver_id
+                    drv = item.get("Driver")
+                    drv = drv if isinstance(drv, dict) else {}
+                    driver_id = (_clean_csv_text(drv.get("driverId")) or "unknown").lower()
+                    given = _clean_csv_text(drv.get("givenName"), "")
+                    family = _clean_csv_text(drv.get("familyName"), "")
+                    driver_name = f"{given} {family}".strip() or driver_id
 
-                        constructor = item.get("Constructor", {})
-                        constructor_name = str(constructor.get("name", "")).strip() or "Unknown"
+                    constructor = item.get("Constructor")
+                    constructor = constructor if isinstance(constructor, dict) else {}
+                    constructor_name = _clean_csv_text(constructor.get("name"), "Unknown")
 
-                        try:
-                            grid = int(item.get("grid", 0))
-                        except (ValueError, TypeError):
-                            grid = None
+                    grid = _optional_csv_int(item.get("grid"))
+                    laps = _optional_csv_int(item.get("laps")) or 0
+                    try:
+                        points = float(item.get("points", 0.0) or 0.0)
+                    except (ValueError, TypeError, OverflowError):
+                        points = 0.0
 
-                        try:
-                            laps = int(item.get("laps", 0))
-                        except (ValueError, TypeError):
-                            laps = 0
+                    status = _clean_csv_text(item.get("status"), "Unknown")
+                    time_obj = item.get("Time")
+                    time_str = _clean_csv_text(time_obj.get("time")) if isinstance(time_obj, dict) else None
 
-                        try:
-                            points = float(item.get("points", 0.0))
-                        except (ValueError, TypeError):
-                            points = 0.0
-
-                        status = str(item.get("status", "Unknown"))
-                        time_obj = item.get("Time", {})
-                        time_str = time_obj.get("time") if isinstance(time_obj, dict) else None
-
-                        results.append(
-                            SprintResultEntry(
-                                position=pos,
-                                position_text=pos_text,
-                                driver_id=driver_id,
-                                driver_name=driver_name,
-                                constructor_name=constructor_name,
-                                grid_position=grid,
-                                laps_completed=laps,
-                                points=points,
-                                status=status,
-                                race_time_or_gap=time_str,
-                            )
+                    results.append(
+                        SprintResultEntry(
+                            position=pos,
+                            position_text=pos_text,
+                            driver_id=driver_id,
+                            driver_name=driver_name,
+                            constructor_name=constructor_name,
+                            grid_position=grid,
+                            laps_completed=laps,
+                            points=points,
+                            status=status,
+                            race_time_or_gap=time_str,
                         )
-                    return results
+                    )
+                return results
         except Exception as e:
             logger.debug(f"API sprint retrieval note for {season} R{round_num}: {e}")
 
@@ -222,8 +251,8 @@ class SessionResultsService:
 
     def get_sprint_qualifying_results(self, season: int, round_num: int) -> List[QualifyingResultEntry]:
         """
-        Retrieves official sprint qualifying (SQ / Shootout) classification for sprint weekends.
-        Checks local telemetry files first, then API.
+        Retrieves local sprint qualifying (SQ / Shootout) classifications.
+        The provider API does not expose a supported sprint-qualifying endpoint.
         """
         if season < 2021:
             return []
@@ -351,9 +380,16 @@ class SessionResultsService:
         try:
             if ":" in s:
                 parts = s.split(":")
-                mins = float(parts[0])
-                secs = float(parts[1])
-                return mins * 60.0 + secs
+                if len(parts) == 3:
+                    hours = float(parts[0])
+                    mins = float(parts[1])
+                    secs = float(parts[2])
+                    return hours * 3600.0 + mins * 60.0 + secs
+                if len(parts) == 2:
+                    mins = float(parts[0])
+                    secs = float(parts[1])
+                    return mins * 60.0 + secs
+                return None
             return float(s)
         except (ValueError, TypeError, IndexError):
             return None
@@ -368,27 +404,29 @@ class SessionResultsService:
                 df = df.reset_index(drop=True)
             entries: List[RaceResultEntry] = []
             for idx, row in df.iterrows():
-                pos = int(row["Position"]) if pd.notna(row.get("Position")) else None
-                pos_text = str(pos) if pos is not None else str(row.get("ClassifiedPosition") or "DNF")
-                drv_id = str(row.get("DriverId") or row.get("Abbreviation") or "unknown").lower()
-                drv_name = str(row.get("FullName") or row.get("BroadcastName") or drv_id)
+                pos = _optional_csv_int(row.get("Position"))
+                pos_text = str(pos) if pos is not None else _clean_csv_text(row.get("ClassifiedPosition"), "DNF")
+                drv_id = (_clean_csv_text(row.get("DriverId")) or _clean_csv_text(row.get("Abbreviation")) or "unknown").lower()
+                drv_name = _clean_csv_text(row.get("FullName")) or _clean_csv_text(row.get("BroadcastName")) or drv_id
                 raw_num = row.get("DriverNumber")
-                if pd.notna(raw_num):
-                    try:
-                        num = str(int(float(raw_num)))
-                    except (ValueError, TypeError):
-                        num = str(raw_num).strip() or None
+                numeric_num = pd.to_numeric(raw_num, errors="coerce")
+                if pd.notna(numeric_num) and math.isfinite(float(numeric_num)) and float(numeric_num).is_integer():
+                    num = str(int(numeric_num))
                 else:
-                    num = None
-                c_id = str(row.get("TeamId") or row.get("TeamName") or "unknown").lower()
-                c_name = str(row.get("TeamName") or "Unknown")
-                grid = int(row["GridPosition"]) if pd.notna(row.get("GridPosition")) else None
+                    num = _clean_csv_text(raw_num)
+                team_id = _clean_csv_text(row.get("TeamId"))
+                c_name = _clean_csv_text(row.get("TeamName"), "Unknown")
+                c_id = (team_id or c_name or "unknown").lower()
+                grid = _optional_csv_int(row.get("GridPosition"))
                 raw_grid = str(grid) if grid is not None else ""
                 gained = (grid - pos) if (grid is not None and pos is not None) else None
-                t_str = str(row["Time"]) if pd.notna(row.get("Time")) else None
-                laps = int(row["Laps"]) if pd.notna(row.get("Laps")) else 0
-                pts = float(row["Points"]) if pd.notna(row.get("Points")) else 0.0
-                status = str(row["Status"]) if pd.notna(row.get("Status")) else "Finished"
+                t_str = _clean_csv_text(row.get("Time"))
+                laps = _optional_csv_int(row.get("Laps")) or 0
+                try:
+                    pts = float(row.get("Points")) if pd.notna(row.get("Points")) else 0.0
+                except (ValueError, TypeError, OverflowError):
+                    pts = 0.0
+                status = _clean_csv_text(row.get("Status"), "Finished")
 
                 entries.append(
                     RaceResultEntry(
@@ -423,16 +461,19 @@ class SessionResultsService:
                 df = df.reset_index(drop=True)
             entries: List[SprintResultEntry] = []
             for idx, row in df.iterrows():
-                pos = int(row["Position"]) if pd.notna(row.get("Position")) else None
-                pos_text = str(pos) if pos is not None else str(row.get("ClassifiedPosition") or "DNF")
-                drv_id = str(row.get("DriverId") or row.get("Abbreviation") or "unknown").lower()
-                drv_name = str(row.get("FullName") or row.get("BroadcastName") or drv_id)
-                c_name = str(row.get("TeamName") or "Unknown")
-                grid = int(row["GridPosition"]) if pd.notna(row.get("GridPosition")) else None
-                laps = int(row["Laps"]) if pd.notna(row.get("Laps")) else 0
-                pts = float(row["Points"]) if pd.notna(row.get("Points")) else 0.0
-                status = str(row["Status"]) if pd.notna(row.get("Status")) else "Finished"
-                t_str = str(row["Time"]) if pd.notna(row.get("Time")) else None
+                pos = _optional_csv_int(row.get("Position"))
+                pos_text = str(pos) if pos is not None else _clean_csv_text(row.get("ClassifiedPosition"), "DNF")
+                drv_id = (_clean_csv_text(row.get("DriverId")) or _clean_csv_text(row.get("Abbreviation")) or "unknown").lower()
+                drv_name = _clean_csv_text(row.get("FullName")) or _clean_csv_text(row.get("BroadcastName")) or drv_id
+                c_name = _clean_csv_text(row.get("TeamName"), "Unknown")
+                grid = _optional_csv_int(row.get("GridPosition"))
+                laps = _optional_csv_int(row.get("Laps")) or 0
+                try:
+                    pts = float(row.get("Points")) if pd.notna(row.get("Points")) else 0.0
+                except (ValueError, TypeError, OverflowError):
+                    pts = 0.0
+                status = _clean_csv_text(row.get("Status"), "Finished")
+                t_str = _clean_csv_text(row.get("Time"))
 
                 entries.append(
                     SprintResultEntry(
@@ -466,12 +507,13 @@ class SessionResultsService:
             code = "SQ" if is_sprint_quali else "Q"
 
             for idx, row in df.iterrows():
-                pos = int(row["Position"]) if pd.notna(row.get("Position")) else idx + 1
-                drv_id = str(row.get("DriverId") or row.get("Abbreviation") or "unknown").lower()
-                drv_name = str(row.get("FullName") or row.get("BroadcastName") or drv_id)
-                drv_code = str(row.get("Abbreviation") or "")
-                c_id = str(row.get("TeamId") or row.get("TeamName") or "unknown").lower()
-                c_name = str(row.get("TeamName") or "Unknown")
+                pos = _optional_csv_int(row.get("Position")) or idx + 1
+                drv_id = (_clean_csv_text(row.get("DriverId")) or _clean_csv_text(row.get("Abbreviation")) or "unknown").lower()
+                drv_name = _clean_csv_text(row.get("FullName")) or _clean_csv_text(row.get("BroadcastName")) or drv_id
+                drv_code = _clean_csv_text(row.get("Abbreviation"), "")
+                team_id = _clean_csv_text(row.get("TeamId"))
+                c_name = _clean_csv_text(row.get("TeamName"), "Unknown")
+                c_id = (team_id or c_name or "unknown").lower()
 
                 q1 = _format_lap_str(row.get("Q1"))
                 q2 = _format_lap_str(row.get("Q2"))

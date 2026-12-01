@@ -1,3 +1,4 @@
+import pytest
 from typer.testing import CliRunner
 
 from apexgrid.cli.typer_app import app
@@ -24,6 +25,152 @@ def test_predict_help():
     result = runner.invoke(app, ["predict", "--help"])
     assert result.exit_code == 0
     assert "Usage" in result.output
+
+
+def test_clean_force_option_uses_unambiguous_short_flag():
+    result = runner.invoke(app, ["clean", "--help"])
+    assert result.exit_code == 0
+    assert "--force" in result.output
+    assert "-f" in result.output
+    assert "-y" in result.output
+
+
+def test_evaluate_title_shows_actual_training_rounds(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    pipeline = SimpleNamespace(
+        tracks_config={"tracks": {"test_track": {"round_2026": 4}}},
+        data_loader=SimpleNamespace(
+            load_season_rounds=MagicMock(return_value=(None, None)),
+            load_all_practice_sessions=MagicMock(return_value={}),
+        ),
+        feature_engineer=SimpleNamespace(build_training_dataset=MagicMock(return_value=object())),
+        model_evaluator=SimpleNamespace(
+            evaluate_walk_forward=MagicMock(return_value={
+                "ensemble_comparisons": [{
+                    "model_name": "ensemble",
+                    "mae": 1.0,
+                    "medae": 1.0,
+                    "rmse": 1.0,
+                    "spearman": 1.0,
+                }],
+                "empirical_dnf_rate": 0.1,
+            })
+        ),
+    )
+    monkeypatch.setattr(
+        "apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline",
+        lambda root_dir: pipeline,
+    )
+
+    result = runner.invoke(app, ["evaluate", "--track", "test_track", "--year", "2026"])
+    assert result.exit_code == 0
+    assert "Rounds 1–3" in result.output
+
+
+def test_prediction_results_display_missing_team_name(tmp_path, capsys):
+    import pandas as pd
+    from apexgrid.cli.menu import InteractiveMenu
+
+    menu = InteractiveMenu(root_dir=tmp_path)
+    menu._display_prediction_results({
+        "predictions": pd.DataFrame([{
+            "PredictedPosition": 1,
+            "Abbreviation": "VER",
+            "TeamName": None,
+            "ExpectedFinish": 1.0,
+            "WinProbability": 80.0,
+            "Top3Probability": 95.0,
+            "PointsProbability": 99.0,
+            "P5": 1,
+            "P95": 3,
+        }]),
+        "track_name": "Test Track",
+        "year": 2026,
+        "stage": "after_qualifying",
+        "output_dir": "",
+    })
+    output = capsys.readouterr().out
+    assert "VER" in output
+    assert "Team" in output
+
+
+def test_predict_display_handles_missing_strategy_values(monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    predictions = pd.DataFrame([{
+        "PredictedPosition": 1,
+        "Abbreviation": "VER",
+        "TeamName": "Red Bull",
+        "ActualStartingGrid": 1,
+        "ExpectedFinish": 1.0,
+        "WinProbability": 80.0,
+        "Top3Probability": 95.0,
+        "PointsProbability": 99.0,
+        "P5": 1,
+        "P95": 3,
+        "RecommendedStrategy": "1-Stop",
+        "OptimalStops": float("nan"),
+        "StrategyDeltaSec": None,
+    }])
+    pipeline = SimpleNamespace(run=MagicMock(return_value={
+        "predictions": predictions,
+        "track_name": "Test Track",
+        "selected_model": "ensemble",
+        "selected_mae": 1.0,
+        "grid_meta": {},
+        "output_dir": "",
+    }))
+    monkeypatch.setattr(
+        "apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline",
+        lambda root_dir: pipeline,
+    )
+
+    result = runner.invoke(app, ["predict", "--track", "test_track", "--year", "2026", "--top", "1"])
+
+    assert result.exit_code == 0
+    assert "1-Stop" in result.output
+    assert "-" in result.output
+
+
+def test_cancelled_year_prompts_stop_collectors_and_deletions(tmp_path, monkeypatch):
+    from apexgrid.cli.menu import InteractiveMenu
+
+    menu = InteractiveMenu(root_dir=tmp_path)
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_int", lambda *args, **kwargs: None)
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_str", lambda *args, **kwargs: "austin")
+
+    menu._run_full_season_collector()
+    menu._run_track_collector()
+    menu._run_season_collector()
+    menu._handle_delete_grand_prix_data()
+
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_choice", lambda *args, **kwargs: "2")
+    monkeypatch.setattr(
+        menu.data_manager,
+        "discover_cache_data",
+        lambda **kwargs: pytest.fail("cancelled cache year must not broaden to all years"),
+    )
+    menu._handle_delete_cached_data()
+
+
+def test_round_session_zero_returns_to_circuit_list(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from apexgrid.cli.menu import InteractiveMenu
+
+    menu = InteractiveMenu(root_dir=tmp_path)
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_choice", lambda *args, **kwargs: "0")
+    event = SimpleNamespace(
+        event_name="Test Grand Prix",
+        circuit_name="Test Circuit",
+        round_number=1,
+        sessions={"Practice 1": None},
+    )
+    monkeypatch.setattr(menu, "_check_session_dataset_availability", lambda *args, **kwargs: "UNKNOWN")
+    assert menu._display_round_session_availability(event, 2026) == "back"
 
 
 def test_circuits_command():

@@ -74,7 +74,12 @@ def compute_grid_conversion_map(
     conversion_map: Dict[int, Dict[str, float]] = {}
 
     # If no prior historical races, return neutral identity prior
-    if historical_races_df is None or historical_races_df.empty or "Position" not in historical_races_df.columns:
+    if (
+        historical_races_df is None
+        or historical_races_df.empty
+        or "Position" not in historical_races_df.columns
+        or "GridPosition" not in historical_races_df.columns
+    ):
         for g in range(1, expected_grid_size + 1):
             prior_retention = 0.50 + 0.25 * ((g - 1) / max(expected_grid_size - 1, 1))
             conversion_map[g] = {
@@ -174,6 +179,11 @@ def get_conversion_features_for_grid(
     expected_grid_size: int = 22
 ) -> Dict[str, float]:
     """Helper to safely fetch or interpolate conversion features for a driver."""
+    if grid_pos is None or pd.isna(grid_pos):
+        return {
+            "expected_grid_finish": float((expected_grid_size + 1) / 2),
+            "grid_retention_prob": 0.50,
+        }
     pos = int(np.clip(round(float(grid_pos)), 1, expected_grid_size))
     if pos in conversion_map:
         return conversion_map[pos]

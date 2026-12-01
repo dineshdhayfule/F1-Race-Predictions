@@ -13,6 +13,7 @@ from collections import deque
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Optional
+import math
 
 
 class RateLimiter:
@@ -24,11 +25,18 @@ class RateLimiter:
         self,
         max_per_second: float = 4.0,
         max_per_hour: int = 500,
-        min_interval_seconds: float = 0.25,
+        min_interval_seconds: Optional[float] = None,
     ):
         self.max_per_second = float(max_per_second)
         self.max_per_hour = int(max_per_hour)
-        self.min_interval = float(min_interval_seconds)
+        if not math.isfinite(self.max_per_second) or self.max_per_second <= 0:
+            raise ValueError("max_per_second must be a positive finite number.")
+        if self.max_per_hour < 1:
+            raise ValueError("max_per_hour must be at least 1.")
+        configured_interval = 0.0 if min_interval_seconds is None else float(min_interval_seconds)
+        if not math.isfinite(configured_interval) or configured_interval < 0:
+            raise ValueError("min_interval_seconds must be a non-negative finite number.")
+        self.min_interval = max(1.0 / self.max_per_second, configured_interval)
 
         self._lock = threading.Lock()
         self._last_request_time: float = 0.0
@@ -89,7 +97,8 @@ class RateLimiter:
             raw_str = str(retry_after_header).strip()
             # 1. Try numeric delay (seconds)
             try:
-                backoff_sec = max(float(raw_str), 0.0)
+                parsed_delay = float(raw_str)
+                backoff_sec = max(parsed_delay, 0.0) if math.isfinite(parsed_delay) else 5.0
             except ValueError:
                 # 2. Try HTTP-date format (e.g. "Wed, 21 Oct 2026 07:28:00 GMT")
                 try:
@@ -104,7 +113,7 @@ class RateLimiter:
                     backoff_sec = 5.0
 
         with self._lock:
-            self._backoff_until = max(self._backoff_until, time.time() + backoff_sec)
+            self._backoff_until = max(self._backoff_until, time.time() + min(backoff_sec, 30.0))
         return backoff_sec
 
     def get_status(self) -> dict:

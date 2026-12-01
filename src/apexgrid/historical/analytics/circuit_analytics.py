@@ -21,6 +21,19 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("historical_circuit_analytics")
 
 
+def _driver_name(driver_info: Any) -> str:
+    if not isinstance(driver_info, dict):
+        return "Unknown"
+    parts = []
+    for key in ("givenName", "familyName"):
+        value = driver_info.get(key)
+        text = str(value).strip() if value is not None else ""
+        if text and text.lower() not in ("nan", "none", "null"):
+            parts.append(text)
+    driver_id = str(driver_info.get("driverId") or "").strip()
+    return " ".join(parts) or (driver_id if driver_id.lower() not in ("nan", "none", "null") else "Unknown")
+
+
 class CircuitAnalyticsService:
     """Computes verified historical circuit analytics."""
 
@@ -70,8 +83,8 @@ class CircuitAnalyticsService:
         if not races_raw:
             return None
 
-        # 3. Fetch historical race winners (official Grand Prix P1 classifications only)
-        winners_endpoint = f"circuits/{c_clean}/results/1"
+        # Fetch full classifications so podium results beyond P1 are available.
+        winners_endpoint = f"circuits/{c_clean}/results"
         try:
             winners_raw = self.api_client.get_all_pages(
                 endpoint=winners_endpoint,
@@ -86,14 +99,20 @@ class CircuitAnalyticsService:
         # Guarantees sprint exclusion as endpoints strictly return official Grand Prix classifications
         winner_by_round: Dict[Tuple[int, int], Dict[str, Any]] = {}
         for w_race in winners_raw:
+            if not isinstance(w_race, dict):
+                continue
             try:
                 s_int = int(w_race.get("season", 0))
                 r_int = int(w_race.get("round", 0))
             except (ValueError, TypeError):
                 continue
 
-            results = w_race.get("Results", [])
+            results = w_race.get("Results")
+            if not isinstance(results, list):
+                continue
             for res in results:
+                if not isinstance(res, dict):
+                    continue
                 pos_raw = res.get("position")
                 try:
                     pos_int = int(pos_raw) if pos_raw is not None else None
@@ -128,11 +147,13 @@ class CircuitAnalyticsService:
                     years_hosted.append(y)
 
                 res = winner_by_round[race_key]
-                d_info = res.get("Driver", {})
-                d_name = f"{d_info.get('givenName', '')} {d_info.get('familyName', '')}".strip() or d_info.get("driverId", "Unknown")
+                d_name = _driver_name(res.get("Driver"))
 
-                c_info = res.get("Constructor", {})
+                c_info = res.get("Constructor")
+                c_info = c_info if isinstance(c_info, dict) else {}
                 c_name = c_info.get("name") or c_info.get("constructorId", "Unknown")
+                if str(c_name).strip().lower() in ("nan", "none", "null", ""):
+                    c_name = "Unknown"
 
                 driver_wins[d_name] += 1
                 constructor_wins[c_name] += 1
@@ -140,9 +161,22 @@ class CircuitAnalyticsService:
                 if y > 0:
                     recent_winners.append((y, d_name, c_name))
 
-        # Check for podium finishers if winner records included broader results (e.g. test mocks)
+        completed_rounds = set(winner_by_round)
         for w_race in winners_raw:
-            for res in w_race.get("Results", []):
+            if not isinstance(w_race, dict):
+                continue
+            try:
+                race_key = (int(w_race.get("season", 0)), int(w_race.get("round", 0)))
+            except (ValueError, TypeError):
+                continue
+            if race_key not in completed_rounds:
+                continue
+            results = w_race.get("Results")
+            if not isinstance(results, list):
+                continue
+            for res in results:
+                if not isinstance(res, dict):
+                    continue
                 pos_raw = res.get("position")
                 try:
                     pos_int = int(pos_raw) if pos_raw is not None else None
@@ -150,9 +184,7 @@ class CircuitAnalyticsService:
                     pos_int = None
 
                 if pos_int in (2, 3):
-                    d_info = res.get("Driver", {})
-                    d_name = f"{d_info.get('givenName', '')} {d_info.get('familyName', '')}".strip() or d_info.get("driverId", "Unknown")
-                    driver_podiums[d_name] += 1
+                    driver_podiums[_driver_name(res.get("Driver"))] += 1
 
         first_year = min(years_hosted) if years_hosted else None
         last_year = max(years_hosted) if years_hosted else None
@@ -170,7 +202,7 @@ class CircuitAnalyticsService:
             "Sprint race sessions are excluded from historical circuit victory records.",
         ]
 
-        total_races = completed_races_count if completed_races_count > 0 else len(races_raw)
+        total_races = completed_races_count
 
         return CircuitAnalyticsSummary(
             circuit_id=c_clean,

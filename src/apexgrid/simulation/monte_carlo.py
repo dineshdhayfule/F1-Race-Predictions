@@ -86,15 +86,32 @@ class MonteCarloSimulator:
             calibrated_sigma = float(pace_sigma)
             logger.info(f"Using stage-adaptive pace sigma: {calibrated_sigma:.4f}")
         elif residuals is not None and len(residuals) > 0:
-            calibrated_sigma = float(median_abs_deviation(residuals) * 1.4826)
+            finite_residuals = np.asarray(residuals, dtype=float)
+            finite_residuals = finite_residuals[np.isfinite(finite_residuals)]
+            if finite_residuals.size:
+                calibrated_sigma = float(median_abs_deviation(finite_residuals) * 1.4826)
+            else:
+                calibrated_sigma = float(self.default_sigma)
+            if not np.isfinite(calibrated_sigma):
+                calibrated_sigma = float(self.default_sigma)
             calibrated_sigma = max(calibrated_sigma, 1.5)
-            logger.info(f"Using residual-calibrated pace sigma: {calibrated_sigma:.4f} (from {len(residuals)} samples)")
+            logger.info(
+                f"Using residual-calibrated pace sigma: {calibrated_sigma:.4f} "
+                f"(from {finite_residuals.size} finite samples)"
+            )
         else:
             calibrated_sigma = float(self.default_sigma)
             logger.info(f"Using default pace sigma: {calibrated_sigma:.4f}")
 
-        if empirical_dnf_rate is not None:
-            dnf_prob = float(np.clip(empirical_dnf_rate, 0.05, 0.25))
+        if not np.isfinite(calibrated_sigma):
+            calibrated_sigma = float(self.default_sigma)
+
+        if (
+            empirical_dnf_rate is not None
+            and pd.notna(empirical_dnf_rate)
+            and np.isfinite(float(empirical_dnf_rate))
+        ):
+            dnf_prob = float(np.clip(float(empirical_dnf_rate), 0.05, 0.25))
         else:
             dnf_prob = float(self.fallback_dnf_prob)
         logger.info(f"Using empirical DNF incident probability: {dnf_prob:.4f}")

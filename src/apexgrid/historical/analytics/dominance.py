@@ -12,12 +12,6 @@ Computes:
 from typing import Optional, List, Dict, Any
 from collections import defaultdict
 
-from apexgrid.historical.api_client import HistoricalAPIClient
-from apexgrid.utils.logging_utils import get_logger
-
-logger = get_logger("historical_dominance")
-
-
 class DominanceAnalyticsService:
     """Computes constructor dominance metrics across 1950–2026."""
 
@@ -61,13 +55,12 @@ class DominanceAnalyticsService:
         {"season": 1952, "constructor": "Ferrari", "races": 8, "wins": 7, "win_pct": 87.50, "driver_champs": "Alberto Ascari", "notes": "Ascari won 6 consecutive races with Ferrari 500"},
     ]
 
-    def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
+    def __init__(self, api_client=None):
         pass
 
     def get_constructor_dominance(
         self,
         constructor_id: Optional[str] = None,
-        era: Optional[str] = None
     ) -> List[Dict[str, Any]]:
         """
         Retrieves constructor historical rankings sorted by championships then wins.

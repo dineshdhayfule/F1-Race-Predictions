@@ -14,7 +14,7 @@ from dataclasses import replace
 from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
 
-from apexgrid.historical.api_client import HistoricalAPIClient
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.events_service import HistoricalEventsService
 from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
@@ -97,20 +97,23 @@ class SeasonAnalyticsService:
 
         for rnd, entries in season_classifications.items():
             for e in entries:
-                driver_ids.add(e.driver_id)
-                constructor_ids.add(e.constructor_id)
-                driver_names[e.driver_id] = e.driver_name
-                driver_teams[e.driver_id] = e.constructor_name
+                driver_id = str(e.driver_id or "").strip()
+                if not driver_id or driver_id.lower() == "nan":
+                    continue
+                constructor_name = str(e.constructor_name or "Unknown").strip()
+                if not constructor_name or constructor_name.lower() == "nan":
+                    constructor_name = "Unknown"
+                driver_ids.add(driver_id)
+                if e.constructor_id:
+                    constructor_ids.add(e.constructor_id)
+                driver_name = str(e.driver_name or driver_id).strip()
+                if not driver_name or driver_name.lower() == "nan":
+                    driver_name = driver_id
+                driver_names[driver_id] = driver_name
+                driver_teams[driver_id] = constructor_name
 
-                driver_points[e.driver_id] += e.points
-                constructor_points[e.constructor_name] += e.points
-
-                if e.position == 1:
-                    driver_wins[e.driver_id] += 1
-                    constructor_wins[e.constructor_name] += 1
-                if e.position in (1, 2, 3):
-                    driver_podiums[e.driver_id] += 1
-                    constructor_podiums[e.constructor_name] += 1
+                driver_points[driver_id] += e.points
+                constructor_points[constructor_name] += e.points
 
                 pos_text = str(e.position_text or "").strip().upper()
                 st_lower = str(e.status or "").strip().lower()
@@ -120,9 +123,11 @@ class SeasonAnalyticsService:
                         "did not start",
                         "withdrew",
                         "not started",
+                        "did not arrive",
                         "did not qualify",
                         "did not prequalify",
                         "failed to qualify",
+                        "failed to prequalify",
                     )
                 )
                 is_running_finish = (
@@ -134,42 +139,74 @@ class SeasonAnalyticsService:
                     pos_text == "D"
                     or st_lower in ("disqualified", "excluded")
                 )
+                is_classified = not is_dns and not is_disqualified and (
+                    is_running_finish or pos_text.isdigit() or (e.position is not None and e.position > 0)
+                )
+                if is_classified and e.position is not None:
+                    if e.position == 1:
+                        driver_wins[driver_id] += 1
+                        constructor_wins[constructor_name] += 1
+                    if e.position in (1, 2, 3):
+                        driver_podiums[driver_id] += 1
+                        constructor_podiums[constructor_name] += 1
                 is_retired = (not is_running_finish and not is_dns and not is_disqualified)
                 if is_dns:
-                    driver_dns[e.driver_id] += 1
+                    driver_dns[driver_id] += 1
                 elif is_retired:
-                    driver_dnfs[e.driver_id] += 1
+                    driver_dnfs[driver_id] += 1
 
         # Qualifying coverage evaluation (computed before standings so pole counts are available)
         if year < 1994:
             q_summary = f"Qualifying session data unavailable for season {year} (Ergast/Jolpica archive starts in 1994)."
         else:
-            season_q = self.qualifying_service.get_season_qualifying(year)
-            q_count = len(season_q)
-            q_summary = f"Qualifying sessions recorded for {q_count}/{completed_rounds} completed rounds."
-            for q_entries in season_q.values():
-                for qe in q_entries:
-                    if qe.position == 1:
-                        driver_poles[qe.driver_id] += 1
+            try:
+                season_q = self.qualifying_service.get_season_qualifying(year)
+            except HistoricalAPIError as exc:
+                logger.warning("Qualifying data unavailable for season %s: %s", year, exc)
+                q_summary = "Qualifying data unavailable due to a provider/API error."
+            else:
+                q_count = len(season_q)
+                q_summary = f"Qualifying sessions recorded for {q_count}/{completed_rounds} completed rounds."
+                for q_entries in season_q.values():
+                    for qe in q_entries:
+                        if qe.position == 1 and qe.driver_id:
+                            driver_poles[qe.driver_id] += 1
 
         # 4. Fetch official driver standings if available from provider (full grid)
         full_drivers_standings: List[DriverSeasonStanding] = []
         try:
-            standings_resp = self.api_client.get_json(f"{year}/driverStandings")
-            mrdata = standings_resp.get("MRData", {})
-            standings_lists = mrdata.get("StandingsTable", {}).get("StandingsLists", [])
+            standings_resp = self.api_client.get_json(f"{year}/driverStandings", params={"limit": 200})
+            mrdata = standings_resp.get("MRData") if isinstance(standings_resp, dict) else None
+            mrdata = mrdata if isinstance(mrdata, dict) else {}
+            standings_table = mrdata.get("StandingsTable")
+            standings_table = standings_table if isinstance(standings_table, dict) else {}
+            standings_lists = standings_table.get("StandingsLists")
+            standings_lists = standings_lists if isinstance(standings_lists, list) else []
             if standings_lists:
-                driver_standings_raw = standings_lists[0].get("DriverStandings", [])
+                first_standings = standings_lists[0] if isinstance(standings_lists[0], dict) else {}
+                driver_standings_raw = first_standings.get("DriverStandings")
+                driver_standings_raw = driver_standings_raw if isinstance(driver_standings_raw, list) else []
                 for idx, item in enumerate(driver_standings_raw, 1):
+                    if not isinstance(item, dict):
+                        continue
                     try:
                         rank = int(item.get("position", idx))
                     except (ValueError, TypeError):
                         rank = idx
-                    d_info = item.get("Driver", {})
-                    d_id = str(d_info.get("driverId", ""))
-                    d_name = f"{d_info.get('givenName', '')} {d_info.get('familyName', '')}".strip() or d_id or "Unknown"
-                    c_lists = item.get("Constructors", [])
-                    c_name = c_lists[0].get("name", "Unknown") if c_lists else "Unknown"
+                    d_info = item.get("Driver")
+                    d_info = d_info if isinstance(d_info, dict) else {}
+                    d_id = str(d_info.get("driverId") or "").strip()
+                    given_name = str(d_info.get("givenName") or "").strip()
+                    family_name = str(d_info.get("familyName") or "").strip()
+                    given_name = "" if given_name.lower() in ("nan", "none", "null") else given_name
+                    family_name = "" if family_name.lower() in ("nan", "none", "null") else family_name
+                    d_name = f"{given_name} {family_name}".strip() or d_id or "Unknown"
+                    c_lists = item.get("Constructors")
+                    c_lists = c_lists if isinstance(c_lists, list) else []
+                    c_info = c_lists[0] if c_lists and isinstance(c_lists[0], dict) else {}
+                    c_name = str(c_info.get("name") or "Unknown").strip()
+                    if not c_name or c_name.lower() in ("nan", "none", "null"):
+                        c_name = "Unknown"
                     try:
                         pts = float(item.get("points", 0.0))
                     except (ValueError, TypeError):
@@ -227,17 +264,27 @@ class SeasonAnalyticsService:
         # 5. Fetch official constructor standings if available (full grid)
         full_constructors_standings: List[ConstructorSeasonStanding] = []
         try:
-            c_standings_resp = self.api_client.get_json(f"{year}/constructorStandings")
-            mrdata_c = c_standings_resp.get("MRData", {})
-            c_lists = mrdata_c.get("StandingsTable", {}).get("StandingsLists", [])
+            c_standings_resp = self.api_client.get_json(f"{year}/constructorStandings", params={"limit": 200})
+            mrdata_c = c_standings_resp.get("MRData") if isinstance(c_standings_resp, dict) else None
+            mrdata_c = mrdata_c if isinstance(mrdata_c, dict) else {}
+            standings_table = mrdata_c.get("StandingsTable")
+            standings_table = standings_table if isinstance(standings_table, dict) else {}
+            c_lists = standings_table.get("StandingsLists")
+            c_lists = c_lists if isinstance(c_lists, list) else []
             if c_lists:
-                c_raw = c_lists[0].get("ConstructorStandings", [])
+                first_standings = c_lists[0] if isinstance(c_lists[0], dict) else {}
+                c_raw = first_standings.get("ConstructorStandings")
+                c_raw = c_raw if isinstance(c_raw, list) else []
                 for idx, item in enumerate(c_raw, 1):
+                    if not isinstance(item, dict):
+                        continue
                     try:
                         rank = int(item.get("position", idx))
                     except (ValueError, TypeError):
                         rank = idx
-                    c_name = item.get("Constructor", {}).get("name", "Unknown")
+                    constructor = item.get("Constructor")
+                    constructor = constructor if isinstance(constructor, dict) else {}
+                    c_name = constructor.get("name") or "Unknown"
                     try:
                         pts = float(item.get("points", 0.0))
                     except (ValueError, TypeError):

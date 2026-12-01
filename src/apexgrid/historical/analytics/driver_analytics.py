@@ -43,7 +43,9 @@ class DriverAnalyticsService:
         Returns:
             Optional[DriverCareerStats]: Aggregated statistics or None if driver not found.
         """
-        driver_clean = driver_id.strip().lower()
+        driver_clean = str(driver_id or "").strip().lower()
+        if not driver_clean or driver_clean == "nan":
+            return None
         if season:
             endpoint = f"{season}/drivers/{driver_clean}/results"
         else:
@@ -84,16 +86,23 @@ class DriverAnalyticsService:
         season_records: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
 
         for race in races_raw:
+            if not isinstance(race, dict):
+                continue
             try:
                 y = int(race.get("season", 0))
             except (ValueError, TypeError):
                 continue
 
-            results = race.get("Results", [])
+            results = race.get("Results")
+            if not isinstance(results, list):
+                continue
             for res in results:
-                d_info = res.get("Driver", {})
+                if not isinstance(res, dict):
+                    continue
+                d_info = res.get("Driver")
+                d_info = d_info if isinstance(d_info, dict) else {}
                 d_id = str(d_info.get("driverId") or "").strip().lower()
-                if d_id and d_id != driver_clean:
+                if not d_id or d_id == "nan" or d_id != driver_clean:
                     continue
 
                 # Add to season set only when the driver actually appears in an entry
@@ -103,9 +112,9 @@ class DriverAnalyticsService:
 
                 g_name = d_info.get("givenName")
                 f_name = d_info.get("familyName")
-                if g_name and f_name:
+                if g_name and f_name and str(g_name).lower() != "nan" and str(f_name).lower() != "nan":
                     driver_name = f"{g_name} {f_name}"
-                elif f_name:
+                elif f_name and str(f_name).lower() != "nan":
                     driver_name = f_name
                 if not nationality:
                     nationality = d_info.get("nationality")
@@ -126,7 +135,10 @@ class DriverAnalyticsService:
                 # without pre-race DNS status) ARE counted as starts.
                 is_dns = (
                     pos_text in ("W", "DNQ", "DNPQ", "DNA", "DNS", "F", "N")
-                    or status.lower() in ("did not start", "withdrew", "not started", "did not qualify", "failed to qualify")
+                    or status.lower() in (
+                        "did not start", "withdrew", "not started", "did not arrive",
+                        "did not qualify", "did not prequalify", "failed to qualify", "failed to prequalify",
+                    )
                 )
                 if not is_dns:
                     total_starts += 1
@@ -135,22 +147,20 @@ class DriverAnalyticsService:
 
                 # Running finishes: took the chequered flag on lead lap or laps down
                 is_running_finish = (
-                    status == "Finished"
+                    status.strip().lower() == "finished"
                     or status.strip().lower() == "lapped"
                     or status.strip().startswith("+")
                 )
                 if is_running_finish:
                     running_finishes += 1
 
-                # Classified finish determination under official provider classification:
-                # Driver is classified if they received a numerical classification position
-                # or completed race distance (Finished, Lapped, or +X Laps).
-                is_classified = (is_running_finish or pos_text.isdigit())
-
                 # Retirement / DNF determination:
                 # Any entry where the driver took the start but did not run to the chequered flag.
                 # Disqualified/excluded starters are excluded from DNFs unless they also retired.
                 is_disqualified = pos_text == "D" or status.lower() in ("disqualified", "excluded")
+                is_classified = not is_dns and not is_disqualified and (
+                    is_running_finish or pos_text.isdigit() or (pos_int is not None and pos_int > 0)
+                )
                 is_retired = (not is_running_finish and not is_dns and not is_disqualified)
 
                 if is_classified:
@@ -202,12 +212,15 @@ class DriverAnalyticsService:
             try:
                 q_races = self.qualifying_service.get_driver_qualifying_results(driver_clean, season=season)
                 for qr in q_races:
+                    if not isinstance(qr, dict):
+                        continue
                     try:
                         qy = int(qr.get("season", 0))
                     except (ValueError, TypeError):
                         continue
-                    qres = qr.get("QualifyingResults", [])
-                    if qres and str(qres[0].get("position") or "") == "1":
+                    qres = qr.get("QualifyingResults")
+                    qres = qres if isinstance(qres, list) else []
+                    if qres and isinstance(qres[0], dict) and str(qres[0].get("position") or "") == "1":
                         poles_by_season[qy] += 1
                         total_poles += 1
             except HistoricalAPIError as e:
@@ -251,7 +264,10 @@ class DriverAnalyticsService:
                 status_r = str(r.get("status") or "")
                 is_dns_r = (
                     p_text in ("W", "DNQ", "DNPQ", "DNA", "DNS", "F", "N")
-                    or status_r.lower() in ("did not start", "withdrew", "not started", "did not qualify", "failed to qualify")
+                    or status_r.lower() in (
+                        "did not start", "withdrew", "not started", "did not arrive",
+                        "did not qualify", "did not prequalify", "failed to qualify", "failed to prequalify",
+                    )
                 )
                 if not is_dns_r:
                     s_starts += 1
@@ -259,15 +275,17 @@ class DriverAnalyticsService:
                     s_non_starts += 1
 
                 is_running_r = (
-                    status_r == "Finished"
+                    status_r.strip().lower() == "finished"
                     or status_r.strip().lower() == "lapped"
                     or status_r.strip().startswith("+")
                 )
                 if is_running_r:
                     s_running += 1
 
-                is_class = (is_running_r or p_text.isdigit())
                 is_disq_r = p_text == "D" or status_r.lower() in ("disqualified", "excluded")
+                is_class = not is_dns_r and not is_disq_r and (
+                    is_running_r or p_text.isdigit() or (p_int is not None and p_int > 0)
+                )
                 is_ret = (not is_running_r and not is_dns_r and not is_disq_r)
 
                 if is_class:

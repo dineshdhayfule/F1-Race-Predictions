@@ -71,6 +71,36 @@ def test_provisional_grid_discount_vs_actual_grid():
     assert np.isclose(scores_override[0], 4.00, atol=1e-4)
 
 
+def test_explicit_hybrid_mode_normalizes_configured_weights_and_requires_models():
+    cfg = {
+        "features": ["feature"],
+        "model_selection": {
+            "mode": "hybrid",
+            "fixed_rf_weight": 1.0,
+            "fixed_xgb_weight": 3.0,
+        },
+        "blending": {"circuit_aware": False, "ml_weight": 1.0, "grid_weight": 0.0},
+    }
+    predictor = Predictor(cfg)
+    imputer = MagicMock()
+    imputer.transform.side_effect = lambda X: X.values
+    rf = MagicMock()
+    rf.predict.return_value = np.array([10.0])
+    xgb_model = MagicMock()
+    xgb_model.predict.return_value = np.array([20.0])
+    target = pd.DataFrame({"Abbreviation": ["VER"], "feature": [1.0]})
+
+    _, scores = predictor.predict_deterministic(
+        target, imputer, rf, xgb_model, model_mode="hybrid"
+    )
+    assert scores.tolist() == [17.5]
+
+    with pytest.raises(ValueError, match="rf_model is None"):
+        predictor.predict_deterministic(
+            target, imputer, None, xgb_model, model_mode="rf"
+        )
+
+
 def test_constructor_sigma_shrinkage_and_exp_finish_classified():
     cfg = {
         "random_seed": 42,
@@ -124,9 +154,11 @@ def test_pipeline_run_default_model_is_ensemble():
 def test_evaluate_walk_forward_returns_team_residuals_and_ensemble_fallback():
     cfg = {
         "random_seed": 42,
-        "random_forest": {"n_estimators": 10, "max_depth": 3, "min_samples_leaf": 1},
-        "xgboost": {"n_estimators": 10, "max_depth": 2, "learning_rate": 0.1},
-        "ridge": {"alpha": 10.0},
+        "models": {
+            "random_forest": {"n_estimators": 10, "max_depth": 3, "min_samples_leaf": 1},
+            "xgboost": {"n_estimators": 10, "max_depth": 2, "learning_rate": 0.1},
+            "ridge": {"alpha": 10.0},
+        },
         "blending": {"ml_weight": 0.65, "grid_weight": 0.35, "circuit_aware": False},
         "model_selection": {"mode": "auto", "min_validation_priors": 4},
     }
@@ -141,11 +173,11 @@ def test_evaluate_walk_forward_returns_team_residuals_and_ensemble_fallback():
                 "Round": rnd,
                 "Abbreviation": drv,
                 "TeamName": team,
-                "ActualFinish": float(i + 1),
+                "ActualFinish": float((i * 3 + rnd) % 4 + 1),
                 "GridPosition": float(i + 1),
                 "ActualStartingGrid": float(i + 1),
                 "grid_norm": (i + 1) / 20.0,
-                "driver_avg_finish": float(i + 1),
+                "driver_avg_finish": float(((i + 1) ** 2 + rnd) % 7 + 1),
                 "driver_dnf_rate": 0.10,
             })
     df = pd.DataFrame(rows)

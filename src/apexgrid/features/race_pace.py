@@ -87,7 +87,8 @@ def extract_stints_from_laps(
 
     # Exclude deleted laps
     if "Deleted" in df.columns:
-        df = df[df["Deleted"] != True]
+        deleted = df["Deleted"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
+        df = df.loc[~deleted]
 
     # Stint grouping column
     if "Stint" not in df.columns:

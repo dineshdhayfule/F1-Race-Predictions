@@ -50,9 +50,17 @@ def seconds_to_laptime(seconds, default="No Time"):
     """
     Convert float seconds into F1 standard M:SS.mmm string format.
     """
-    if pd.isna(seconds) or seconds is None or seconds <= 0:
+    if seconds is None or pd.isna(seconds):
         return default
-    m = int(seconds // 60)
-    s = seconds % 60
-    return f"{m}:{s:06.3f}"
+    try:
+        total_seconds = float(seconds)
+    except (TypeError, ValueError):
+        return default
+    if not np.isfinite(total_seconds) or total_seconds <= 0:
+        return default
+
+    total_milliseconds = int(round(total_seconds * 1000))
+    minutes, milliseconds = divmod(total_milliseconds, 60_000)
+    whole_seconds, fractional_milliseconds = divmod(milliseconds, 1000)
+    return f"{minutes}:{whole_seconds:02d}.{fractional_milliseconds:03d}"
 

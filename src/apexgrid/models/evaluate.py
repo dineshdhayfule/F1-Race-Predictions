@@ -103,6 +103,12 @@ class ModelEvaluator:
         If stage is an early pre-qualifying stage (e.g. pre_fp1..after_fp3),
         Sunday starting-grid features are masked out in evaluation to prevent leakage.
         """
+        empirical_dnf_rate = 0.158
+        if training_df is not None and "driver_dnf_rate" in training_df.columns:
+            mean_val = pd.to_numeric(training_df["driver_dnf_rate"], errors="coerce").mean()
+            if pd.notna(mean_val):
+                empirical_dnf_rate = float(mean_val)
+
         rounds = sorted([int(r) for r in training_df["Round"].dropna().unique()]) if (training_df is not None and not training_df.empty and "Round" in training_df.columns) else []
 
         if not rounds:
@@ -134,7 +140,7 @@ class ModelEvaluator:
                 "multi_mae": None,
                 "custom_mae": None,
                 "custom_residuals": None,
-                "empirical_dnf_rate": 0.158,
+                "empirical_dnf_rate": empirical_dnf_rate,
                 "grid_positions": np.array([]),
                 "round_predictions": {},
                 "actuals": np.array([]),
@@ -235,11 +241,6 @@ class ModelEvaluator:
             best_name = (
                 f"Prior Ensemble ({best_w_rf * 100:.0f}% RF / "
                 f"{best_w_xgb * 100:.0f}% XGB / {best_w_ridge * 100:.0f}% Ridge)"
-            )
-            empirical_dnf_rate = (
-                float(training_df["driver_dnf_rate"].mean())
-                if "driver_dnf_rate" in training_df.columns
-                else 0.158
             )
             prior_sigma = float(self.config.get("monte_carlo", {}).get("fallback_sigma", 2.85))
             logger.info(
@@ -370,7 +371,7 @@ class ModelEvaluator:
             ridge_pipe.fit(X_train, y_train)
             ridge_pred = ridge_pipe.predict(X_test)
 
-            promoted = self.model_cfg.get("model_selection", {}).get("promoted_ensemble", {})
+            promoted = self.config.get("model_selection", {}).get("promoted_ensemble", {})
             p_rf = float(promoted.get("rf_weight", 0.40))
             p_xgb = float(promoted.get("xgb_weight", 0.30))
             p_ridge = float(promoted.get("ridge_weight", 0.30))
@@ -501,7 +502,7 @@ class ModelEvaluator:
                 "multi_mae": None,
                 "custom_mae": None,
                 "custom_residuals": None,
-                "empirical_dnf_rate": float(training_df["driver_dnf_rate"].mean()) if "driver_dnf_rate" in training_df.columns else 0.158,
+                "empirical_dnf_rate": empirical_dnf_rate,
                 "grid_positions": np.array(round_grids),
                 "round_predictions": round_predictions,
                 "actuals": np.array(round_actuals),
@@ -582,7 +583,6 @@ class ModelEvaluator:
             selected_residuals = np.array(rf_residuals)
         else:
             selected_residuals = np.array(xgb_residuals)
-        empirical_dnf_rate = float(training_df["driver_dnf_rate"].mean()) if "driver_dnf_rate" in training_df.columns else 0.158
         logger.info(f"Dynamic walk-forward selection winner: {best_name} (MAE={best_mae:.4f})")
 
         custom_mae = None
@@ -659,7 +659,7 @@ class ModelEvaluator:
         grid_weights : list of float, optional
             Grid weight values to sweep (e.g. [0.0, 0.05, ..., 0.50]).
         """
-        eval_base = self.evaluate_walk_forward(training_df)
+        eval_base = self.evaluate_walk_forward(training_df, apply_grid_blending=False)
         actuals = eval_base.get("actuals", np.array([]))
         if len(actuals) == 0:
             return {}
@@ -853,7 +853,7 @@ class ModelEvaluator:
             ])
             ridge_pipe.fit(X_train, y_train)
 
-            promoted = self.model_cfg.get("model_selection", {}).get("promoted_ensemble", {})
+            promoted = self.config.get("model_selection", {}).get("promoted_ensemble", {})
             p_rf = float(promoted.get("rf_weight", 0.40))
             p_xgb = float(promoted.get("xgb_weight", 0.30))
             p_ridge = float(promoted.get("ridge_weight", 0.30))

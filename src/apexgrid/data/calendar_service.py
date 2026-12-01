@@ -28,11 +28,6 @@ class CalendarRetrievalError(Exception):
     pass
 
 
-class CalendarEmptyError(CalendarRetrievalError):
-    """Raised when FastF1 returns an empty schedule or no championship rounds."""
-    pass
-
-
 @dataclass
 class CalendarEvent:
     """Normalized representation of a single Grand Prix event in an F1 championship season."""
@@ -216,8 +211,10 @@ class CalendarService:
                     s_name = str(row[s_col]).strip()
                     if s_name:
                         session_names.append(s_name)
-                        date_col = f"Session{i}DateUtc" if f"Session{i}DateUtc" in row else f"Session{i}Date"
-                        s_date = str(row.get(date_col, "")) if pd.notna(row.get(date_col)) else ""
+                        s_date = row.get(f"Session{i}DateUtc")
+                        if pd.isna(s_date) or not str(s_date).strip():
+                            s_date = row.get(f"Session{i}Date")
+                        s_date = str(s_date) if pd.notna(s_date) else ""
                         sessions_dict[s_name] = s_date
 
             # Sprint format detection

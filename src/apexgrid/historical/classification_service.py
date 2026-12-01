@@ -55,15 +55,19 @@ class HistoricalClassificationService:
             logger.warning(f"Error fetching race results for {year} Round {round_num}: {e}")
             return []
 
-        mrdata = response.get("MRData", {})
-        race_table = mrdata.get("RaceTable", {})
-        races = race_table.get("Races", [])
+        mrdata = response.get("MRData") if isinstance(response, dict) else None
+        mrdata = mrdata if isinstance(mrdata, dict) else {}
+        race_table = mrdata.get("RaceTable")
+        race_table = race_table if isinstance(race_table, dict) else {}
+        races = race_table.get("Races")
+        races = races if isinstance(races, list) else []
 
         if not races:
             return []
 
-        raw_results = races[0].get("Results", [])
-        if not raw_results:
+        race = races[0]
+        raw_results = race.get("Results") if isinstance(race, dict) else None
+        if not isinstance(raw_results, list) or not raw_results:
             return []
 
         return self._parse_race_results(raw_results)
@@ -95,13 +99,15 @@ class HistoricalClassificationService:
         seen_entries: Dict[int, set] = {}
 
         for race in races_raw:
+            if not isinstance(race, dict):
+                continue
             try:
                 round_int = int(race.get("round", 0))
             except (ValueError, TypeError):
                 continue
 
-            results = race.get("Results", [])
-            if not results:
+            results = race.get("Results")
+            if not isinstance(results, list) or not results:
                 continue
 
             parsed_list = self._parse_race_results(results)
@@ -155,10 +161,15 @@ class HistoricalClassificationService:
             # Preserve raw position text ("1", "15", "R", "D", "W", etc.)
             position_text = str(item.get("positionText") or pos_raw or "")
 
-            driver_info = item.get("Driver") or {}
-            driver_id = str(driver_info.get("driverId") or "unknown")
+            driver_info = item.get("Driver")
+            driver_info = driver_info if isinstance(driver_info, dict) else {}
+            driver_id = str(driver_info.get("driverId") or "").strip()
+            if not driver_id or driver_id.lower() in ("nan", "none", "null"):
+                driver_id = "unknown"
             given_name = driver_info.get("givenName")
             family_name = driver_info.get("familyName")
+            given_name = given_name if given_name and str(given_name).lower() not in ("nan", "none") else None
+            family_name = family_name if family_name and str(family_name).lower() not in ("nan", "none") else None
             if given_name and family_name:
                 driver_name = f"{given_name} {family_name}"
             elif family_name:
@@ -168,9 +179,12 @@ class HistoricalClassificationService:
 
             driver_number = item.get("number") or driver_info.get("permanentNumber")
 
-            constructor_info = item.get("Constructor") or {}
+            constructor_info = item.get("Constructor")
+            constructor_info = constructor_info if isinstance(constructor_info, dict) else {}
             constructor_id = str(constructor_info.get("constructorId") or "unknown")
             constructor_name = constructor_info.get("name") or constructor_id
+            if str(constructor_name).lower() in ("nan", "none", "null"):
+                constructor_name = constructor_id
 
             # Grid position interpretation
             raw_grid = item.get("grid")
@@ -181,7 +195,8 @@ class HistoricalClassificationService:
             positions_gained = calculate_positions_gained(parsed_grid_pos, pos_int)
 
             # Time / Gap
-            time_info = item.get("Time") or {}
+            time_info = item.get("Time")
+            time_info = time_info if isinstance(time_info, dict) else {}
             race_time_or_gap = time_info.get("time")
 
             # Laps completed
@@ -200,7 +215,8 @@ class HistoricalClassificationService:
             status = str(item.get("status") or "Unknown")
 
             # Fastest Lap (available from 2004 onwards)
-            fastest_lap_info = item.get("FastestLap") or {}
+            fastest_lap_info = item.get("FastestLap")
+            fastest_lap_info = fastest_lap_info if isinstance(fastest_lap_info, dict) else {}
             fl_rank = None
             if "rank" in fastest_lap_info:
                 try:

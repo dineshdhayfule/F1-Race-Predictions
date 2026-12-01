@@ -25,6 +25,7 @@ from apexgrid.features.weekend_features import (
 )
 from apexgrid.models.train import create_feature_imputer
 from apexgrid.utils.driver_mapping import normalize_driver_series
+from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
 
@@ -72,7 +73,7 @@ class QualifyingPredictor:
     ) -> Dict[str, Any]:
         """Predicts Race Qualifying outcome when qualifying has not yet occurred."""
         year = year or get_active_season()
-        track_key_clean = track_key.lower().strip()
+        track_key_clean = resolve_circuit_key(track_key) or track_key.lower().strip()
         tracks = self.tracks_config.get("tracks", {})
         default_track_info = {
             "display_name": track_key_clean.replace("_", " ").title(),
@@ -123,6 +124,7 @@ class QualifyingPredictor:
                 "The qualifying prediction pipeline requires at least 1 completed round."
             )
         races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
+        qualis_df = qualis_df if qualis_df is not None else pd.DataFrame()
         sessions_by_round = self.data_loader.load_all_practice_sessions(year, train_rounds)
 
         train_features = self.feature_engineer.build_training_dataset(
@@ -132,6 +134,9 @@ class QualifyingPredictor:
             train_rounds=train_rounds,
             stage=stage,
         )
+        for col in self.QUALI_FEATURE_COLS:
+            if col not in train_features.columns:
+                train_features[col] = np.nan
 
         fallback_grid_pos = float(self.feature_engineer.expected_grid_size)
         quali_target_map = {}
@@ -164,6 +169,7 @@ class QualifyingPredictor:
             round_num=target_round,
             historical_rounds=tracks,
         )
+        weekend_sessions = weekend_sessions or {}
 
         from apexgrid.data.roster_resolver import RosterResolver
         expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
@@ -188,7 +194,9 @@ class QualifyingPredictor:
         if races_df is None or races_df.empty:
             raise MissingSessionTelemetryError(year=year, round_num=target_round)
 
-        dform, tform = build_season_form(target_round, races_df, qualis_df, alpha=0.3)
+        dform, tform = build_season_form(
+            target_round, races_df, qualis_df, alpha=self.feature_engineer.ewma_alpha
+        )
         tm_h2h = compute_rolling_teammate_h2h(
             races_df[races_df["Round"] < target_round],
             driver_teams_df,
@@ -229,6 +237,9 @@ class QualifyingPredictor:
             })
 
         target_df = apply_stage_feature_mask(pd.DataFrame(target_rows), stage)
+        for col in self.QUALI_FEATURE_COLS:
+            if col not in target_df.columns:
+                target_df[col] = np.nan
         if target_df.empty:
             raise ValueError(
                 f"Cannot generate provisional qualifying prediction for {track_name} {year} "
@@ -351,7 +362,11 @@ class QualifyingPredictor:
         rng = np.random.default_rng(seed)
         n_sims = int(self.model_config.get("monte_carlo", {}).get("default_simulations", 10000))
         n_drivers = len(target_df)
-        sigma_safe = max(1.5, float(sigma))
+        sigma_safe = float(sigma)
+        if not np.isfinite(sigma_safe):
+            sigma_safe = float(self.model_config.get("monte_carlo", {}).get("fallback_sigma", 2.85))
+        sigma_safe = max(1.5, sigma_safe)
+        sigma = sigma_safe
         sim_scores = scores[None, :] + rng.normal(0.0, sigma_safe, size=(n_sims, n_drivers))
         sim_ranks = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
 

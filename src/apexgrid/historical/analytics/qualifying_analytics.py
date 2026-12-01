@@ -13,7 +13,7 @@ Enforces:
 from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
 
-from apexgrid.historical.api_client import HistoricalAPIClient
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
 from apexgrid.historical.grid_service import HistoricalGridService
 from apexgrid.historical.analytics.models import QualifyingAnalyticsSummary
@@ -50,7 +50,9 @@ class QualifyingAnalyticsService:
         Returns:
             Optional[QualifyingAnalyticsSummary]: Qualifying statistics or None if unavailable.
         """
-        driver_clean = driver_id.strip().lower()
+        driver_clean = str(driver_id or "").strip().lower()
+        if not driver_clean or driver_clean == "nan":
+            return None
 
         # If season is specified and < 1994, return summary with explicit unavailable note
         if season is not None and season < 1994:
@@ -72,7 +74,11 @@ class QualifyingAnalyticsService:
 
         # Retrieve qualifying results
         if season is not None:
-            season_quali = self.qualifying_service.get_season_qualifying(season)
+            try:
+                season_quali = self.qualifying_service.get_season_qualifying(season)
+            except HistoricalAPIError as exc:
+                logger.warning("Qualifying data unavailable for season %s: %s", season, exc)
+                return None
             season_grids = self.grid_service.get_season_starting_grids(season)
             rounds_to_process = [(season, rnd, q_entries) for rnd, q_entries in season_quali.items()]
         else:
@@ -92,12 +98,15 @@ class QualifyingAnalyticsService:
             rounds_to_process = []
             season_grids = {}
             for race in races_raw:
+                if not isinstance(race, dict):
+                    continue
                 try:
                     s_int = int(race.get("season", 0))
                     r_int = int(race.get("round", 0))
                 except (ValueError, TypeError):
                     continue
-                q_list = race.get("QualifyingResults", [])
+                q_list = race.get("QualifyingResults")
+                q_list = q_list if isinstance(q_list, list) else []
                 if q_list:
                     parsed_entries = self.qualifying_service._parse_qualifying_results(q_list, s_int)
                     rounds_to_process.append((s_int, r_int, parsed_entries))
@@ -163,6 +172,10 @@ class QualifyingAnalyticsService:
         coverage_limitations = []
         if season is None or season < 1994:
             coverage_limitations.append("Provider dataset records qualifying sessions starting from the 1994 championship season onward.")
+        if season is None:
+            coverage_limitations.append(
+                "Career qualifying-to-grid deltas are not calculated; historical grids are loaded only for a specific season."
+            )
 
         return QualifyingAnalyticsSummary(
             driver_id=driver_clean,

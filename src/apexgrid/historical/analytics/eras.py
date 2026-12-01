@@ -14,12 +14,6 @@ Compares Formula 1's eight major technical and regulatory eras across 1950–202
 
 from typing import Optional, List, Dict, Any
 
-from apexgrid.historical.api_client import HistoricalAPIClient
-from apexgrid.utils.logging_utils import get_logger
-
-logger = get_logger("historical_eras")
-
-
 class EraAnalyticsService:
     """Provides macro-metric comparisons across technical eras from 1950 to 2026."""
 
@@ -130,7 +124,7 @@ class EraAnalyticsService:
         },
     ]
 
-    def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
+    def __init__(self, api_client=None):
         pass
 
     def get_era_overview(self) -> List[Dict[str, Any]]:
@@ -139,6 +133,8 @@ class EraAnalyticsService:
 
     def compare_two_eras(self, era1_id: str, era2_id: str) -> Optional[Dict[str, Any]]:
         """Direct head-to-head metrics comparison between two technical eras."""
+        if not isinstance(era1_id, str) or not isinstance(era2_id, str):
+            return None
         e1 = next((e for e in self.CANONICAL_ERAS if e["id"] == era1_id.lower().strip()), None)
         e2 = next((e for e in self.CANONICAL_ERAS if e["id"] == era2_id.lower().strip()), None)
         if not e1 or not e2:

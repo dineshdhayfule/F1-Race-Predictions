@@ -275,7 +275,7 @@ class DataManager:
             for root, _, files in os.walk(raw_root):
                 for f in files:
                     p = Path(root) / f
-                    if year is not None and f"{year}" not in p.as_posix():
+                    if year is not None and not re.search(rf"(?<!\d){year}(?!\d)", str(p)):
                         continue
 
                     prot, _ = self.is_protected(p, include_historical=include_historical)
@@ -286,13 +286,13 @@ class DataManager:
                     if "grids" in p.parts:
                         if "grids" in selected_cats:
                             classified["grids"].append(p)
-                    elif any(s in f_lower for s in ["_fp1", "_fp2", "_fp3", "practice"]):
+                    elif any(s in f_lower for s in ["fp1", "fp2", "fp3", "practice"]):
                         if "practice" in selected_cats:
                             classified["practice"].append(p)
                     elif any(s in f_lower for s in ["qualifying", "shootout", "quali"]):
                         if "qualifying" in selected_cats:
                             classified["qualifying"].append(p)
-                    elif any(s in f_lower for s in ["race", "_sprint"]):
+                    elif any(s in f_lower for s in ["race", "sprint"]):
                         if "race" in selected_cats:
                             classified["race"].append(p)
 
@@ -301,6 +301,8 @@ class DataManager:
             for root, _, files in os.walk(proc_root):
                 for f in files:
                     p = Path(root) / f
+                    if year is not None and not re.search(rf"(?<!\d){year}(?!\d)", str(p)):
+                        continue
                     prot, _ = self.is_protected(p, include_historical=include_historical)
                     if not prot:
                         classified["processed"].append(p)

@@ -193,6 +193,10 @@ class RacePredictionPipeline:
         self.simulator.enable_race_control = active_caps.get("race_control_model", False)
         self.simulator.enable_weather = active_caps.get("weather_aware_prediction", False)
         self.simulator.enable_pit_strategy = active_caps.get("pit_strategy_simulator", False)
+        self.feature_engineer.enable_race_pace = active_caps.get("race_pace_intelligence", True)
+        self.feature_engineer.enable_tire_degradation = active_caps.get("tire_degradation_modeling", False)
+        self.feature_engineer.enable_pit_strategy = active_caps.get("pit_strategy_simulator", False)
+        self.feature_engineer.enable_weather = active_caps.get("weather_aware_prediction", False)
 
         year = year or get_active_season()
         canon_key = resolve_circuit_key(track_key)
@@ -270,6 +274,7 @@ class RacePredictionPipeline:
             if target_round <= 1 or not train_rounds:
                 raise MissingSessionTelemetryError(year=year, round_num=target_round)
             races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
+            qualis_df = qualis_df if qualis_df is not None else pd.DataFrame()
             if races_df is None or races_df.empty:
                 raise MissingSessionTelemetryError(year=year, round_num=target_round)
             sessions_by_round = self.data_loader.load_all_practice_sessions(year, train_rounds)

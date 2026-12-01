@@ -62,7 +62,7 @@ class Predictor:
         self,
         target_df: pd.DataFrame,
         imputer: SimpleImputer,
-        rf_model: RandomForestRegressor,
+        rf_model: Optional[RandomForestRegressor],
         xgb_model: Optional[xgb.XGBRegressor] = None,
         rf_weight: Optional[float] = None,
         xgb_weight: Optional[float] = None,
@@ -110,7 +110,7 @@ class Predictor:
         """
         target_df = target_df.copy()
         sel_cfg = self.config.get("model_selection", {})
-        mode = (model_mode or sel_cfg.get("mode", "fixed_ensemble")).lower().strip()
+        mode = str(model_mode or sel_cfg.get("mode", "fixed_ensemble")).lower().strip()
 
         for col in self.feature_cols:
             if col not in target_df.columns:
@@ -138,8 +138,11 @@ class Predictor:
                 w_xgb = 0.0
             if ridge_pred is None:
                 w_ridge = 0.0
+            w_rf = w_rf if np.isfinite(w_rf) and w_rf > 0 else 0.0
+            w_xgb = w_xgb if np.isfinite(w_xgb) and w_xgb > 0 else 0.0
+            w_ridge = w_ridge if np.isfinite(w_ridge) and w_ridge > 0 else 0.0
             total_w = w_rf + w_xgb + w_ridge
-            if total_w <= 1e-9:
+            if total_w <= 0:
                 if rf_pred is not None:
                     logger.warning("Ensemble weights sum to 0 or active models missing; falling back to RF prediction.")
                     ml_pred = rf_pred
@@ -160,16 +163,28 @@ class Predictor:
             if xgb_pred is None:
                 raise ValueError(f"Requested model mode '{mode}' but xgb_model is None.")
             ml_pred = xgb_pred
+        elif mode == "hybrid":
+            if rf_pred is None or xgb_pred is None:
+                missing = "rf_model" if rf_pred is None else "xgb_model"
+                raise ValueError(f"Requested model mode 'hybrid' but {missing} is None.")
+            w_rf = float(sel_cfg.get("fixed_rf_weight", 0.60))
+            w_xgb = float(sel_cfg.get("fixed_xgb_weight", 0.40))
+            w_rf = w_rf if np.isfinite(w_rf) and w_rf > 0 else 0.0
+            w_xgb = w_xgb if np.isfinite(w_xgb) and w_xgb > 0 else 0.0
+            total_w = w_rf + w_xgb
+            if total_w <= 0:
+                raise ValueError("Hybrid model weights must have a finite positive sum.")
+            ml_pred = (w_rf / total_w) * rf_pred + (w_xgb / total_w) * xgb_pred
         elif rf_weight is not None and xgb_weight is not None:
             try:
                 w_rf = float(rf_weight)
                 w_xgb = float(xgb_weight)
                 w_ridge = float(ridge_weight) if ridge_weight is not None else 0.0
-                if np.isnan(w_rf) or w_rf < 0:
+                if not np.isfinite(w_rf) or w_rf < 0:
                     w_rf = 0.0
-                if np.isnan(w_xgb) or w_xgb < 0:
+                if not np.isfinite(w_xgb) or w_xgb < 0:
                     w_xgb = 0.0
-                if np.isnan(w_ridge) or w_ridge < 0:
+                if not np.isfinite(w_ridge) or w_ridge < 0:
                     w_ridge = 0.0
             except (ValueError, TypeError):
                 w_rf, w_xgb, w_ridge = 0.60, 0.40, 0.0
@@ -181,7 +196,7 @@ class Predictor:
             if ridge_pred is None:
                 w_ridge = 0.0
             total_w = w_rf + w_xgb + w_ridge
-            if total_w <= 1e-6:
+            if total_w <= 0:
                 if rf_pred is not None:
                     logger.warning("Deterministic weights sum to 0 or models missing; falling back to RF prediction")
                     ml_pred = rf_pred
@@ -197,8 +212,10 @@ class Predictor:
         elif mode == "fixed_ensemble":
             w_rf = float(sel_cfg.get("fixed_rf_weight", 0.6)) if rf_pred is not None else 0.0
             w_xgb = float(sel_cfg.get("fixed_xgb_weight", 0.4)) if xgb_pred is not None else 0.0
+            w_rf = w_rf if np.isfinite(w_rf) and w_rf > 0 else 0.0
+            w_xgb = w_xgb if np.isfinite(w_xgb) and w_xgb > 0 else 0.0
             tot_w = w_rf + w_xgb
-            if tot_w > 1e-6:
+            if tot_w > 0:
                 ml_pred = ((w_rf / tot_w) * rf_pred if rf_pred is not None else 0.0) + ((w_xgb / tot_w) * xgb_pred if xgb_pred is not None else 0.0)
             elif rf_pred is not None:
                 ml_pred = rf_pred
@@ -207,8 +224,10 @@ class Predictor:
         else:
             w_rf = float(self.ens_cfg.get("rf_weight", 1.0)) if rf_pred is not None else 0.0
             w_xgb = float(self.ens_cfg.get("xgb_weight", 0.0)) if xgb_pred is not None else 0.0
+            w_rf = w_rf if np.isfinite(w_rf) and w_rf > 0 else 0.0
+            w_xgb = w_xgb if np.isfinite(w_xgb) and w_xgb > 0 else 0.0
             tot_w = w_rf + w_xgb
-            if tot_w > 1e-6 and w_xgb > 0 and xgb_pred is not None:
+            if tot_w > 0 and w_xgb > 0 and xgb_pred is not None:
                 ml_pred = ((w_rf / tot_w) * rf_pred if rf_pred is not None else 0.0) + (w_xgb / tot_w) * xgb_pred
             elif rf_pred is not None:
                 ml_pred = rf_pred
@@ -307,7 +326,7 @@ def calculate_analytical_weekend_score(
     target_df : pd.DataFrame
         DataFrame of target race drivers with weekend features.
     stage : str
-        Prediction stage cutoff (e.g. 'pre_fp1', 'after_fp1', 'after_fp2', 'after_fp3', 'after_qualifying').
+        Prediction stage cutoff, including sprint qualifying/race cutoffs.
     circuit_type : str
         Type of circuit ('street', 'permanent', 'temporary').
 
@@ -390,11 +409,21 @@ def calculate_analytical_weekend_score(
         if "sprint_pos_delta" in target_df.columns
         else None
     )
-    if sprint_fin is not None and sprint_fin.notna().any():
+    if stage_clean == "after_sprint_qualifying":
+        sprint_quali = (
+            pd.to_numeric(target_df["sprint_quali_pos"], errors="coerce")
+            if "sprint_quali_pos" in target_df.columns
+            else None
+        )
+        if sprint_quali is not None and sprint_quali.notna().any():
+            sprint_score = sprint_quali.fillna(base_pace)
+            base_pace = 0.75 * base_pace + 0.25 * sprint_score
+    elif sprint_fin is not None and sprint_fin.notna().any():
         if stage_clean == "after_sprint_race":
             delta_val = sprint_delta.fillna(0.0) if sprint_delta is not None else 0.0
             sprint_score = sprint_fin.fillna(base_pace) - 0.20 * np.clip(delta_val, -5.0, 5.0)
             base_pace = 0.40 * sprint_score + 0.40 * base_pace + 0.20 * base_pace.rank()
+
         elif stage_clean in ["after_qualifying", "before_race", "post_race"]:
             # On Sprint weekends, persist live Sprint Race finishing order into base pace
             valid_sprint = sprint_fin.fillna(base_pace)

@@ -1401,7 +1401,8 @@ class InteractiveMenu:
             raw_pos = r.get("PredictedPosition")
             pos = int(raw_pos) if pd.notna(raw_pos) else str(r.get("StartingGridStatus", "-"))
             drv = r["Abbreviation"]
-            team = r["TeamName"][:20]
+            team_value = r.get("TeamName")
+            team = "" if pd.isna(team_value) else str(team_value)[:20]
             grid_raw = r.get("ActualStartingGrid")
             prov_raw = r.get("provisional_grid_position")
             raw_pit = r.get("is_pit_lane_start", 0)
@@ -1813,6 +1814,8 @@ class InteractiveMenu:
         print_header("Collect Entire Season (FastF1)")
         default = datetime.now().year
         year = prompt_int("Enter Season Year", min_val=1950, max_val=default, default=default)
+        if year is None:
+            return
         session_mode = self._prompt_session_collection_mode()
         force = prompt_confirm("Force redownload of existing session files?", default=False)
         mode_label = "Full Weekend (Practice, Quali & Race)" if session_mode == "full" else (
@@ -1837,6 +1840,8 @@ class InteractiveMenu:
 
         default = datetime.now().year
         year = prompt_int("Enter Year", min_val=1950, max_val=default, default=default)
+        if year is None:
+            return
         session_mode = self._prompt_session_collection_mode()
         force = prompt_confirm("Force refresh cache?", default=False)
         mode_label = "Full Weekend (Practice, Quali & Race)" if session_mode == "full" else (
@@ -1856,6 +1861,8 @@ class InteractiveMenu:
         print_header("Collect Season Rounds (FastF1)")
         default = datetime.now().year
         year = prompt_int("Enter Year", min_val=1950, max_val=default, default=default)
+        if year is None:
+            return
         rounds_str = prompt_str("Enter round numbers separated by space (or 'all' for entire season)", default="all")
         if rounds_str.strip().lower() in ("all", "*", ""):
             r_list = None
@@ -2161,13 +2168,14 @@ class InteractiveMenu:
             nav = self._display_round_session_availability(ev, year)
             if nav == "main_menu":
                 return "main_menu"
-            # If nav == "another_circuit", loop re-displays the circuit list for the same year
+            # "back" and "another_circuit" both return to the circuit list for this year.
 
     def _display_round_session_availability(self, ev: Any, year: int) -> str:
         """
         Step 3: Displays session availability for the selected event in chronological order.
         Displays summary counts: Available, Missing, Future.
-        Returns 'another_circuit' to select another circuit, or 'main_menu' to return to menu.
+        Returns 'back' to the circuit list, 'another_circuit' to select another event,
+        or 'main_menu' to return to the menu.
         """
         clear_screen()
         print_banner(season=year)
@@ -2264,7 +2272,7 @@ class InteractiveMenu:
 
         choice = prompt_choice("Select option", ["1", "0"], default="1")
         if choice == "0":
-            return "another_circuit"
+            return "back"
         return "another_circuit"
 
     def _check_session_dataset_availability(
@@ -2911,6 +2919,8 @@ class InteractiveMenu:
         if scope == "2":
             default = datetime.now().year
             year_filter = prompt_int("Enter season year to clean cache for", min_val=2015, max_val=default, default=default)
+            if year_filter is None:
+                return
 
         cache_files = self.data_manager.discover_cache_data(year=year_filter)
         op_label = f"Delete Cached Data ({year_filter if year_filter else 'All Seasons'})"
@@ -3071,6 +3081,8 @@ class InteractiveMenu:
 
         default = datetime.now().year
         year = prompt_int("Enter championship season year", min_val=2015, max_val=default, default=default)
+        if year is None:
+            return
 
         # List circuits
         circuits = []

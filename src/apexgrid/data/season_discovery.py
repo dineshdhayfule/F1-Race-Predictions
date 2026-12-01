@@ -97,7 +97,10 @@ class SeasonDiscovery:
         quali_files = {
             int(p.stem.split("_")[2]): p
             for p in valid_files
-            if "_qualifying" in p.stem and len(p.stem.split("_")) >= 3 and p.stem.split("_")[2].isdigit()
+            if p.stem.endswith("_qualifying")
+            and not p.stem.endswith("_sprint_qualifying")
+            and len(p.stem.split("_")) >= 3
+            and p.stem.split("_")[2].isdigit()
         }
 
         completed_rounds = sorted(list(set(race_files.keys()) & set(quali_files.keys())))

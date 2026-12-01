@@ -1,6 +1,11 @@
+import json
+from pathlib import Path
+
 import pandas as pd
+import pytest
 
 from apexgrid.features.build_features import FeatureEngineer
+from apexgrid.features.weather_features import WeatherModel
 from apexgrid.features.tire_degradation import TIRE_FEATURE_COLUMNS, build_tire_degradation_features
 
 
@@ -74,3 +79,100 @@ def test_training_and_target_builders_tolerate_disabled_empty_subsystems():
 
     assert training["Abbreviation"].tolist() == ["VER", "HAM"]
     assert target["Abbreviation"].tolist() == ["VER", "HAM"]
+
+
+def test_weather_features_use_weekend_sessions_and_respect_pre_fp1_mask():
+    races = _race_data()
+    qualis = races[["Abbreviation", "TeamName", "Position"]].assign(Round=1)
+    weather = pd.DataFrame({
+        "AirTemp": [35.0],
+        "TrackTemp": [48.0],
+        "Humidity": [30.0],
+        "WindSpeed": [7.0],
+        "Rainfall": [False],
+    })
+    engineer = FeatureEngineer(
+        expected_grid_size=2,
+        capabilities={"weather_aware_prediction": True},
+    )
+
+    training = engineer.build_training_dataset(
+        races, qualis, {1: {"fp1": weather}}, [1], stage="after_fp1"
+    )
+    assert training["weather_confidence"].eq(0.85).all()
+
+    model = WeatherModel()
+    pre_fp1 = model.build_weather_features_for_stage(
+        ["VER"], "australia", [weather], stage="pre_fp1"
+    )
+    after_fp1 = model.build_weather_features_for_stage(
+        ["VER"], "australia", [weather], stage="after_fp1"
+    )
+    assert pre_fp1["weather_confidence"].iloc[0] == 0.30
+    assert after_fp1["weather_confidence"].iloc[0] == 0.85
+
+
+def test_track_lap_count_is_loaded_from_configuration():
+    assert FeatureEngineer._get_track_total_laps("spa") == 44
+
+
+def test_target_weather_uses_stage_filtered_sessions_and_respects_disabled_race_pace(monkeypatch):
+    observed_sessions = []
+
+    def capture_weather(drivers, circuit_key=None, session_weather_list=None, stage="after_qualifying"):
+        observed_sessions.extend(session_weather_list or [])
+        return pd.DataFrame({
+            "Abbreviation": drivers,
+            "weather_confidence": [0.85] * len(drivers),
+        })
+
+    monkeypatch.setattr(
+        "apexgrid.features.build_features.build_weather_features", capture_weather
+    )
+    monkeypatch.setattr(
+        "apexgrid.features.build_features.build_race_pace_features",
+        lambda *args, **kwargs: pytest.fail("race-pace features should be disabled"),
+    )
+    fp1 = pd.DataFrame({"AirTemp": [20.0]})
+    fp2 = pd.DataFrame({"AirTemp": [35.0]})
+    grid = pd.DataFrame([
+        {
+            "Abbreviation": driver,
+            "TeamName": team,
+            "ActualStartingGrid": position,
+            "simulation_start_rank": position,
+            "GridPosition": position,
+            "is_pit_lane_start": 0,
+            "StartingGridStatus": "CLASSIFIED",
+        }
+        for driver, team, position in (("VER", "Team A", 1), ("HAM", "Team B", 2))
+    ])
+    engineer = FeatureEngineer(
+        expected_grid_size=2,
+        capabilities={
+            "race_pace_intelligence": False,
+            "weather_aware_prediction": True,
+        },
+    )
+
+    target = engineer.build_target_dataset(
+        target_round=2,
+        track_name="Test GP",
+        quali_df=None,
+        practice_sessions={"fp1": fp1, "fp2": fp2},
+        starting_grid_df=grid,
+        stage="after_fp1",
+        expected_grid_size=2,
+        weekend_only=True,
+    )
+
+    assert len(observed_sessions) == 1
+    assert observed_sessions[0] is fp1
+    assert target["weather_confidence"].eq(0.85).all()
+
+
+def test_track_lap_counts_and_2026_rounds_are_configured():
+    config_path = Path(__file__).resolve().parents[1] / "src" / "apexgrid" / "config" / "tracks.json"
+    tracks = json.loads(config_path.read_text(encoding="utf-8"))["tracks"]
+    assert all(isinstance(track.get("laps"), int) and track["laps"] > 0 for track in tracks.values())
+    assert tracks["miami"]["round_2026"] != tracks["bahrain"]["round_2026"]

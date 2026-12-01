@@ -3,6 +3,7 @@ import pandas as pd
 
 from apexgrid.features.race_pace import build_race_pace_features
 from apexgrid.features.tire_degradation import estimate_stint_degradation_slope
+from apexgrid.features.weekend_features import build_practice_features
 from apexgrid.simulation.strategy_simulator import PitStrategySimulator
 
 
@@ -41,6 +42,33 @@ def test_tire_degradation_is_bounded():
     slope, r2 = estimate_stint_degradation_slope(laps)
     assert 0.005 <= slope <= 0.40
     assert 0.0 <= r2 <= 1.0
+
+
+def test_tire_degradation_coerces_non_numeric_tyre_age():
+    laps = [80.0, 80.1, 80.2, 80.3]
+    tyre_age = ["1", "2", "bad", "4"]
+    slope, r2 = estimate_stint_degradation_slope(laps, tyre_age)
+    assert np.isfinite(slope)
+    assert np.isfinite(r2)
+
+
+def test_deleted_string_laps_are_excluded_and_missing_sessions_are_safe():
+    practice = build_practice_features(None, ["VER"])
+    assert practice.loc[0, "practice_laps"] == 0
+
+    deleted_laps = pd.DataFrame([
+        {
+            "Driver": "VER",
+            "LapNumber": lap,
+            "LapTimeSeconds": 82.0 + lap / 10,
+            "Stint": 1,
+            "Deleted": "True",
+            "Compound": "MEDIUM",
+        }
+        for lap in range(1, 7)
+    ])
+    features = build_race_pace_features({"fp2": deleted_laps}, ["VER"])
+    assert pd.isna(features.loc[0, "long_run_pace_rank"])
 
 
 def test_pit_strategy_respects_two_dry_compounds():

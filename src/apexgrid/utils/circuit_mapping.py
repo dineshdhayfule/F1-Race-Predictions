@@ -118,7 +118,6 @@ def resolve_circuit_key(
     for k, info in tracks_cfg.items():
         disp_name = str(info.get("display_name", "")).lower().strip()
         circ_name = str(info.get("circuit_name", "")).lower().strip()
-        country_name = str(info.get("country", "")).lower().strip()
 
         # Check exact display_name or slugified display_name
         if clean_spaces == disp_name or clean_key == disp_name.replace(" ", "_"):

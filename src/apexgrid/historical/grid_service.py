@@ -54,15 +54,19 @@ class HistoricalGridService:
             logger.warning(f"Error fetching starting grid for {year} Round {round_num}: {e}")
             return []
 
-        mrdata = response.get("MRData", {})
-        race_table = mrdata.get("RaceTable", {})
-        races = race_table.get("Races", [])
+        mrdata = response.get("MRData") if isinstance(response, dict) else None
+        mrdata = mrdata if isinstance(mrdata, dict) else {}
+        race_table = mrdata.get("RaceTable")
+        race_table = race_table if isinstance(race_table, dict) else {}
+        races = race_table.get("Races")
+        races = races if isinstance(races, list) else []
 
         if not races:
             return []
 
-        raw_results = races[0].get("Results", [])
-        if not raw_results:
+        race = races[0]
+        raw_results = race.get("Results") if isinstance(race, dict) else None
+        if not isinstance(raw_results, list) or not raw_results:
             return []
 
         return self._parse_starting_grid_entries(raw_results)
@@ -94,13 +98,15 @@ class HistoricalGridService:
         seen_entries: Dict[int, set] = {}
 
         for race in races_raw:
+            if not isinstance(race, dict):
+                continue
             try:
                 round_int = int(race.get("round", 0))
             except (ValueError, TypeError):
                 continue
 
-            results = race.get("Results", [])
-            if not results:
+            results = race.get("Results")
+            if not isinstance(results, list) or not results:
                 continue
 
             parsed_list = self._parse_starting_grid_entries(results)
@@ -136,10 +142,15 @@ class HistoricalGridService:
             # Interpret grid position safely without pit lane assumptions
             parsed_grid_pos, grid_status = interpret_grid_position(raw_grid)
 
-            driver_info = item.get("Driver") or {}
-            driver_id = str(driver_info.get("driverId") or "unknown")
+            driver_info = item.get("Driver")
+            driver_info = driver_info if isinstance(driver_info, dict) else {}
+            driver_id = str(driver_info.get("driverId") or "").strip()
+            if not driver_id or driver_id.lower() in ("nan", "none", "null"):
+                driver_id = "unknown"
             given_name = driver_info.get("givenName")
             family_name = driver_info.get("familyName")
+            given_name = given_name if given_name and str(given_name).lower() not in ("nan", "none", "null") else None
+            family_name = family_name if family_name and str(family_name).lower() not in ("nan", "none", "null") else None
             if given_name and family_name:
                 driver_name = f"{given_name} {family_name}"
             elif family_name:
@@ -147,8 +158,11 @@ class HistoricalGridService:
             else:
                 driver_name = driver_id
 
-            constructor_info = item.get("Constructor") or {}
+            constructor_info = item.get("Constructor")
+            constructor_info = constructor_info if isinstance(constructor_info, dict) else {}
             constructor_name = constructor_info.get("name") or str(constructor_info.get("constructorId") or "Unknown")
+            if str(constructor_name).lower() in ("nan", "none", "null"):
+                constructor_name = "Unknown"
 
             # Source notes: explicitly attribute to provider-supplied race classification data
             source_notes = "Jolpica provider-supplied race classifications starting grid attribute"

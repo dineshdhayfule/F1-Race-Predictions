@@ -1250,7 +1250,7 @@ class StartingGridRetriever:
 
         total_physical_cars = len(grouped_cars)
         max_grid_pos = max((int(k[1]) for k in grouped_cars if pd.notna(k[1]) and k[1] > 0), default=0)
-        next_pit_rank = max(total_physical_cars, max_grid_pos + 1)
+        next_pit_rank = max_grid_pos + 1
         physical_entries = []
         driver_participations = []
 

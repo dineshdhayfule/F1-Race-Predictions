@@ -32,6 +32,7 @@ def build_practice_features(
     pd.DataFrame
         DataFrame with practice timing, lap counts, rank, and percentage gaps.
     """
+    session_dfs = session_dfs or {}
     output = pd.DataFrame({"Abbreviation": list(drivers)})
 
     for session in ("fp1", "fp2", "fp3"):
@@ -72,7 +73,8 @@ def build_practice_features(
             df["LapTimeSeconds"] = pd.to_numeric(df[time_col], errors="coerce")
 
         if "Deleted" in df.columns:
-            df = df[df["Deleted"] != True]
+            deleted = df["Deleted"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
+            df = df.loc[~deleted]
 
         valid = df[df["LapTimeSeconds"] > 50].copy()
         if valid.empty:

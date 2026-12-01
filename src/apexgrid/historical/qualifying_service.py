@@ -53,15 +53,19 @@ class HistoricalQualifyingService:
             logger.warning(f"Error fetching qualifying for {year} Round {round_num}: {e}")
             return []
 
-        mrdata = response.get("MRData", {})
-        race_table = mrdata.get("RaceTable", {})
-        races = race_table.get("Races", [])
+        mrdata = response.get("MRData") if isinstance(response, dict) else None
+        mrdata = mrdata if isinstance(mrdata, dict) else {}
+        race_table = mrdata.get("RaceTable")
+        race_table = race_table if isinstance(race_table, dict) else {}
+        races = race_table.get("Races")
+        races = races if isinstance(races, list) else []
 
         if not races:
             return []
 
-        raw_results = races[0].get("QualifyingResults", [])
-        if not raw_results:
+        race = races[0]
+        raw_results = race.get("QualifyingResults") if isinstance(race, dict) else None
+        if not isinstance(raw_results, list) or not raw_results:
             return []
 
         return self._parse_qualifying_results(raw_results, year)
@@ -93,25 +97,31 @@ class HistoricalQualifyingService:
                     params={"limit": page_size, "offset": offset},
                     bypass_cache=bypass_cache,
                 )
-                mrdata = response.get("MRData", {})
+                mrdata = response.get("MRData") if isinstance(response, dict) else None
+                mrdata = mrdata if isinstance(mrdata, dict) else {}
                 try:
                     total = int(mrdata.get("total", 0))
                 except (ValueError, TypeError):
                     total = 0
 
-                race_table = mrdata.get("RaceTable", {})
-                races = race_table.get("Races", [])
+                race_table = mrdata.get("RaceTable")
+                race_table = race_table if isinstance(race_table, dict) else {}
+                races = race_table.get("Races")
+                races = races if isinstance(races, list) else []
                 if not races:
                     break
 
                 total_q_results_in_page = 0
                 for race in races:
+                    if not isinstance(race, dict):
+                        continue
                     try:
                         round_int = int(race.get("round", 0))
                     except (ValueError, TypeError):
                         continue
 
-                    q_results = race.get("QualifyingResults", [])
+                    q_results = race.get("QualifyingResults")
+                    q_results = q_results if isinstance(q_results, list) else []
                     total_q_results_in_page += len(q_results)
                     if q_results:
                         parsed = self._parse_qualifying_results(q_results, year)
@@ -119,8 +129,12 @@ class HistoricalQualifyingService:
                             season_results[round_int] = []
                         season_results[round_int].extend(parsed)
 
+                if total_q_results_in_page == 0:
+                    break
                 offset += total_q_results_in_page
-                if offset >= total or total_q_results_in_page == 0:
+                if total > 0 and offset >= total:
+                    break
+                if total <= 0 and total_q_results_in_page < page_size:
                     break
 
         except HistoricalAPIError:
@@ -143,7 +157,9 @@ class HistoricalQualifyingService:
         Each race item in the response contains exactly one qualifying entry for the driver,
         allowing Ergast MRData pagination to advance in homogeneous units without mismatch.
         """
-        clean_id = driver_id.strip().lower()
+        clean_id = str(driver_id or "").strip().lower()
+        if not clean_id or clean_id == "nan":
+            return []
         if season:
             endpoint = f"{season}/drivers/{clean_id}/qualifying"
         else:
@@ -187,10 +203,15 @@ class HistoricalQualifyingService:
             except (ValueError, TypeError):
                 continue
 
-            driver_info = item.get("Driver") or {}
-            driver_id = str(driver_info.get("driverId") or "unknown")
+            driver_info = item.get("Driver")
+            driver_info = driver_info if isinstance(driver_info, dict) else {}
+            driver_id = str(driver_info.get("driverId") or "").strip()
+            if not driver_id or driver_id.lower() in ("nan", "none", "null"):
+                driver_id = "unknown"
             given_name = driver_info.get("givenName")
             family_name = driver_info.get("familyName")
+            given_name = given_name if given_name and str(given_name).lower() not in ("nan", "none", "null") else None
+            family_name = family_name if family_name and str(family_name).lower() not in ("nan", "none", "null") else None
             if given_name and family_name:
                 driver_name = f"{given_name} {family_name}"
             elif family_name:
@@ -199,10 +220,17 @@ class HistoricalQualifyingService:
                 driver_name = driver_id
 
             driver_code = driver_info.get("code")
+            if not driver_code or str(driver_code).lower() in ("nan", "none", "null"):
+                driver_code = None
 
-            constructor_info = item.get("Constructor") or {}
-            constructor_id = str(constructor_info.get("constructorId") or "unknown")
-            constructor_name = constructor_info.get("name") or constructor_id
+            constructor_info = item.get("Constructor")
+            constructor_info = constructor_info if isinstance(constructor_info, dict) else {}
+            constructor_id = str(constructor_info.get("constructorId") or "").strip()
+            if not constructor_id or constructor_id.lower() in ("nan", "none", "null"):
+                constructor_id = "unknown"
+            constructor_name = constructor_info.get("name")
+            if not constructor_name or str(constructor_name).lower() in ("nan", "none", "null"):
+                constructor_name = constructor_id
 
             q1 = item.get("Q1")
             q2 = item.get("Q2")

@@ -321,9 +321,9 @@ class TestF05WalkForwardParity:
             "GridPosition": list(range(1, 11)) * 2,
             "ActualStartingGrid": list(range(1, 11)) * 2,
             "circuit_type": ["street"] * 20,
-            "feat1": np.linspace(1, 10, 20),
-            "feat2": np.linspace(10, 1, 20),
-            "ActualFinish": list(range(1, 11)) * 2,
+            "feat1": np.tile(np.arange(1, 11), 2) / 10.0,
+            "feat2": np.array([((i + 1) ** 2 + round_num) % 13 for round_num in (1, 2) for i in range(10)], dtype=float),
+            "ActualFinish": [((i * 3 + round_num) % 10) + 1 for round_num in (1, 2) for i in range(10)],
         })
 
         metrics = evaluator.evaluate_walk_forward(

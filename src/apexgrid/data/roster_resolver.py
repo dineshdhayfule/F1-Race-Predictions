@@ -299,15 +299,15 @@ class RosterResolver:
 
         # Determine sessions permissible at or before stage cutoff
         allowed = []
-        if stage in ["after_fp1", "after_fp2", "after_fp3", "after_sprint_qualifying", "after_sprint_race", "after_qualifying", "post_race"]:
+        if stage in ["after_fp1", "after_fp2", "after_fp3", "after_sprint_qualifying", "after_sprint_race", "after_qualifying", "before_race", "post_race"]:
             allowed.append("fp1")
-        if stage in ["after_fp2", "after_fp3", "after_qualifying", "post_race"]:
+        if stage in ["after_fp2", "after_fp3", "after_qualifying", "before_race", "post_race"]:
             allowed.append("fp2")
-        if stage in ["after_fp3", "after_qualifying", "post_race"]:
+        if stage in ["after_fp3", "after_qualifying", "before_race", "post_race"]:
             allowed.append("fp3")
-        if stage in ["after_sprint_qualifying", "after_sprint_race", "after_qualifying", "post_race"]:
+        if stage in ["after_sprint_qualifying", "after_sprint_race", "after_qualifying", "before_race", "post_race"]:
             allowed.append("sprint_qualifying")
-        if stage in ["after_sprint_race", "after_qualifying", "post_race"]:
+        if stage in ["after_sprint_race", "after_qualifying", "before_race", "post_race"]:
             allowed.append("sprint_race")
 
         session_extracted = {}

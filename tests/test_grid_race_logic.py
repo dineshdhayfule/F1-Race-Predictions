@@ -1,9 +1,11 @@
 import numpy as np
 import pandas as pd
+import pytest
 
-from apexgrid.features.grid_conversion import compute_grid_conversion_map
+from apexgrid.features.grid_conversion import compute_grid_conversion_map, get_conversion_features_for_grid
 from apexgrid.features.grid_features import apply_grid_penalties
 from apexgrid.features.season_features import classify_race_status, is_dnf, is_classified_finish
+from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 
 
@@ -49,6 +51,47 @@ def test_missing_status_uses_safe_fallback():
     df = pd.DataFrame([{"Abbreviation": "VER", "GridPosition": 1, "Position": 1}])
     converted = compute_grid_conversion_map(df, expected_grid_size=2)
     assert set(converted[1]) == {"expected_grid_finish", "grid_retention_prob"}
+
+
+def test_grid_conversion_handles_missing_grid_columns_and_values():
+    converted = compute_grid_conversion_map(
+        pd.DataFrame([{"Position": 1}]), expected_grid_size=2
+    )
+    assert converted[1]["expected_grid_finish"] == 1.0
+    missing_position = get_conversion_features_for_grid(None, converted, expected_grid_size=2)
+    assert missing_position == {
+        "expected_grid_finish": 1.5,
+        "grid_retention_prob": 0.5,
+    }
+
+
+def test_post_race_metrics_ignore_missing_expected_finish_and_dnf_probability():
+    simulated = pd.DataFrame([
+        {
+            "Abbreviation": "VER",
+            "ExpectedFinish": 1.0,
+            "PredictedPosition": 1,
+            "Top3Probability": 80.0,
+            "DNFProbability": np.nan,
+        },
+        {
+            "Abbreviation": "HAM",
+            "ExpectedFinish": np.nan,
+            "PredictedPosition": 2,
+            "Top3Probability": 20.0,
+            "DNFProbability": 90.0,
+        },
+    ])
+    actual = pd.DataFrame([
+        {"Abbreviation": "VER", "Position": 1, "Status": "Finished"},
+        {"Abbreviation": "HAM", "Position": np.nan, "Status": "Engine"},
+    ])
+
+    metrics = PostRaceEvaluator().evaluate(simulated, actual)
+
+    assert metrics["mae_expected"] == 0.0
+    assert metrics["dnf_brier_score"] == pytest.approx(0.01)
+    assert metrics["dnf_accuracy"] == 1.0
 
 
 def test_penalty_shifts_qualifying_grid_position():

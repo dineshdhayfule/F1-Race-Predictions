@@ -341,10 +341,6 @@ def cmd_predict(
 
     # Environmental & Strategy Panel
     if "RecommendedStrategy" in top_df.columns:
-        sim_meta = results.get("simulation_meta", {})
-        sc_p = sim_meta.get("p_safety_car", "N/A")
-        rain_p = sim_meta.get("rain_probability", "N/A")
-        strat_text = f"Safety Car Probability: [bold cyan]{sc_p}[/] | Rain Probability: [bold cyan]{rain_p}[/]\n"
         strat_table = Table(border_style="dim", header_style="bold cyan")
         strat_table.add_column("Driver")
         strat_table.add_column("Strategy")
@@ -352,11 +348,13 @@ def cmd_predict(
         strat_table.add_column("Delta to Alt", justify="right")
 
         for _, r in top_df.iterrows():
+            stops = pd.to_numeric(r.get("OptimalStops", 1), errors="coerce")
+            delta = pd.to_numeric(r.get("StrategyDeltaSec", 0.0), errors="coerce")
             strat_table.add_row(
                 r.get("Abbreviation", ""),
                 str(r.get("RecommendedStrategy", "1-Stop")),
-                str(int(r.get("OptimalStops", 1))),
-                f"{float(r.get('StrategyDeltaSec', 0.0)):.1f}s",
+                str(int(stops)) if pd.notna(stops) else "-",
+                f"{delta:.1f}s" if pd.notna(delta) else "-",
             )
         console.print(Panel(strat_table, title=f"[bold {TELEMETRY_CYAN}]Strategic & Environmental Intelligence[/]", border_style=TELEMETRY_CYAN))
 
@@ -415,7 +413,7 @@ def cmd_evaluate(
             raise typer.Exit(code=1)
 
     table = Table(
-        title=f"Chronological Walk-Forward Model Evaluation (Rounds 4–{target_round-1})",
+        title=f"Chronological Walk-Forward Model Evaluation (Rounds {train_rounds[0]}–{train_rounds[-1]})",
         border_style="dim",
         header_style=f"bold {TITANIUM_WHITE}",
     )
@@ -576,7 +574,7 @@ def cmd_clean(
     clean_all: bool = typer.Option(False, "--all", help="Delete all project-generated data"),
     include_historical: bool = typer.Option(False, "--include-historical", help="Opt-in to include historical training data"),
     preview: bool = typer.Option(False, "--preview", help="Dry run: preview files without deleting"),
-    force: bool = typer.Option(False, "--force", "-y", help="Bypass confirmation prompt"),
+    force: bool = typer.Option(False, "--force", "-f", help="Bypass confirmation prompt"),
     audit_log: bool = typer.Option(False, "--audit-log", help="Display recent deletion audit log"),
 ) -> None:
     """Safely manages project-generated storage cleanup with mandatory dry-run verification."""

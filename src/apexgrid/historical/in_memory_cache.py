@@ -26,6 +26,8 @@ class InMemoryTTLCache:
         """
         self._default_ttl = float(default_ttl_seconds)
         self._max_entries = int(max_entries)
+        if self._max_entries < 1:
+            raise ValueError("max_entries must be at least 1.")
         self._lock = threading.Lock()
         # Storage: key -> (value, expire_timestamp)
         self._cache: OrderedDict[str, Tuple[Any, float]] = OrderedDict()

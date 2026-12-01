@@ -94,6 +94,19 @@ def test_residual_sigma_floor():
     assert meta_sparse["calibrated_sigma"] == 1.2
 
 
+def test_non_finite_residual_sigma_and_dnf_rate_use_fallbacks():
+    simulator = MonteCarloSimulator(_config())
+    _, meta = simulator.simulate(
+        _target(),
+        np.arange(1.0, 23.0),
+        residuals=np.array([np.nan, np.inf, -np.inf]),
+        empirical_dnf_rate=np.nan,
+        n_simulations=100,
+    )
+    assert meta["calibrated_sigma"] == 2.85
+    assert meta["empirical_dnf_prob"] == 0.158
+
+
 def test_dnf_fallback_probability_is_configured():
     assert _config()["monte_carlo"]["fallback_dnf_prob"] == 0.158
 

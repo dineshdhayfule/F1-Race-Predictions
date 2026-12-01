@@ -8,12 +8,7 @@ Computes all-time Formula 1 milestones across 1950–2026:
 - Unwanted records (most starts without a win or podium).
 """
 
-from typing import Optional, List, Dict, Any
-
-from apexgrid.historical.api_client import HistoricalAPIClient
-from apexgrid.utils.logging_utils import get_logger
-
-logger = get_logger("historical_records")
+from typing import List, Dict, Any
 
 
 class AllTimeRecordsService:
@@ -140,7 +135,7 @@ class AllTimeRecordsService:
         ]
     }
 
-    def __init__(self, api_client: Optional[HistoricalAPIClient] = None):
+    def __init__(self, api_client=None):
         pass
 
     def get_all_time_wins(self, top_n: int = 20) -> List[Dict[str, Any]]:

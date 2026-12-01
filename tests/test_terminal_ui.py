@@ -1,7 +1,9 @@
+import io
 import os
 from unittest.mock import patch
 import pytest
 
+from apexgrid.cli import terminal_ui
 from apexgrid.cli.terminal_ui import (
     strip_ansi,
     get_terminal_width,
@@ -230,3 +232,23 @@ def test_podium_layout_switching(capsys):
         assert "VER" in out
         assert "NOR" in out
         assert "LEC" in out
+
+
+@pytest.mark.skipif(not terminal_ui.HAS_RICH, reason="Rich is not installed")
+def test_rich_podium_handles_missing_teams_and_probabilities(monkeypatch):
+    from rich.console import Console
+
+    monkeypatch.setattr(terminal_ui, "_supports_color", lambda: True)
+    for width in (90, 50):
+        rendered = io.StringIO()
+        monkeypatch.setattr(terminal_ui, "get_terminal_width", lambda width=width: width)
+        monkeypatch.setattr(terminal_ui, "get_console", lambda: Console(file=rendered))
+        terminal_ui.print_podium(
+            {"Abbreviation": "VER", "TeamName": None, "WinProbability": None, "Top3Probability": float("nan")},
+            {"Abbreviation": "NOR", "Team": float("nan"), "WinProbability": 25.0, "Top3Probability": 75.0},
+            {"Abbreviation": "LEC", "TeamName": "Ferrari", "WinProbability": 15.0, "Top3Probability": 60.0},
+        )
+        output = rendered.getvalue()
+        assert "VER" in output
+        assert "NOR" in output
+        assert "N/A" in output

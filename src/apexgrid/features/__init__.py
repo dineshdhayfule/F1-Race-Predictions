@@ -13,7 +13,6 @@ from apexgrid.features.season_features import (
     is_classified_finish,
 )
 from apexgrid.features.weekend_features import build_practice_features, build_qualifying_features
-from apexgrid.features.track_features import build_track_history_features
 from apexgrid.features.teammate_features import (
     compute_teammate_quali_gap,
     compute_teammate_grid_delta,
@@ -35,7 +34,6 @@ __all__ = [
     "is_classified_finish",
     "build_practice_features",
     "build_qualifying_features",
-    "build_track_history_features",
     "compute_teammate_quali_gap",
     "compute_teammate_grid_delta",
     "compute_rolling_teammate_h2h",

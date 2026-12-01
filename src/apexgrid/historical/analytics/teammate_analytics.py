@@ -12,7 +12,7 @@ Enforces:
 
 from typing import Optional, List, Tuple, Dict, Any
 
-from apexgrid.historical.api_client import HistoricalAPIClient
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
 from apexgrid.historical.analytics.models import TeammateComparisonStats
@@ -53,8 +53,10 @@ class TeammateAnalyticsService:
         Returns:
             Optional[TeammateComparisonStats]: Head-to-head statistics or None if not teammates.
         """
-        d1 = driver1_id.strip().lower()
-        d2 = driver2_id.strip().lower()
+        d1 = str(driver1_id or "").strip().lower()
+        d2 = str(driver2_id or "").strip().lower()
+        if not d1 or not d2 or d1 == "nan" or d2 == "nan":
+            return None
 
         # 1. Fetch race classifications for the season
         season_races = self.classification_service.get_season_classifications(season)
@@ -63,7 +65,16 @@ class TeammateAnalyticsService:
             return None
 
         # 2. Fetch qualifying results for the season (empty for pre-1994)
-        season_quali = self.qualifying_service.get_season_qualifying(season) if season >= 1994 else {}
+        qualifying_error = None
+        if season >= 1994:
+            try:
+                season_quali = self.qualifying_service.get_season_qualifying(season)
+            except HistoricalAPIError as exc:
+                logger.warning("Qualifying data unavailable for season %s: %s", season, exc)
+                season_quali = {}
+                qualifying_error = exc
+        else:
+            season_quali = {}
 
         # 3. Identify shared rounds
         matched_rounds = []
@@ -124,15 +135,34 @@ class TeammateAnalyticsService:
                 d2_podiums += 1
 
             # DNF check
-            e1_classified = e1.status == "Finished" or "+" in e1.status or (e1.position is not None and e1.position_text.isdigit())
-            e2_classified = e2.status == "Finished" or "+" in e2.status or (e2.position is not None and e2.position_text.isdigit())
-
             e1_status_lower = str(e1.status or "").strip().lower()
             e2_status_lower = str(e2.status or "").strip().lower()
-            non_dnf_tokens = ("did not start", "dns", "disqualified", "dsq", "withdrawn")
-            if not e1_classified and not any(tok in e1_status_lower for tok in non_dnf_tokens):
+            e1_position_text = str(e1.position_text or "").strip().upper()
+            e2_position_text = str(e2.position_text or "").strip().upper()
+            non_start_statuses = (
+                "did not start", "dns", "withdrew", "withdrawn", "not started",
+                "did not arrive", "did not qualify", "did not prequalify",
+                "failed to qualify", "failed to prequalify",
+            )
+            e1_non_starter = e1_position_text in ("W", "DNQ", "DNPQ", "DNA", "DNS", "F", "N") or any(token in e1_status_lower for token in non_start_statuses)
+            e2_non_starter = e2_position_text in ("W", "DNQ", "DNPQ", "DNA", "DNS", "F", "N") or any(token in e2_status_lower for token in non_start_statuses)
+            e1_disqualified = e1_position_text == "D" or e1_status_lower in ("disqualified", "excluded")
+            e2_disqualified = e2_position_text == "D" or e2_status_lower in ("disqualified", "excluded")
+            e1_running = e1_status_lower in ("finished", "lapped") or e1_status_lower.startswith("+")
+            e2_running = e2_status_lower in ("finished", "lapped") or e2_status_lower.startswith("+")
+            e1_classified = not e1_non_starter and not e1_disqualified and (
+                e1_running
+                or e1_position_text.isdigit() or (e1.position is not None and e1.position > 0)
+            )
+            e2_classified = not e2_non_starter and not e2_disqualified and (
+                e2_running
+                or e2_position_text.isdigit() or (e2.position is not None and e2.position > 0)
+            )
+            e1_retired = not e1_running and not e1_non_starter and not e1_disqualified
+            e2_retired = not e2_running and not e2_non_starter and not e2_disqualified
+            if e1_retired:
                 d1_dnfs += 1
-            if not e2_classified and not any(tok in e2_status_lower for tok in non_dnf_tokens):
+            if e2_retired:
                 d2_dnfs += 1
 
             # Race finish head-to-head
@@ -159,9 +189,13 @@ class TeammateAnalyticsService:
         if season < 1994:
             q_coverage_note = "Qualifying head-to-head unavailable for pre-1994 season (session results absent in provider data)."
             notes.append(q_coverage_note)
+        elif qualifying_error is not None:
+            q_coverage_note = "Qualifying head-to-head unavailable due to a provider/API error."
+            notes.append(q_coverage_note)
         else:
             for rnd, _, _ in matched_rounds:
                 q_entries = season_quali.get(rnd, [])
+                q_entries = q_entries if isinstance(q_entries, list) else []
                 q1_entry = next((q for q in q_entries if q.driver_id == d1), None)
                 q2_entry = next((q for q in q_entries if q.driver_id == d2), None)
 
