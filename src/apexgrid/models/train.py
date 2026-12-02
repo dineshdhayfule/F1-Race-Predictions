@@ -23,13 +23,17 @@ logger = get_logger("model_train")
 def prepare_pace_training_rows(training_df: pd.DataFrame) -> pd.DataFrame:
     """Return rows eligible for pace regression under the explicit status policy.
 
-    Real feature-engineered data carries ``PaceEligible`` derived from the
-    canonical race status classifier.  Legacy callers without that metadata
-    retain the historical behavior for compatibility.
+    Feature-engineered data carries ``PaceEligible`` derived from the canonical
+    race status classifier; callers must supply that or ``DNFTarget`` explicitly.
     """
-    if "PaceEligible" not in training_df.columns:
-        return training_df
-    return training_df[training_df["PaceEligible"].eq(1)].copy()
+    if "PaceEligible" in training_df.columns:
+        return training_df[training_df["PaceEligible"].eq(1)].copy()
+    if "DNFTarget" in training_df.columns:
+        return training_df[training_df["DNFTarget"].eq(0)].copy()
+    raise ValueError(
+        "Pace training requires an explicit PaceEligible or DNFTarget column; "
+        "race status cannot be inferred safely."
+    )
 
 
 def create_feature_imputer(strategy: str = "median") -> SimpleImputer:
@@ -40,8 +44,11 @@ def create_feature_imputer(strategy: str = "median") -> SimpleImputer:
     """
     try:
         return SimpleImputer(strategy=strategy, keep_empty_features=True)
-    except TypeError:
-        return SimpleImputer(strategy=strategy)
+    except TypeError as exc:
+        raise RuntimeError(
+            "The installed scikit-learn does not support keep_empty_features; "
+            "install scikit-learn>=1.2 to preserve feature dimensions."
+        ) from exc
 
 
 class ModelTrainer:

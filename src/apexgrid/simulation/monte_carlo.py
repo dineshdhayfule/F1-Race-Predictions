@@ -6,6 +6,7 @@ walk-forward out-of-fold residuals, empirical incident hazard rates, pit strateg
 circuit-specific race control (SC/VSC/Red Flag) disruptions, and weather effects.
 """
 
+from pathlib import Path
 from typing import Dict, Any, Tuple, Optional
 import numpy as np
 import pandas as pd
@@ -13,13 +14,15 @@ from scipy.stats import median_abs_deviation
 
 from apexgrid.simulation.race_control_model import RaceControlModel
 from apexgrid.features.weather_features import WeatherModel
+from apexgrid.features.grid_features import StartingGridStatus, normalize_starting_grid_status
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.paths import resolve_config_file
 
 logger = get_logger("monte_carlo")
 
 
 class _UseConfiguredSimulationCount:
-    pass
+    """Explicit marker distinguishing an omitted override from an invalid None."""
 
 
 _USE_CONFIGURED_SIMULATION_COUNT = _UseConfiguredSimulationCount()
@@ -28,23 +31,26 @@ _USE_CONFIGURED_SIMULATION_COUNT = _UseConfiguredSimulationCount()
 class MonteCarloSimulator:
     """Stochastic race simulation engine for finishing distributions and probabilistic outcomes."""
 
-    def __init__(self, config: Dict[str, Any]):
+    def __init__(self, config: Dict[str, Any], root_dir: Optional[Path] = None):
         self.config = config
+        self.root_dir = Path(root_dir) if root_dir is not None else None
         sim_cfg = config.get("monte_carlo", config.get("simulation", {}))
-        self.n_simulations = sim_cfg.get("default_simulations", sim_cfg.get("n_simulations", 25000))
+        self.n_simulations = sim_cfg.get("default_simulations", sim_cfg.get("n_simulations", 10000))
         self.random_state = config.get("random_seed", 42)
-        self.incident_scale = sim_cfg.get("incident_shock_scale", sim_cfg.get("incident_scale", 12.0))
+        self.incident_scale = sim_cfg.get("incident_shock_scale", sim_cfg.get("incident_scale", 1.5))
         self.default_sigma = sim_cfg.get("fallback_sigma", sim_cfg.get("default_calibrated_sigma", 2.85))
         self.fallback_dnf_prob = sim_cfg.get("fallback_dnf_prob", 0.158)
+        self.grid_tier_variance_scale = float(np.clip(sim_cfg.get("grid_tier_variance_scale", 0.12), 0.0, 0.35))
 
         # Capability toggles
         caps = config.get("capabilities", {})
         self.enable_race_control = caps.get("race_control_model", True)
-        self.enable_weather = caps.get("weather_aware_prediction", True)
-        self.enable_pit_strategy = caps.get("pit_strategy_simulator", True)
+        self.enable_weather = caps.get("weather_aware_prediction", False)
+        self.enable_pit_strategy = caps.get("pit_strategy_simulator", False)
 
-        self.race_control_model = RaceControlModel()
-        self.weather_model = WeatherModel()
+        strategy_cfg = resolve_config_file("strategy_config.json", self.root_dir) if self.root_dir is not None else None
+        self.race_control_model = RaceControlModel(config_path=strategy_cfg)
+        self.weather_model = WeatherModel(config_path=strategy_cfg, root_dir=self.root_dir)
 
     def simulate(
         self,
@@ -85,6 +91,7 @@ class MonteCarloSimulator:
         -------
         tuple of (simulation_results_df, simulation_metadata_dict)
         """
+        self.last_sim_finishes = np.empty((0, 0), dtype=np.int64)
         if n_simulations is None:
             raise ValueError("n_simulations must be a positive integer; got None.")
         requested_simulations = (
@@ -92,18 +99,36 @@ class MonteCarloSimulator:
             if n_simulations is _USE_CONFIGURED_SIMULATION_COUNT
             else n_simulations
         )
+        if isinstance(requested_simulations, bool):
+            raise ValueError("n_simulations must be a positive integer.")
         try:
             num_sims = int(requested_simulations)
         except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError("n_simulations must be a positive integer.") from exc
-        if num_sims <= 0:
+        try:
+            requested_as_float = float(requested_simulations)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("n_simulations must be a positive integer.") from exc
+        if num_sims <= 0 or not np.isfinite(requested_as_float) or num_sims != requested_as_float:
             raise ValueError("n_simulations must be greater than zero.")
+
+        scores = np.asarray(deterministic_scores, dtype=float)
+        if scores.ndim != 1 or len(scores) != len(target_df):
+            raise ValueError(
+                "deterministic_scores must be a one-dimensional vector with one "
+                "finite score per target driver."
+            )
+        if not np.isfinite(scores).all():
+            raise ValueError("deterministic_scores must contain only finite values.")
 
         rng = np.random.default_rng(self.random_state)
 
         # Calibrate sigma using MAD (robust standard deviation) if residuals available
         if pace_sigma is not None:
             calibrated_sigma = float(pace_sigma)
+            if not np.isfinite(calibrated_sigma):
+                calibrated_sigma = float(self.default_sigma)
+            calibrated_sigma = max(calibrated_sigma, 1.2)
             logger.info(f"Using stage-adaptive pace sigma: {calibrated_sigma:.4f}")
         elif residuals is not None and len(residuals) > 0:
             finite_residuals = np.asarray(residuals, dtype=float)
@@ -153,17 +178,25 @@ class MonteCarloSimulator:
                     raise ValueError("driver_dnf_driver_ids do not match target_df ordering.")
 
         # Filter out DNS / Race DSQ entrants from active simulation
-        status_series = target_df.get("StartingGridStatus", pd.Series(["CLASSIFIED"] * len(target_df), index=target_df.index))
+        if "StartingGridStatus" in target_df.columns:
+            status_series = target_df["StartingGridStatus"].map(
+                lambda value: normalize_starting_grid_status(value).value
+            )
+        else:
+            status_series = pd.Series(
+                [StartingGridStatus.CLASSIFIED.value] * len(target_df),
+                index=target_df.index,
+            )
         active_mask = ~status_series.isin(["DNS", "DSQ"])
         if not active_mask.all():
             logger.info(f"Excluding {sum(~active_mask)} DNS/DSQ entrants from active Monte Carlo race simulation.")
             active_df = target_df[active_mask].reset_index(drop=True)
-            active_scores = deterministic_scores[active_mask.values]
+            active_scores = scores[active_mask.values]
             if per_driver_probs is not None:
                 per_driver_probs = per_driver_probs[active_mask.values]
         else:
             active_df = target_df.reset_index(drop=True)
-            active_scores = deterministic_scores
+            active_scores = scores
 
         n = len(active_df)
         if n < 20 and n > 0:
@@ -188,6 +221,23 @@ class MonteCarloSimulator:
         if shrunk_team_sigmas:
             logger.info(f"Constructor-shrunk sigmas active ({len(shrunk_team_sigmas)} teams): {shrunk_team_sigmas}")
 
+        if n > 0 and self.grid_tier_variance_scale > 0.0:
+            scale = self.grid_tier_variance_scale
+            for idx, row in active_df.iterrows():
+                grid_val = np.nan
+                for gcol in ("simulation_start_rank", "GridPosition", "provisional_grid_position"):
+                    if gcol in active_df.columns and pd.notna(row.get(gcol)):
+                        grid_val = float(row.get(gcol))
+                        break
+                if np.isfinite(grid_val):
+                    if grid_val <= 4.0:
+                        mult = 1.0 - 0.5 * scale
+                    elif grid_val <= 14.0:
+                        mult = 1.0 + scale
+                    else:
+                        mult = 1.0 + 0.5 * scale
+                    driver_sigmas[idx] = float(np.clip(driver_sigmas[idx] * mult, 1.20, 1.5 * global_sigma))
+
         # Vectorized batch simulation over (S, N)
         if n == 0:
             p_sc = 0.50
@@ -195,6 +245,7 @@ class MonteCarloSimulator:
             dnf_matrix = np.zeros((num_sims, 0), dtype=bool)
             dnf_counts = np.zeros(0, dtype=np.int64)
             sim_finishes = np.empty((num_sims, 0), dtype=np.int64)
+            self.last_sim_finishes = np.empty((0, 0), dtype=np.int64)
             active_result = pd.DataFrame()
         else:
             # Extract circuit event probabilities for race control
@@ -211,12 +262,13 @@ class MonteCarloSimulator:
                 dtype=float,
             )
 
-            # Vector of strategy time loss deltas (converted from seconds to finishing-position score deficit)
+            # Vector of strategy time loss deltas (damped & capped finishing-position score deficit)
             strat_time_loss = np.zeros(n, dtype=float)
             if "strategy_time_loss_sec" in active_df.columns:
-                strat_time_loss = np.maximum(
+                strat_time_loss = np.clip(
+                    pd.to_numeric(active_df["strategy_time_loss_sec"], errors="coerce").fillna(0.0).values * 0.025,
                     0.0,
-                    pd.to_numeric(active_df["strategy_time_loss_sec"], errors="coerce").fillna(0.0).values * 0.05,
+                    0.40,
                 )
 
             # Weather scenario sampling (S, 1)
@@ -228,10 +280,10 @@ class MonteCarloSimulator:
             sigma_mat = np.where(is_wet, driver_sigmas[None, :] * 1.35, driver_sigmas[None, :])
             if per_driver_probs is not None:
                 base_dnf = per_driver_probs[None, :]
-                wet_dnf = np.clip(base_dnf * 1.40, 0.0, 1.0)
+                wet_dnf = np.clip(base_dnf + 0.05, 0.0, 0.35)
             else:
                 base_dnf = np.full((1, n), dnf_prob, dtype=float)
-                wet_dnf = np.minimum(0.35, base_dnf * 1.40)
+                wet_dnf = np.clip(base_dnf + 0.05, 0.0, 0.35)
             dnf_prob_mat = np.where(is_wet, wet_dnf, base_dnf)
 
             # Stochastic DNF indicator (S, N)
@@ -317,8 +369,8 @@ class MonteCarloSimulator:
                 "ExpectedFinish": round(float(finishes.mean()), 2),
                 "ExpFinishClassified": round(float(finishes[~dnf_matrix[:, idx]].mean()), 2) if (~dnf_matrix[:, idx]).any() else np.nan,
                 "MedianFinish": int(np.median(finishes)),
-                "WinProbability": round(float(np.mean(finishes == 1) * 100), 2),
-                "Top3Probability": round(float(np.mean(finishes <= 3) * 100), 2),
+                "WinProbability": round(float(np.mean((finishes == 1) & (~dnf_matrix[:, idx])) * 100), 2),
+                "Top3Probability": round(float(np.mean((finishes <= 3) & (~dnf_matrix[:, idx])) * 100), 2),
                 "Top5Probability": round(float(np.mean(finishes <= 5) * 100), 2),
                 "PointsProbability": round(float(np.mean(finishes <= 10) * 100), 2),
                 "DNFProbability": round(float(dnf_counts[idx] / num_sims * 100), 2),
@@ -422,7 +474,12 @@ class MonteCarloSimulator:
 
         if excluded_rows:
             excluded_result = pd.DataFrame(excluded_rows)
-            result = pd.concat([active_result, excluded_result], ignore_index=True)
+            frames = [
+                df
+                for df in (active_result, excluded_result)
+                if df is not None and not df.empty
+            ]
+            result = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
         else:
             result = active_result
 

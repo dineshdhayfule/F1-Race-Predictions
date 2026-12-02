@@ -87,6 +87,7 @@ class HistoricalQualifyingService:
 
         endpoint = f"{year}/qualifying"
         season_results: Dict[int, List[QualifyingResultEntry]] = {}
+        seen_entries: set = set()
         offset = 0
         page_size = 100
 
@@ -103,6 +104,12 @@ class HistoricalQualifyingService:
                     total = int(mrdata.get("total", 0))
                 except (ValueError, TypeError):
                     total = 0
+                try:
+                    page_limit = int(mrdata.get("limit", page_size))
+                except (ValueError, TypeError):
+                    page_limit = page_size
+                if page_limit <= 0:
+                    page_limit = page_size
 
                 race_table = mrdata.get("RaceTable")
                 race_table = race_table if isinstance(race_table, dict) else {}
@@ -127,14 +134,18 @@ class HistoricalQualifyingService:
                         parsed = self._parse_qualifying_results(q_results, year)
                         if round_int not in season_results:
                             season_results[round_int] = []
-                        season_results[round_int].extend(parsed)
+                        for entry in parsed:
+                            dedup_key = (round_int, entry.driver_id, entry.position)
+                            if dedup_key not in seen_entries:
+                                seen_entries.add(dedup_key)
+                                season_results[round_int].append(entry)
 
                 if total_q_results_in_page == 0:
                     break
-                offset += total_q_results_in_page
+                offset += page_limit
                 if total > 0 and offset >= total:
                     break
-                if total <= 0 and total_q_results_in_page < page_size:
+                if total <= 0 and total_q_results_in_page < page_limit:
                     break
 
         except HistoricalAPIError:
@@ -364,9 +375,16 @@ class HistoricalQualifyingService:
             try:
                 if ":" in clean:
                     parts = clean.split(":")
-                    minutes = int(parts[0])
-                    seconds = float(parts[1])
-                    return round((minutes * 60 + seconds) * 1000)
+                    if len(parts) == 3:
+                        hours = int(parts[0])
+                        minutes = int(parts[1])
+                        seconds = float(parts[2])
+                        return round((hours * 3600 + minutes * 60 + seconds) * 1000)
+                    if len(parts) == 2:
+                        minutes = int(parts[0])
+                        seconds = float(parts[1])
+                        return round((minutes * 60 + seconds) * 1000)
+                    return None
                 else:
                     return round(float(clean) * 1000)
             except Exception:

@@ -31,7 +31,7 @@ def _config(features):
     return {
         "features": features,
         "random_seed": 42,
-        "validation": {"min_train_rounds": 3},
+        "validation": {"min_train_rounds": 3, "min_train_samples": 6},
         "models": {},
     }
 
@@ -45,6 +45,7 @@ def test_chronological_folds_fit_only_prior_round_targets(monkeypatch):
                 "Round": round_num,
                 "Abbreviation": f"D{driver_num}",
                 "ActualFinish": round_num * 10 + driver_num,
+                "PaceEligible": 1,
                 "f": float(driver_num),
             })
     df = pd.DataFrame(rows)
@@ -66,7 +67,7 @@ def test_chronological_folds_fit_only_prior_round_targets(monkeypatch):
 
 def test_empty_training_fold_must_not_produce_validation_success():
     df = pd.DataFrame([
-        {"Round": 4, "Abbreviation": "VER", "ActualFinish": 4, "f": 4.0},
+        {"Round": 4, "Abbreviation": "VER", "ActualFinish": 4, "PaceEligible": 1, "f": 4.0},
     ])
     evaluator = ModelEvaluator(_config(["f"]))
     result = evaluator.evaluate_walk_forward(df)
@@ -75,8 +76,8 @@ def test_empty_training_fold_must_not_produce_validation_success():
 
 def test_empty_validation_fold_must_not_be_silently_skipped_as_success():
     df = pd.DataFrame([
-        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 1, "f": 1.0},
-        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2, "f": 2.0},
+        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 1, "PaceEligible": 1, "f": 1.0},
+        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2, "PaceEligible": 1, "f": 2.0},
     ])
     evaluator = ModelEvaluator(_config(["f"]))
     result = evaluator.evaluate_walk_forward(df)
@@ -95,14 +96,14 @@ def test_austin_pre_fp1_insufficient_history_is_actionable():
 def test_walk_forward_excludes_nan_targets_from_fit_and_validation(monkeypatch):
     fitted_targets = _capture_model_fit_targets(monkeypatch)
     df = pd.DataFrame([
-        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 10.0, "f": 1.0},
-        {"Round": 1, "Abbreviation": "NOR", "ActualFinish": np.nan, "f": 2.0},
-        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 20.0, "f": 1.0},
-        {"Round": 2, "Abbreviation": "NOR", "ActualFinish": np.nan, "f": 2.0},
+        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 10.0, "PaceEligible": 1, "f": 1.0},
+        {"Round": 1, "Abbreviation": "NOR", "ActualFinish": np.nan, "PaceEligible": 1, "f": 2.0},
+        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 20.0, "PaceEligible": 1, "f": 1.0},
+        {"Round": 2, "Abbreviation": "NOR", "ActualFinish": np.nan, "PaceEligible": 1, "f": 2.0},
     ])
     evaluator = ModelEvaluator({
         **_config(["f"]),
-        "validation": {"min_train_rounds": 1},
+        "validation": {"min_train_rounds": 1, "min_train_samples": 1},
     })
 
     result = evaluator.evaluate_walk_forward(df)
@@ -116,12 +117,15 @@ def test_walk_forward_excludes_nan_targets_from_fit_and_validation(monkeypatch):
 
 def test_failed_fold_returns_blocked_validation_status():
     df = pd.DataFrame([
-        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 1, "f": 1.0},
-        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2, "f": 2.0},
-        {"Round": 3, "Abbreviation": "VER", "ActualFinish": 3, "f": 3.0},
-        {"Round": 4, "Abbreviation": "VER", "ActualFinish": np.nan, "f": 4.0},
+        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 1, "PaceEligible": 1, "f": 1.0},
+        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2, "PaceEligible": 1, "f": 2.0},
+        {"Round": 3, "Abbreviation": "VER", "ActualFinish": 3, "PaceEligible": 1, "f": 3.0},
+        {"Round": 4, "Abbreviation": "VER", "ActualFinish": np.nan, "PaceEligible": 1, "f": 4.0},
     ])
-    evaluator = ModelEvaluator(_config(["f"]))
+    evaluator = ModelEvaluator({
+        **_config(["f"]),
+        "validation": {"min_train_rounds": 3, "min_train_samples": 3},
+    })
     result = evaluator.evaluate_walk_forward(df)
     assert result["validation_status"] == "BLOCKED"
     assert result["is_out_of_sample"] is False
@@ -131,6 +135,31 @@ def test_failed_fold_returns_blocked_validation_status():
     for key in ("selected_residuals", "rf_residuals", "xgb_residuals", "ridge_residuals", "multi_residuals"):
         assert isinstance(result[key], np.ndarray)
         assert len(result[key]) == 0
+
+
+def test_walk_forward_requires_minimum_eligible_training_samples(monkeypatch):
+    _capture_model_fit_targets(monkeypatch)
+    df = pd.DataFrame([
+        {
+            "Round": round_num,
+            "Abbreviation": f"D{driver_num}",
+            "ActualFinish": driver_num,
+            "PaceEligible": 1,
+            "f": float(driver_num),
+        }
+        for round_num in range(1, 6)
+        for driver_num in range(1, 4)
+    ])
+    evaluator = ModelEvaluator({
+        **_config(["f"]),
+        "validation": {"min_train_rounds": 3, "min_train_samples": 10},
+    })
+
+    result = evaluator.evaluate_walk_forward(df)
+
+    assert result["validation_rounds"] == [5]
+    assert result["requested_rounds"] == [5]
+    assert result["sample_count"] == 3
 
 
 def test_grid_blend_sweep_with_empty_actuals_returns_empty_dict():
@@ -161,6 +190,7 @@ def test_ranked_probability_score_and_probabilistic_calibration():
                 "Round": rnd,
                 "Abbreviation": f"D{pos}",
                 "ActualFinish": float(pos),
+                "PaceEligible": 1,
                 "f": float(pos) + rng.normal(0.0, 0.2),
             })
     df = pd.DataFrame(rows)
@@ -177,3 +207,33 @@ def test_ranked_probability_score_and_probabilistic_calibration():
 
     perfect_ranks = np.tile(np.arange(1, 11), (100, 1))
     assert evaluator.compute_ranked_probability_score(perfect_ranks, np.arange(1, 11)) == 0.0
+
+
+def test_walk_forward_records_circuit_and_layout_breakdown():
+    rng = np.random.default_rng(7)
+    circuit_map = {1: "monza", 2: "monaco", 3: "silverstone", 4: "baku", 5: "spa"}
+    rows = []
+    for rnd in range(1, 6):
+        for pos in range(1, 11):
+            rows.append({
+                "Round": rnd,
+                "Track": circuit_map[rnd],
+                "Abbreviation": f"D{pos}",
+                "ActualFinish": float(pos),
+                "PaceEligible": 1,
+                "f": float(pos) + rng.normal(0.0, 0.25),
+            })
+    df = pd.DataFrame(rows)
+    evaluator = ModelEvaluator(_config(["f"]))
+    res = evaluator.evaluate_walk_forward(df)
+
+    assert res["validation_status"] == "CHRONOLOGICAL_WALK_FORWARD"
+    assert [m["round"] for m in res["fold_metadata"]] == [4, 5]
+    assert [m["circuit_key"] for m in res["fold_metadata"]] == ["baku", "spa"]
+    assert [m["circuit_type"] for m in res["fold_metadata"]] == ["street", "permanent"]
+    assert set(res["circuit_type_breakdown"].keys()) == {"street", "permanent"}
+    assert set(res["circuit_breakdown"].keys()) == {"baku", "spa"}
+    assert res["circuit_type_breakdown"]["street"]["rounds"] == 1
+    assert res["circuit_type_breakdown"]["permanent"]["rounds"] == 1
+    assert np.isfinite(res["circuit_type_breakdown"]["street"]["mae"])
+    assert np.isfinite(res["circuit_type_breakdown"]["permanent"]["mae"])

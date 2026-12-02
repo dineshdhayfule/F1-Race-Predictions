@@ -7,13 +7,13 @@
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-219%20total-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-365%20total-brightgreen.svg)](tests/)
 
 </div>
 
 ---
 
-ApexGrid forecasts finishing positions, win probabilities, and podium chances across all 23 Formula 1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 40 configured race-pace and degradation features (stage-gated from 15 at `pre_fp1` up to 40 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs vectorized Monte Carlo race simulations (`10,000` default draws / `25,000` precision mode) under strict stage-gated temporal cutoffs.
+ApexGrid forecasts finishing positions, win probabilities, and podium chances across all 24 Formula 1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 40 configured race-pace and degradation features (stage-gated from 15 at `pre_fp1` up to 40 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs vectorized Monte Carlo race simulations (`10,000` default draws / `25,000` precision mode) under strict stage-gated temporal cutoffs.
 
 ```
 FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Vectorized Monte Carlo ──► Predictions
@@ -191,15 +191,15 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 | File | Purpose |
 |------|---------|
 | [`src/apexgrid/config/model_config.json`](src/apexgrid/config/model_config.json) | Ensemble weights, hyperparameters, feature sets, topology blending |
-| [`src/apexgrid/config/tracks.json`](src/apexgrid/config/tracks.json) | 23 championship circuits, lengths, types, calendar rounds |
-| [`src/apexgrid/config/strategy_config.json`](src/apexgrid/config/strategy_config.json) | Tire compounds, pit loss times, 23 circuit strategy priors |
+| [`src/apexgrid/config/tracks.json`](src/apexgrid/config/tracks.json) | 24 championship circuits, lengths, types, calendar rounds |
+| [`src/apexgrid/config/strategy_config.json`](src/apexgrid/config/strategy_config.json) | Tire compounds, pit loss times, 30 circuit strategy priors |
 | [`src/apexgrid/config/settings.json`](src/apexgrid/config/settings.json) | Raw/processed data paths, cache directory, and output directory |
 
 ---
 
 ## Testing
 
-**219+ tests** across `test_*.py` files (`215`+ fast tests + `4` `@pytest.mark.slow` tests):
+**365 tests** across `test_*.py` files (`361` fast tests + `4` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite

@@ -196,7 +196,13 @@ def compute_season_driver_stats(
             else pd.DataFrame()
         )
 
-        finishes = pd.to_numeric(grp["Position"], errors="coerce").dropna().tolist()
+        finishes = []
+        for _, row in grp.iterrows():
+            pos_val = pd.to_numeric(row.get("Position"), errors="coerce")
+            if pd.notna(pos_val):
+                finishes.append(float(pos_val))
+            elif has_status and classify_race_status(row.get("Status")) in {"RETIRED", "NC", "DSQ"}:
+                finishes.append(float(default_pos * 1.5))
         grids = pd.to_numeric(grp["GridPosition"], errors="coerce").dropna().tolist()
         points = (
             pd.to_numeric(grp["Points"], errors="coerce").fillna(0).tolist()
@@ -317,18 +323,26 @@ def build_season_form(
         team_col = "TeamName" if "TeamName" in prior.columns else "Team"
         if team_col in prior.columns:
             for team, grp in prior.groupby(team_col):
-                grp = grp.sort_values("Round")
-                finishes = pd.to_numeric(grp["Position"], errors="coerce").dropna().tolist()
+                grp = grp.sort_values("Round").copy()
+                grp["_pos_num"] = pd.to_numeric(grp["Position"], errors="coerce")
+                if "Status" in grp.columns:
+                    st_series = grp["Status"].apply(classify_race_status)
+                    grp.loc[
+                        grp["_pos_num"].isna() & st_series.isin({"RETIRED", "NC", "DSQ"}),
+                        "_pos_num",
+                    ] = float(default_pos * 1.5)
+                round_means = grp.groupby("Round", sort=True)["_pos_num"].mean().dropna().tolist()
+                finishes = grp["_pos_num"].dropna().tolist()
                 points = (
-            pd.to_numeric(grp["Points"], errors="coerce").fillna(0).tolist()
-            if "Points" in grp.columns
-            else [0.0] * len(grp)
-        )
+                    pd.to_numeric(grp["Points"], errors="coerce").fillna(0).tolist()
+                    if "Points" in grp.columns
+                    else [0.0] * len(grp)
+                )
                 rounds = grp["Round"].nunique()
 
                 team_stats[str(team)] = {
                     "team_avg_finish": float(np.mean(finishes)) if finishes else default_pos,
-                    "team_finish_ewma": float(ewma(finishes, alpha=alpha)) if finishes else default_pos,
+                    "team_finish_ewma": float(ewma(round_means, alpha=alpha)) if round_means else default_pos,
                     "team_points": float(sum(points)),
                     "team_points_rate": float(sum(points) / max(rounds * 2, 1)),
                 }

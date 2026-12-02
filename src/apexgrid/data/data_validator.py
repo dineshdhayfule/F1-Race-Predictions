@@ -57,10 +57,41 @@ class DataValidator:
         """
         violations = []
 
+        from apexgrid.features.build_features import (
+            STAGE_UNAVAILABLE_FEATURES,
+            SUPPORTED_FEATURE_STAGES,
+        )
+
+        stage_clean = str(stage or "after_qualifying").lower().strip()
+        if stage_clean == "after_sprint":
+            stage_clean = "after_sprint_race"
+        if stage_clean not in SUPPORTED_FEATURE_STAGES:
+            raise ValueError(f"Unsupported prediction stage '{stage}'.")
+
         # 1. Target dataset cannot contain post-race outcome columns
-        if stage != "post_race":
+        if stage_clean != "post_race":
             for col in DataValidator._post_race_columns(target_df.columns):
                 violations.append(f"LEAKAGE: Column '{col}' present in target dataset.")
+            unavailable = set(STAGE_UNAVAILABLE_FEATURES.get(stage_clean, ()))
+            unmasked = [
+                col for col in unavailable
+                if col in target_df.columns and target_df[col].notna().any()
+            ]
+            if unmasked:
+                violations.append(
+                    f"LEAKAGE: Stage-unavailable features contain values at '{stage_clean}': "
+                    f"{sorted(unmasked)}."
+                )
+            if training_df is not None and not training_df.empty:
+                train_unmasked = [
+                    col for col in unavailable
+                    if col in training_df.columns and training_df[col].notna().any()
+                ]
+                if train_unmasked:
+                    violations.append(
+                        f"LEAKAGE: Stage-unavailable features contain values in training_df at '{stage_clean}': "
+                        f"{sorted(train_unmasked)}."
+                    )
 
         # 2. Training dataset cannot contain target round or future rounds
         if "Round" in training_df.columns:

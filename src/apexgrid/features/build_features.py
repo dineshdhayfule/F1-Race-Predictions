@@ -25,8 +25,12 @@ from apexgrid.features.teammate_features import (
     compute_teammate_grid_delta,
     compute_rolling_teammate_h2h,
 )
-from apexgrid.features.race_pace import build_race_pace_features
-from apexgrid.features.tire_degradation import build_tire_degradation_features, TIRE_FEATURE_COLUMNS
+from apexgrid.features.race_pace import COMPOUND_PACE_DELTAS, build_race_pace_features
+from apexgrid.features.tire_degradation import (
+    build_tire_degradation_features,
+    TIRE_FEATURE_COLUMNS,
+    TyreDegWarningTracker,
+)
 from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver
 from apexgrid.simulation.strategy_simulator import build_pit_strategy_features
 from apexgrid.simulation.race_control_model import build_race_control_features
@@ -34,6 +38,7 @@ from apexgrid.features.weather_features import build_weather_features
 from apexgrid.utils.driver_mapping import normalize_driver_series, filter_competing_drivers
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.timing import timedelta_to_seconds
 
 logger = get_logger("build_features")
 
@@ -80,6 +85,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "estimated_tyre_deg_rate", "compound_pace_delta", "tyre_deg_confidence",
         # Strategy
         "optimal_strategy_stops", "strategy_time_loss_sec",
+        "recommended_strategy", "alternative_strategy", "strategy_delta_seconds", "strategy_confidence",
         # Weather
         "wet_conditions_indicator", "weather_confidence",
     ],
@@ -208,6 +214,15 @@ SUPPORTED_FEATURE_STAGES = {
 _TARGET_OUTCOME_COLUMNS = {
     "ActualFinish", "Position", "Points", "Status", "RaceStatus",
     "DNFTarget", "PaceEligible", "Laps", "Time", "ClassifiedPosition",
+}
+_TARGET_METADATA_COLUMNS = {
+    "Round",
+    "RaceName",
+    "Abbreviation",
+    "TeamName",
+    "QualifyingDataAvailable",
+    "GridBasedComparisonAvailable",
+    "provisional_grid_position",
 }
 
 
@@ -469,6 +484,7 @@ class FeatureEngineer:
         stage_clean = str(stage).lower().strip() if stage else None
         allowed_sessions = _STAGE_ALLOWED_WEEKEND_SESSIONS.get(stage_clean) if stage_clean else None
         is_pre_qualifying = stage_clean in _PRE_QUALIFYING_STAGES if stage_clean else False
+        td_warning_tracker = TyreDegWarningTracker()
 
         for r in train_rounds:
             race = races_df[races_df["Round"] == r].copy()
@@ -551,6 +567,8 @@ class FeatureEngineer:
                     team_map=team_map,
                     circuit_type=track_profile.circuit_type,
                     track_profile=track_profile,
+                    stage=stage_clean,
+                    warning_tracker=td_warning_tracker,
                 )
                 if self.enable_tire_degradation
                 else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
@@ -764,9 +782,14 @@ class FeatureEngineer:
                     "weather_confidence": w_dict.get("weather_confidence", 0.30),
                 })
 
+        td_warning_tracker.flush()
+
         df = pd.DataFrame(rows)
         if df.empty:
             raise ValueError("Training dataset generation produced 0 rows.")
+
+        if stage is not None:
+            df = apply_stage_feature_mask(df, stage)
 
         if self.enable_pit_strategy:
             for rnd_val, rnd_group in df.groupby("Round"):
@@ -798,6 +821,7 @@ class FeatureEngineer:
                         is_wet=is_wet_rnd,
                         circuit_type=profile.circuit_type,
                         track_profile=profile,
+                        stage=stage_clean,
                     )
                     if not strat_rnd.empty:
                         for col in ("optimal_strategy_stops", "strategy_time_loss_sec"):
@@ -890,14 +914,31 @@ class FeatureEngineer:
                 s_copy["Abbreviation"] = normalize_driver_series(s_copy["Abbreviation"])
                 s_copy = filter_competing_drivers(s_copy)
                 team_col = "TeamName" if "TeamName" in s_copy.columns else ("Team" if "Team" in s_copy.columns else None)
-                lt_col = "LapTimeSeconds" if "LapTimeSeconds" in s_copy.columns else None
+                has_lt_sec = "LapTimeSeconds" in s_copy.columns
+                has_lt_raw = "LapTime" in s_copy.columns
+                has_deleted = "Deleted" in s_copy.columns
+                has_pit_in = "PitInTime" in s_copy.columns
+                has_pit_out = "PitOutTime" in s_copy.columns
+                has_compound = "Compound" in s_copy.columns
                 for _, srow in s_copy.iterrows():
                     abbr = str(srow.get("Abbreviation", "")).strip()
                     if not abbr:
                         continue
                     team_val = str(srow.get(team_col, "Unknown")) if team_col else "Unknown"
-                    lt_val = pd.to_numeric(srow.get(lt_col), errors="coerce") if lt_col else np.nan
-                    best_lt = float(lt_val) if pd.notna(lt_val) else float("inf")
+                    is_deleted = has_deleted and str(srow.get("Deleted", "")).strip().lower() in {"true", "1", "yes"}
+                    is_pit = (has_pit_in and pd.notna(srow.get("PitInTime"))) or (has_pit_out and pd.notna(srow.get("PitOutTime")))
+                    if is_deleted or is_pit:
+                        best_lt = float("inf")
+                    else:
+                        lt_val = pd.to_numeric(srow.get("LapTimeSeconds"), errors="coerce") if has_lt_sec else np.nan
+                        if pd.isna(lt_val) and has_lt_raw:
+                            lt_val = timedelta_to_seconds(srow.get("LapTime"))
+                        if pd.notna(lt_val) and np.isfinite(lt_val):
+                            comp = str(srow.get("Compound", "MEDIUM")).upper().strip() if has_compound else "MEDIUM"
+                            comp_delta = COMPOUND_PACE_DELTAS.get(comp, 0.0)
+                            best_lt = float(lt_val) - comp_delta
+                        else:
+                            best_lt = float("inf")
                     if abbr not in driver_best or best_lt < driver_best[abbr][0]:
                         prev_team = driver_best[abbr][1] if abbr in driver_best and driver_best[abbr][1] != "Unknown" else team_val
                         driver_best[abbr] = (best_lt, team_val if team_val != "Unknown" else prev_team)
@@ -965,6 +1006,7 @@ class FeatureEngineer:
         stage_clean = str(stage).lower().strip() if stage else None
         allowed_sessions = _STAGE_ALLOWED_WEEKEND_SESSIONS.get(stage_clean) if stage_clean else None
         is_pre_qualifying = stage_clean in _PRE_QUALIFYING_STAGES if stage_clean else False
+        td_warning_tracker = TyreDegWarningTracker()
         filtered_sessions = (
             {k: v for k, v in practice_sessions.items() if k in allowed_sessions}
             if (allowed_sessions is not None and practice_sessions)
@@ -1034,6 +1076,7 @@ class FeatureEngineer:
         circuit_features = self._circuit_feature_values(resolved_profile)
 
         # Capability 2: Tire Degradation Modeling
+        td_target_tracker = TyreDegWarningTracker()
         td_feats = (
             build_tire_degradation_features(
                 filtered_sessions,
@@ -1042,10 +1085,13 @@ class FeatureEngineer:
                 team_map=team_map,
                 circuit_type=resolved_profile.circuit_type,
                 track_profile=resolved_profile,
+                stage=stage_clean,
+                warning_tracker=td_target_tracker,
             )
             if self.enable_tire_degradation
             else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
         )
+        td_target_tracker.flush()
         td_feats = _ensure_driver_feature_schema(
             td_feats, "Tyre degradation", columns=TIRE_FEATURE_COLUMNS
         )
@@ -1109,7 +1155,12 @@ class FeatureEngineer:
             actual_grid = g_info.get("ActualStartingGrid")
             sim_rank = g_info.get("simulation_start_rank")
             is_pit = float(g_info.get("is_pit_lane_start", 0))
-            status = str(g_info.get("StartingGridStatus", "CLASSIFIED"))
+            raw_status = g_info.get("StartingGridStatus")
+            status = (
+                str(raw_status)
+                if raw_status is not None and pd.notna(raw_status) and str(raw_status).strip()
+                else "CLASSIFIED"
+            )
             pen_places = float(g_info.get("grid_penalty_places", g_info.get("GridPenalty", 0)))
             delta = float(g_info.get("grid_vs_quali_delta", 0))
 
@@ -1234,6 +1285,8 @@ class FeatureEngineer:
             })
 
         target_df = pd.DataFrame(rows)
+        if stage is not None:
+            target_df = apply_stage_feature_mask(target_df, stage)
 
         defaulted_groups: List[str] = []
         if not self.enable_tire_degradation or td_feats.empty:
@@ -1257,6 +1310,7 @@ class FeatureEngineer:
                     is_wet=is_wet_target,
                     circuit_type=resolved_profile.circuit_type,
                     track_profile=resolved_profile,
+                    stage=stage_clean,
                 )
                 if self.enable_pit_strategy
                 else pd.DataFrame()
@@ -1284,13 +1338,21 @@ class FeatureEngineer:
         # Attach legitimate pre-qualifying provisional grid predictions for downstream blending
         # (Preserves strict temporal stage mask on official GridPosition and QualifyingPosition)
         stage_clean = str(stage).lower().strip() if stage else ""
-        if stage_clean in _PRE_QUALIFYING_STAGES and quali_df is not None and not quali_df.empty:
-            pos_col = "Position" if "Position" in quali_df.columns else "QualifyingPosition"
-            abbr_col = "Abbreviation" if "Abbreviation" in quali_df.columns else ("Driver" if "Driver" in quali_df.columns else None)
-            if pos_col in quali_df.columns and abbr_col is not None:
-                norm_abbr = normalize_driver_series(quali_df[abbr_col])
-                q_map = dict(zip(norm_abbr, pd.to_numeric(quali_df[pos_col], errors="coerce")))
-                target_df["provisional_grid_position"] = target_df["Abbreviation"].map(q_map)
+        if stage_clean in _PRE_QUALIFYING_STAGES:
+            prov_src = quali_df if (quali_df is not None and not quali_df.empty) else (
+                q_sess if (weekend_only and "provisional_grid_position" in q_sess.columns) else None
+            )
+            if prov_src is not None and not prov_src.empty:
+                pos_col = (
+                    "provisional_grid_position"
+                    if "provisional_grid_position" in prov_src.columns
+                    else ("Position" if "Position" in prov_src.columns else "QualifyingPosition")
+                )
+                abbr_col = "Abbreviation" if "Abbreviation" in prov_src.columns else ("Driver" if "Driver" in prov_src.columns else None)
+                if pos_col in prov_src.columns and abbr_col is not None:
+                    norm_abbr = normalize_driver_series(prov_src[abbr_col])
+                    q_map = dict(zip(norm_abbr, pd.to_numeric(prov_src[pos_col], errors="coerce")))
+                    target_df["provisional_grid_position"] = target_df["Abbreviation"].map(q_map)
 
         if weekend_only:
             # Completely strip out all historical multi-race rolling form & EWMA metrics
@@ -1304,9 +1366,30 @@ class FeatureEngineer:
         if stage is not None:
             target_df = apply_stage_feature_mask(target_df, stage)
 
+        stage_clean = str(stage or "after_qualifying").lower().strip()
+        if stage_clean == "after_sprint":
+            stage_clean = "after_sprint_race"
+        outcome_columns = set(target_df.columns) & _TARGET_OUTCOME_COLUMNS
+        if stage_clean != "post_race" and outcome_columns:
+            raise ValueError(
+                f"Target race outcome columns are forbidden at stage '{stage_clean}': "
+                f"{sorted(outcome_columns)}"
+            )
+        unexpected_columns = set(target_df.columns) - _known_generated_features() - _TARGET_METADATA_COLUMNS
+        if unexpected_columns:
+            raise ValueError(
+                f"Unexpected target feature output columns: {sorted(unexpected_columns)}"
+            )
+        active_feature_cols = [
+            col for col in target_df.columns
+            if col in _known_generated_features() and target_df[col].notna().any()
+        ]
+        validate_stage_feature_contract(target_df, stage_clean, active_feature_cols, weekend_only=weekend_only)
+
         if len(target_df) != effective_expected_size:
-            logger.warning(
-                f"Target feature count is {len(target_df)} (expected {effective_expected_size})."
+            raise ValueError(
+                f"Target feature count is {len(target_df)} (expected {effective_expected_size}) "
+                f"for {track_name}."
             )
 
         logger.info(f"Target dataset built successfully for {track_name}: {len(target_df)} drivers.")

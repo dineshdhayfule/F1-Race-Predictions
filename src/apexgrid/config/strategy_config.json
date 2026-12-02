@@ -1,8 +1,7 @@
 {
   "default_pit_loss_seconds": 22.0,
-  "stationary_stop_seconds": 2.5,
-  "sc_pit_loss_discount": 0.40,
-  "vsc_pit_loss_discount": 0.30,
+  "default_nominal_lap_seconds": 85.0,
+  "reference_speed_kph": 215.0,
   "fuel_effect_seconds_per_lap": 0.035,
   "compounds": {
     "SOFT": {

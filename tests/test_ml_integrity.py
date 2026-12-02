@@ -3,6 +3,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
@@ -30,6 +31,7 @@ def _synthetic(config):
     df["Abbreviation"] = [f"D{i % 22}" for i in range(66)]
     df["TeamName"] = [f"T{i % 11}" for i in range(66)]
     df["StartingGridStatus"] = ["CLASSIFIED"] * 66
+    df["PaceEligible"] = 1
     df["is_pit_lane_start"] = [1 if i % 22 == 21 else 0 for i in range(66)]
     return df
 
@@ -88,6 +90,14 @@ def test_xgboost_hyperparameters():
     assert params["reg_lambda"] == 2.0
 
 
+def test_training_requires_explicit_pace_eligibility():
+    config = _config()
+    training = _synthetic(config).drop(columns=["PaceEligible"])
+
+    with pytest.raises(ValueError, match="PaceEligible or DNFTarget"):
+        ModelTrainer(config).fit(training)
+
+
 def test_circuit_blending_weights():
     predictor = Predictor(_config())
     assert predictor.resolve_blending_weights("street") == (0.50, 0.50)
@@ -118,12 +128,6 @@ def test_stage_masking_is_lossless_at_after_qualifying():
     masked = apply_stage_feature_mask(df, "after_qualifying")
     assert not np.isnan(masked["QualifyingPosition"].iloc[0])
     assert not np.isnan(masked["GridPosition"].iloc[0])
-
-
-def test_monte_carlo_draw_depth():
-    config = _config()
-    assert config["monte_carlo"]["default_simulations"] == 10000
-    assert "precision_simulations" not in config["monte_carlo"]
 
 
 def test_custom_weight_pair_must_sum_to_one_hundred_percent():

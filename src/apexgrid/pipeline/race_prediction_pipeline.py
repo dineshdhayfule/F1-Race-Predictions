@@ -6,7 +6,7 @@ walk-forward cross-validation, and Monte Carlo simulation for any F1 Grand Prix.
 """
 
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 import json
 import numpy as np
 import pandas as pd
@@ -18,8 +18,13 @@ from apexgrid.features.build_features import (
     get_effective_feature_columns,
     validate_stage_feature_contract,
     WEEKEND_ONLY_FEATURES,
+    PRE_QUALI_STAGES,
 )
-from apexgrid.features.grid_features import GridProvenance
+from apexgrid.features.grid_features import (
+    GridProvenance,
+    StartingGridStatus,
+    normalize_starting_grid_status,
+)
 from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.models.train import ModelTrainer
 from apexgrid.models.evaluate import ModelEvaluator
@@ -70,7 +75,7 @@ class RacePredictionPipeline:
         self.model_trainer = ModelTrainer(self.model_config)
         self.model_evaluator = ModelEvaluator(self.model_config, root_dir=self.root_dir)
         self.predictor = Predictor(self.model_config)
-        self.simulator = MonteCarloSimulator(self.model_config)
+        self.simulator = MonteCarloSimulator(self.model_config, root_dir=self.root_dir)
         self.dnf_hazard_model: Optional[DNFHazardModel] = None
         self.report_writer = PredictionReportWriter(self.model_config)
         self.post_race_evaluator = PostRaceEvaluator()
@@ -112,7 +117,7 @@ class RacePredictionPipeline:
         stage : str
             Prediction stage cutoff ('pre_fp1', 'after_fp1', 'after_fp2', 'after_fp3', 'after_qualifying').
         model : str, optional
-            Prediction model ('rf', 'xgb', 'ridge', 'hybrid', 'ensemble', 'multi', 'weekend_only'). Default is 'ensemble'.
+            Prediction model ('rf', 'xgb', 'ridge', 'hybrid', 'ensemble', 'multi', 'auto', 'weekend_only'). Default is 'ensemble'.
         rf_weight : float, optional
             Custom Random Forest weight (0-1.0 or 0-100%). Must be supplied with xgb_weight.
         xgb_weight : float, optional
@@ -122,21 +127,49 @@ class RacePredictionPipeline:
         -------
         dict containing prediction results, evaluation metrics, and simulation stats.
         """
-        ctx = self._resolve_run_context(
-            track_key=track_key,
-            year=year,
-            stage=stage,
-            model=model,
-            rf_weight=rf_weight,
-            xgb_weight=xgb_weight,
-            capabilities=capabilities,
-            round_num=round_num,
-            track_id=track_id,
-            weekend_only=weekend_only,
+        prev_state = (
+            self.simulator.enable_race_control,
+            self.simulator.enable_weather,
+            self.simulator.enable_pit_strategy,
+            self.feature_engineer.enable_race_pace,
+            self.feature_engineer.enable_tire_degradation,
+            self.feature_engineer.enable_pit_strategy,
+            self.feature_engineer.enable_weather,
+            self.feature_engineer.expected_grid_size,
+            list(self.model_trainer.feature_cols),
+            list(self.model_evaluator.feature_cols),
+            list(self.predictor.feature_cols),
         )
-        data_ctx = self._load_and_build_features(ctx)
-        model_ctx = self._fit_and_evaluate_models(ctx, data_ctx, weekend_weight=weekend_weight)
-        return self._run_simulation_and_exports(ctx, data_ctx, model_ctx, n_simulations=n_simulations)
+        try:
+            ctx = self._resolve_run_context(
+                track_key=track_key,
+                year=year,
+                stage=stage,
+                model=model,
+                rf_weight=rf_weight,
+                xgb_weight=xgb_weight,
+                capabilities=capabilities,
+                round_num=round_num,
+                track_id=track_id,
+                weekend_only=weekend_only,
+            )
+            data_ctx = self._load_and_build_features(ctx)
+            model_ctx = self._fit_and_evaluate_models(ctx, data_ctx, weekend_weight=weekend_weight)
+            return self._run_simulation_and_exports(ctx, data_ctx, model_ctx, n_simulations=n_simulations)
+        finally:
+            (
+                self.simulator.enable_race_control,
+                self.simulator.enable_weather,
+                self.simulator.enable_pit_strategy,
+                self.feature_engineer.enable_race_pace,
+                self.feature_engineer.enable_tire_degradation,
+                self.feature_engineer.enable_pit_strategy,
+                self.feature_engineer.enable_weather,
+                self.feature_engineer.expected_grid_size,
+                self.model_trainer.feature_cols,
+                self.model_evaluator.feature_cols,
+                self.predictor.feature_cols,
+            ) = prev_state
 
     def _resolve_run_context(
         self,
@@ -156,7 +189,7 @@ class RacePredictionPipeline:
         if not t_key:
             raise ValueError("A track identifier ('track_key' or 'track_id') must be provided.")
         track_key = str(t_key).lower().strip()
-        valid_models = {"rf", "xgb", "ridge", "hybrid", "ensemble", "multi", "weekend_only"}
+        valid_models = {"rf", "xgb", "ridge", "hybrid", "ensemble", "multi", "auto", "weekend_only"}
         model_choice = (model or "ensemble").lower().strip()
         if weekend_only or model_choice == "weekend_only":
             weekend_only = True
@@ -164,7 +197,7 @@ class RacePredictionPipeline:
         elif model_choice not in valid_models:
             raise ValueError(
                 f"Invalid model '{model}'. Supported models are: 'rf' (Random Forest only), "
-                f"'xgb' (XGBoost only), 'ridge' (Ridge Regression only), 'hybrid' (60% RF / 40% XGBoost ensemble), 'ensemble' or 'multi' (Validated Multi-Model), 'weekend_only' (Active Weekend Telemetry)."
+                f"'xgb' (XGBoost only), 'ridge' (Ridge Regression only), 'hybrid' (60% RF / 40% XGBoost ensemble), 'ensemble' or 'multi' (Validated Multi-Model), 'auto' (Walk-Forward Winner), 'weekend_only' (Active Weekend Telemetry)."
             )
 
         custom_weights = None
@@ -183,7 +216,7 @@ class RacePredictionPipeline:
                 raise ValueError(f"Weights must each be between 0 and 1.0 (or 0 and 100%). Got rf_weight={rf_weight}, xgb_weight={xgb_weight}.")
             if abs((rf_w + xgb_w) - 1.0) > 1e-4:
                 raise ValueError(f"Weight sum must equal 1.0 (or 100%). Got {rf_w + xgb_w:.4f}.")
-            if model_choice in {"rf", "xgb", "ridge", "ensemble", "multi"}:
+            if model_choice in {"rf", "xgb", "ridge", "ensemble", "multi", "auto"}:
                 raise ValueError(f"Custom weights cannot be used with '{model_choice}' model. Custom weights require hybrid model.")
             model_choice = "hybrid"
             custom_weights = (rf_w, xgb_w)
@@ -314,6 +347,7 @@ class RacePredictionPipeline:
         quali_df = None
         is_provisional_quali = False
         provisional_quali_meta = None
+        training_features = None
         if stage in ["after_qualifying", "before_race", "post_race"]:
             quali_df = self.data_loader.load_target_qualifying(track_key, year, round_num=target_round, historical_tracks=tracks)
 
@@ -330,21 +364,48 @@ class RacePredictionPipeline:
             expected_grid_size=expected_grid_size,
         )
 
+        prov = str(grid_meta.get("provenance", "")).lower()
+        verified_grid_provenances = {
+            GridProvenance.FIA_OFFICIAL.value,
+            GridProvenance.F1_WEBSITE.value,
+            "f1_website_grid",
+            GridProvenance.OPENF1_API.value,
+            GridProvenance.ALGORITHMIC_FALLBACK.value,
+            GridProvenance.HISTORICAL_RACE_RESULTS.value,
+        }
+        historical_grid_complete = (
+            stage == "post_race"
+            or (
+                year < get_active_season()
+                and grid_meta.get("completed_race_verified") is True
+            )
+        )
+        if (
+            starting_grid_df is not None
+            and not starting_grid_df.empty
+            and stage in {"after_qualifying", "before_race", "post_race"}
+            and (prov not in verified_grid_provenances or (
+                prov == GridProvenance.HISTORICAL_RACE_RESULTS.value
+                and not historical_grid_complete
+            ))
+        ):
+            raise ValueError(
+                f"Starting grid provenance '{prov or 'unknown'}' is not verified for "
+                f"{year} Round {target_round} at stage '{stage}'."
+            )
+
         if quali_df is None or quali_df.empty:
-            prov = grid_meta.get("provenance", "")
             verified_historical_provenances = {
                 GridProvenance.HISTORICAL_RACE_RESULTS.value,
-                "historical_race_results",
                 GridProvenance.F1_WEBSITE.value,
                 "f1_website_grid",
                 GridProvenance.FIA_OFFICIAL.value,
-                "fia_official_manifest",
-                "fia_manifest",
                 GridProvenance.OPENF1_API.value,
-                "openf1_grid",
+                GridProvenance.ALGORITHMIC_FALLBACK.value,
             }
             if starting_grid_df is not None and not starting_grid_df.empty and (
-                year < 2018 or prov in verified_historical_provenances
+                prov in verified_historical_provenances
+                and (prov != GridProvenance.HISTORICAL_RACE_RESULTS.value or historical_grid_complete)
             ):
                 logger.info(
                     f"Using verified starting grid directly for {track_name} {year} "
@@ -377,7 +438,24 @@ class RacePredictionPipeline:
                     logger.info(
                         f"Target qualifying not yet completed/observed for stage '{stage}'. Running pre-race qualifying prediction model..."
                     )
-                provisional_quali_meta = self.predict_qualifying(track_key=track_key, year=year, stage=stage, round_num=target_round)
+                self.feature_engineer.expected_grid_size = expected_grid_size
+                training_features = self.feature_engineer.build_training_dataset(
+                    races_df=races_df,
+                    qualis_df=qualis_df,
+                    practice_sessions_by_round=sessions_by_round,
+                    train_rounds=train_rounds,
+                    stage=stage,
+                )
+                provisional_quali_meta = self.predict_qualifying(
+                    track_key=track_key,
+                    year=year,
+                    stage=stage,
+                    round_num=target_round,
+                    preloaded_races_df=races_df,
+                    preloaded_qualis_df=qualis_df,
+                    preloaded_sessions_by_round=sessions_by_round,
+                    preloaded_train_features=training_features,
+                )
                 is_provisional_quali = True
                 quali_df = provisional_quali_meta["predictions"][["Abbreviation", "TeamName", "PredictedPosition"]].copy()
                 quali_df.rename(columns={"PredictedPosition": "Position"}, inplace=True)
@@ -420,13 +498,14 @@ class RacePredictionPipeline:
 
         self.feature_engineer.expected_grid_size = expected_grid_size
         if not weekend_only:
-            training_features = self.feature_engineer.build_training_dataset(
-                races_df=races_df,
-                qualis_df=qualis_df,
-                practice_sessions_by_round=sessions_by_round,
-                train_rounds=train_rounds,
-                stage=stage,
-            )
+            if training_features is None:
+                training_features = self.feature_engineer.build_training_dataset(
+                    races_df=races_df,
+                    qualis_df=qualis_df,
+                    practice_sessions_by_round=sessions_by_round,
+                    train_rounds=train_rounds,
+                    stage=stage,
+                )
         else:
             training_features = None
 
@@ -445,7 +524,6 @@ class RacePredictionPipeline:
             weekend_only=weekend_only,
             track_profile=ctx["track_profile"],
         )
-
         configured_features = list(self.model_config.get("features", []))
         if weekend_only:
             configured_features = [f for f in configured_features if f in WEEKEND_ONLY_FEATURES]
@@ -473,10 +551,19 @@ class RacePredictionPipeline:
             leakage_report = self.data_validator.audit_leakage(
                 training_df=training_features,
                 target_df=target_features,
-                target_round=target_round
+                target_round=target_round,
+                stage=stage,
             )
             if not leakage_report["is_clean"]:
                 raise AssertionError(f"Leakage check failed: {leakage_report['violations']}")
+
+        if "StartingGridStatus" in target_features.columns:
+            status_values = target_features["StartingGridStatus"]
+            if stage in PRE_QUALI_STAGES:
+                status_values = status_values.fillna(StartingGridStatus.CLASSIFIED.value)
+            target_features["StartingGridStatus"] = status_values.map(
+                lambda value: normalize_starting_grid_status(value).value
+            )
 
         sort_candidates = ["simulation_start_rank", "ActualStartingGrid", "GridPosition", "provisional_grid_position"]
         sort_col = next((c for c in sort_candidates if c in target_features.columns and target_features[c].notna().any()), None)
@@ -501,6 +588,7 @@ class RacePredictionPipeline:
         weekend_weight: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Run walk-forward validation, train final estimators, and compute blended deterministic scores."""
+        self.dnf_hazard_model = None
         year = ctx["year"]
         stage = ctx["stage"]
         model_choice = ctx["model_choice"]
@@ -599,6 +687,24 @@ class RacePredictionPipeline:
                 selected_mae = eval_results.get("multi_mae", eval_results.get("best_mae"))
                 selection_method = "Validated Multi-Model Ensemble (Phase 4)"
                 residuals = eval_results.get("multi_residuals", eval_results.get("selected_residuals", np.array([])))
+            elif model_choice == "auto":
+                selected_rf_weight = float(eval_results.get("best_w_rf", 0.40))
+                selected_xgb_weight = float(eval_results.get("best_w_xgb", 0.30))
+                selected_ridge_weight = float(eval_results.get("best_w_ridge", 0.30))
+                tot_w = selected_rf_weight + selected_xgb_weight + selected_ridge_weight
+                if tot_w > 0:
+                    selected_rf_weight /= tot_w
+                    selected_xgb_weight /= tot_w
+                    selected_ridge_weight /= tot_w
+                else:
+                    selected_rf_weight, selected_xgb_weight, selected_ridge_weight = 0.40, 0.30, 0.30
+                selected_model_name = str(
+                    eval_results.get("best_model_name")
+                    or f"Auto Ensemble ({int(round(selected_rf_weight * 100))}% RF / {int(round(selected_xgb_weight * 100))}% XGB / {int(round(selected_ridge_weight * 100))}% Ridge)"
+                )
+                selected_mae = eval_results.get("best_mae")
+                selection_method = "Dynamic Walk-Forward Tournament Winner"
+                residuals = eval_results.get("selected_residuals", np.array([]))
             elif model_choice == "hybrid":
                 if custom_weights is not None:
                     selected_rf_weight, selected_xgb_weight = custom_weights
@@ -614,17 +720,21 @@ class RacePredictionPipeline:
                     if residuals is None:
                         residuals = eval_results.get("selected_residuals", np.array([]))
                 else:
-                    selected_rf_weight = 0.60
-                    selected_xgb_weight = 0.40
-                    selected_model_name = "Hybrid Ensemble (60% RF / 40% XGB)"
-                    selection_method = "User Selected Hybrid (60% RF / 40% XGB)"
+                    selected_rf_weight = float(sel_cfg.get("fixed_rf_weight", 0.60))
+                    selected_xgb_weight = float(sel_cfg.get("fixed_xgb_weight", 0.40))
+                    rf_pct = int(round(selected_rf_weight * 100))
+                    xgb_pct = int(round(selected_xgb_weight * 100))
+                    selected_model_name = f"Hybrid Ensemble ({rf_pct}% RF / {xgb_pct}% XGB)"
+                    selection_method = f"User Selected Hybrid ({rf_pct}% RF / {xgb_pct}% XGB)"
                     match = next((x for x in eval_results.get("ensemble_comparisons", []) if abs(x["rf_weight"] - selected_rf_weight) < 1e-4), None)
                     selected_mae = match["mae"] if match else eval_results.get("best_mae")
                     residuals = eval_results.get("selected_residuals", np.array([]))
             else:
-                selected_rf_weight = 0.60
-                selected_xgb_weight = 0.40
-                selected_model_name = "Hybrid Ensemble (60% RF / 40% XGB)"
+                selected_rf_weight = float(sel_cfg.get("fixed_rf_weight", 0.60))
+                selected_xgb_weight = float(sel_cfg.get("fixed_xgb_weight", 0.40))
+                rf_pct = int(round(selected_rf_weight * 100))
+                xgb_pct = int(round(selected_xgb_weight * 100))
+                selected_model_name = f"Hybrid Ensemble ({rf_pct}% RF / {xgb_pct}% XGB)"
                 selection_method = "Fixed Configuration (Manual Ensemble)"
                 match = next((x for x in eval_results.get("ensemble_comparisons", []) if abs(x["rf_weight"] - selected_rf_weight) < 1e-4), None)
                 selected_mae = match["mae"] if match else eval_results.get("best_mae")
@@ -637,7 +747,16 @@ class RacePredictionPipeline:
             empirical_dnf = eval_results.get("empirical_dnf_rate", 0.158)
             team_residuals = eval_results.get("team_residuals") if eval_results.get("is_out_of_sample") else None
             mae_disp = f"MAE={selected_mae:.4f}" if selected_mae is not None else "MAE=N/A"
-            logger.info(f"Selected model: {selected_model_name} via {selection_method} ({mae_disp})")
+            wf_winner = eval_results.get("best_model_name")
+            wf_mae = eval_results.get("best_mae")
+            if eval_results.get("is_out_of_sample") and wf_winner:
+                wf_mae_disp = f"MAE={wf_mae:.4f}" if wf_mae is not None else "MAE=N/A"
+                logger.info(
+                    f"Walk-forward tournament winner: {wf_winner} ({wf_mae_disp}) | "
+                    f"Selected model: {selected_model_name} via {selection_method} ({mae_disp})"
+                )
+            else:
+                logger.info(f"Selected model: {selected_model_name} via {selection_method} ({mae_disp})")
 
             imputer, rf_model, xgb_model, _ = self.model_trainer.fit(training_features)
             ridge_model = getattr(self.model_trainer, "ridge_model", None)
@@ -677,6 +796,7 @@ class RacePredictionPipeline:
                 grid_weight=sparse_grid_w,
                 ml_weight=sparse_ml_w,
                 model_mode=model_choice,
+                stage=stage,
             )
 
             if weekend_weight is not None and 0.0 < weekend_weight < 1.0:
@@ -791,6 +911,8 @@ class RacePredictionPipeline:
         sim_meta["selected_xgb_weight"] = selected_xgb_weight
         sim_meta["selected_ridge_weight"] = selected_ridge_weight
         sim_meta["circuit_type"] = circuit_type
+        sim_meta["circuit_type_breakdown"] = eval_results.get("circuit_type_breakdown", {})
+        sim_meta["circuit_breakdown"] = eval_results.get("circuit_breakdown", {})
         sim_meta["grid_weight"] = w_grid
         sim_meta["ml_weight"] = w_ml
 
@@ -928,6 +1050,10 @@ class RacePredictionPipeline:
         year: Optional[int] = None,
         stage: str = "after_sprint_race",
         round_num: Optional[int] = None,
+        preloaded_races_df: Optional[pd.DataFrame] = None,
+        preloaded_qualis_df: Optional[pd.DataFrame] = None,
+        preloaded_sessions_by_round: Optional[Dict[int, Dict[str, pd.DataFrame]]] = None,
+        preloaded_train_features: Optional[pd.DataFrame] = None,
     ) -> Dict[str, Any]:
         """Delegate provisional qualifying prediction to QualifyingPredictor."""
         self.qualifying_predictor.output_dir = self.output_dir
@@ -937,6 +1063,10 @@ class RacePredictionPipeline:
             year=year,
             stage=stage,
             round_num=round_num,
+            preloaded_races_df=preloaded_races_df,
+            preloaded_qualis_df=preloaded_qualis_df,
+            preloaded_sessions_by_round=preloaded_sessions_by_round,
+            preloaded_train_features=preloaded_train_features,
         )
 
     def _audit_prediction_integrity(
@@ -973,7 +1103,12 @@ class RacePredictionPipeline:
 
         # Separate active classified starters from non-starters (DNS/DSQ)
         status_col = sim_results.get("StartingGridStatus", pd.Series(["CLASSIFIED"] * n_drivers, index=sim_results.index))
-        active_sim = sim_results[~status_col.isin(["DNS", "DSQ"])]
+        status_col = status_col.map(
+            lambda value: normalize_starting_grid_status(value).value
+        )
+        active_sim = sim_results[
+            ~status_col.isin({StartingGridStatus.DNS.value, StartingGridStatus.DSQ.value})
+        ]
         n_active = len(active_sim)
 
         # Mandatory prediction columns that MUST NOT contain NaN for active starters
@@ -1118,3 +1253,77 @@ class RacePredictionPipeline:
             is_provisional_quali=is_provisional_quali,
             walk_forward_mae=walk_forward_mae,
         )
+
+    def evaluate_capability_ablation(
+        self,
+        races_df: pd.DataFrame,
+        qualis_df: pd.DataFrame,
+        practice_sessions_by_round: Dict[int, Dict[str, pd.DataFrame]],
+        train_rounds: List[int],
+        stage: str = "after_qualifying",
+        capability_profiles: Optional[Dict[str, Dict[str, bool]]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Compares chronological walk-forward MAE across capability combinations
+        without mutating configured defaults.
+        """
+        baseline = {
+            "race_pace_intelligence": True,
+            "tire_degradation_modeling": False,
+            "pit_strategy_simulator": False,
+            "race_control_model": True,
+            "weather_aware_prediction": False,
+        }
+        profiles = capability_profiles or {
+            "baseline": dict(baseline),
+            "with_tire_deg": {**baseline, "tire_degradation_modeling": True},
+            "with_pit_strategy": {
+                **baseline,
+                "tire_degradation_modeling": True,
+                "pit_strategy_simulator": True,
+            },
+            "with_weather": {**baseline, "weather_aware_prediction": True},
+            "all_enabled": {k: True for k in baseline},
+        }
+
+        prev_flags = (
+            self.feature_engineer.enable_race_pace,
+            self.feature_engineer.enable_tire_degradation,
+            self.feature_engineer.enable_pit_strategy,
+            self.feature_engineer.enable_weather,
+        )
+        results: List[Dict[str, Any]] = []
+        try:
+            for name, caps in profiles.items():
+                self.feature_engineer.enable_race_pace = bool(caps.get("race_pace_intelligence", True))
+                self.feature_engineer.enable_tire_degradation = bool(caps.get("tire_degradation_modeling", False))
+                self.feature_engineer.enable_pit_strategy = bool(caps.get("pit_strategy_simulator", False))
+                self.feature_engineer.enable_weather = bool(caps.get("weather_aware_prediction", False))
+
+                training_features = self.feature_engineer.build_training_dataset(
+                    races_df=races_df,
+                    qualis_df=qualis_df,
+                    practice_sessions_by_round=practice_sessions_by_round,
+                    train_rounds=train_rounds,
+                    stage=stage,
+                )
+                wf = self.model_evaluator.evaluate_walk_forward(training_features, stage=stage)
+                results.append({
+                    "profile": name,
+                    "capabilities": dict(caps),
+                    "best_model_name": wf.get("best_model_name"),
+                    "best_mae": wf.get("best_mae"),
+                    "validation_status": wf.get("validation_status"),
+                    "sample_count": int(wf.get("sample_count", 0)),
+                })
+        finally:
+            (
+                self.feature_engineer.enable_race_pace,
+                self.feature_engineer.enable_tire_degradation,
+                self.feature_engineer.enable_pit_strategy,
+                self.feature_engineer.enable_weather,
+            ) = prev_flags
+
+        scored = [r for r in results if r["best_mae"] is not None]
+        best_profile = min(scored, key=lambda r: r["best_mae"])["profile"] if scored else None
+        return {"profiles": results, "best_profile": best_profile, "stage": stage}

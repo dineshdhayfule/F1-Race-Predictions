@@ -74,6 +74,11 @@ class QualifyingPredictor:
         stage: str = "after_sprint_race",
         round_num: Optional[int] = None,
         track_profile: Optional[TrackProfile] = None,
+        preloaded_races_df: Optional[pd.DataFrame] = None,
+        preloaded_qualis_df: Optional[pd.DataFrame] = None,
+        preloaded_sessions_by_round: Optional[Dict[int, Dict[str, pd.DataFrame]]] = None,
+        preloaded_train_features: Optional[pd.DataFrame] = None,
+        model: str = "ensemble",
     ) -> Dict[str, Any]:
         """Predicts Race Qualifying outcome when qualifying has not yet occurred."""
         year = year or get_active_season()
@@ -144,30 +149,33 @@ class QualifyingPredictor:
                 "No prior same-season historical rounds exist to train qualifying models. "
                 "The qualifying prediction pipeline requires at least 1 completed round."
             )
-        races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
-        qualis_df = qualis_df if qualis_df is not None else pd.DataFrame()
-        sessions_by_round = self.data_loader.load_all_practice_sessions(year, train_rounds)
+        if preloaded_races_df is not None:
+            races_df = preloaded_races_df
+            qualis_df = preloaded_qualis_df if preloaded_qualis_df is not None else pd.DataFrame()
+        else:
+            races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
+            qualis_df = qualis_df if qualis_df is not None else pd.DataFrame()
 
-        train_features = self.feature_engineer.build_training_dataset(
-            races_df=races_df,
-            qualis_df=qualis_df,
-            practice_sessions_by_round=sessions_by_round,
-            train_rounds=train_rounds,
-            stage=stage,
-        )
+        if preloaded_train_features is not None:
+            train_features = preloaded_train_features.copy()
+        else:
+            sessions_by_round = (
+                preloaded_sessions_by_round
+                if preloaded_sessions_by_round is not None
+                else self.data_loader.load_all_practice_sessions(year, train_rounds)
+            )
+            train_features = self.feature_engineer.build_training_dataset(
+                races_df=races_df,
+                qualis_df=qualis_df,
+                practice_sessions_by_round=sessions_by_round,
+                train_rounds=train_rounds,
+                stage=stage,
+            )
         for col in self.QUALI_FEATURE_COLS:
             if col not in train_features.columns:
                 train_features[col] = np.nan
 
-        fallback_grid_pos = float(self.feature_engineer.expected_grid_size)
         quali_target_map = {}
-        if races_df is not None and not races_df.empty and "Round" in races_df.columns and "Abbreviation" in races_df.columns:
-            r_norm = races_df.copy()
-            r_norm["Abbreviation"] = normalize_driver_series(r_norm["Abbreviation"])
-            for _, row in r_norm.iterrows():
-                gp = pd.to_numeric(row.get("GridPosition"), errors="coerce")
-                if pd.notna(gp):
-                    quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(gp) if gp > 0 else fallback_grid_pos
         if qualis_df is not None and not qualis_df.empty and "Round" in qualis_df.columns and "Abbreviation" in qualis_df.columns:
             q_norm = qualis_df.copy()
             q_norm["Abbreviation"] = normalize_driver_series(q_norm["Abbreviation"])
@@ -179,9 +187,15 @@ class QualifyingPredictor:
                         quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(qp)
 
         train_features["TargetQualifyingPosition"] = [
-            quali_target_map.get((int(r_val), drv), fallback_grid_pos)
+            quali_target_map.get((int(r_val), drv), np.nan)
             for r_val, drv in zip(train_features["Round"], train_features["Abbreviation"])
         ]
+        train_features = train_features.dropna(subset=["TargetQualifyingPosition"]).copy()
+        if train_features.empty:
+            raise ValueError(
+                f"Cannot train qualifying prediction for {track_name} {year}: "
+                "prior rounds contain no actual qualifying-position targets."
+            )
 
         weekend_sessions = self.data_loader.load_weekend_sessions(
             track_key=track_key_clean,
@@ -273,7 +287,8 @@ class QualifyingPredictor:
             )
 
         val_rounds = [r for r in train_rounds if r >= 4]
-        rf_res, xgb_res, ridge_res, actuals = [], [], [], []
+        rf_res, xgb_res, ridge_res, actuals, oof_teams = [], [], [], [], []
+        valid_folds = 0
 
         models_cfg = self.model_config.get("models", {})
         rf_cfg = models_cfg.get("random_forest", {})
@@ -285,11 +300,12 @@ class QualifyingPredictor:
             te = train_features[train_features["Round"] == r]
             if tr.empty or te.empty:
                 missing_part = "training" if tr.empty else "validation"
-                raise ValueError(
-                    f"Cannot run chronological qualifying validation for Round {r}: "
-                    f"{missing_part} fold is empty. Required historical race-result data is missing "
-                    "or unusable; collect the completed prior rounds before retrying."
+                logger.warning(
+                    f"Skipping chronological qualifying validation for Round {r}: "
+                    f"{missing_part} fold is empty."
                 )
+                continue
+            valid_folds += 1
             imp = create_feature_imputer(strategy="median")
             X_tr = imp.fit_transform(tr[self.QUALI_FEATURE_COLS])
             X_te = imp.transform(te[self.QUALI_FEATURE_COLS])
@@ -307,7 +323,7 @@ class QualifyingPredictor:
             p_rf = rf.predict(X_te)
 
             model_xgb = xgb.XGBRegressor(
-                n_estimators=int(xgb_cfg.get("n_estimators", 250)),
+                n_estimators=int(xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250))),
                 max_depth=int(xgb_cfg.get("max_depth", 3)),
                 learning_rate=float(xgb_cfg.get("learning_rate", 0.015)),
                 subsample=float(xgb_cfg.get("subsample", 0.8)),
@@ -328,21 +344,55 @@ class QualifyingPredictor:
             xgb_res.extend(p_xgb)
             ridge_res.extend(p_ridge)
             actuals.extend(y_te)
+            if "TeamName" in te.columns:
+                oof_teams.extend(te["TeamName"].fillna("").astype(str).tolist())
+            else:
+                oof_teams.extend([""] * len(te))
 
+        w_rf, w_xgb, w_ridge = 0.40, 0.30, 0.30
+        selected_model_name = "Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)"
         team_residuals: Dict[str, np.ndarray] = {}
-        if val_rounds and len(actuals) > 0:
+        if valid_folds > 0 and len(actuals) > 0:
             actuals_arr = np.array(actuals)
-            ens_arr = 0.40 * np.array(rf_res) + 0.30 * np.array(xgb_res) + 0.30 * np.array(ridge_res)
+            rf_arr = np.array(rf_res)
+            xgb_arr = np.array(xgb_res)
+            ridge_arr = np.array(ridge_res)
+            if str(model or "ensemble").lower().strip() == "auto":
+                candidates = [
+                    ("Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)", 0.40, 0.30, 0.30),
+                    ("100% RF", 1.0, 0.0, 0.0),
+                    ("100% XGB", 0.0, 1.0, 0.0),
+                    ("100% Ridge", 0.0, 0.0, 1.0),
+                    ("60% RF / 40% XGB", 0.60, 0.40, 0.0),
+                ]
+                best_cand = min(
+                    candidates,
+                    key=lambda c: float(mean_absolute_error(actuals_arr, c[1] * rf_arr + c[2] * xgb_arr + c[3] * ridge_arr)),
+                )
+                selected_model_name, w_rf, w_xgb, w_ridge = best_cand
+
+            ens_arr = w_rf * rf_arr + w_xgb * xgb_arr + w_ridge * ridge_arr
             mae = float(mean_absolute_error(actuals_arr, ens_arr))
             residuals = actuals_arr - ens_arr
+            for team_name, res_val in zip(oof_teams, residuals):
+                if team_name:
+                    team_residuals.setdefault(team_name, []).append(float(res_val))
+            team_residuals = {t: np.asarray(vals, dtype=float) for t, vals in team_residuals.items()}
             sigma = max(1.5, float(median_abs_deviation(residuals) * 1.4826))
             corr, _ = spearmanr(actuals_arr, ens_arr)
+            if not np.isfinite(corr):
+                corr = None
+                spearman_status = "UNAVAILABLE"
+            else:
+                corr = float(corr)
+                spearman_status = "AVAILABLE"
             calibration_source = "walk_forward_oof"
         else:
             fallback_sigma = float(self.model_config.get("monte_carlo", {}).get("fallback_sigma", 2.85))
             sigma = fallback_sigma
             mae = None
             corr = None
+            spearman_status = "UNAVAILABLE"
             calibration_source = "prior_fallback"
             logger.info(
                 f"Early-season qualifying calibration (Round {target_round}): Walk-forward validation unavailable "
@@ -382,8 +432,11 @@ class QualifyingPredictor:
         ridge_final = self.model_trainer.fit_ridge(X_tr_full, y_tr_full)
         p_ridge_final = ridge_final.predict(X_tgt)
 
-        scores = 0.40 * p_rf_final + 0.30 * p_xgb_final + 0.30 * p_ridge_final
-        logger.info("Qualifying ensemble weights: 40% RF / 30% XGB / 30% Ridge")
+        scores = w_rf * p_rf_final + w_xgb * p_xgb_final + w_ridge * p_ridge_final
+        logger.info(
+            f"Qualifying model '{selected_model_name}' weights: "
+            f"{w_rf*100:.0f}% RF / {w_xgb*100:.0f}% XGB / {w_ridge*100:.0f}% Ridge"
+        )
 
         rng = np.random.default_rng(seed)
         n_sims = int(self.model_config.get("monte_carlo", {}).get("default_simulations", 10000))
@@ -444,9 +497,10 @@ class QualifyingPredictor:
             "year": year,
             "stage": stage,
             "target_round": target_round,
-            "selected_model": "Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)",
+            "selected_model": selected_model_name,
             "selected_mae": mae,
             "spearman": corr,
+            "spearman_status": spearman_status,
             "calibrated_sigma": sigma,
             "calibration_source": calibration_source,
             "team_residuals": team_residuals,

@@ -77,7 +77,7 @@ class DataManager:
         )
 
         # Configured tracks
-        self.tracks_config_path = resolve_config_file("tracks.json", root_dir)
+        self.tracks_config_path = resolve_config_file("tracks.json", self.root_dir)
         self.tracks_config: Dict[str, Any] = {}
         if self.tracks_config_path.exists():
             try:
@@ -218,17 +218,20 @@ class DataManager:
     def discover_cache_data(
         self,
         year: Optional[int] = None,
-        track: Optional[str] = None
+        track: Optional[str] = None,
+        namespaces: Optional[Set[str]] = None,
     ) -> List[Path]:
         """
         Discovers disposable cache files only beneath the configured cache root.
         Event filters apply to structured calendar/grid namespaces; FastF1's
-        shared HTTP database is included only for unfiltered cache cleanup.
+        shared HTTP database is included only for unfiltered cache cleanup or
+        when 'fastf1' is explicitly requested in namespaces.
         """
         candidates: List[Path] = []
         if not self.cache_dir.exists():
             return candidates
 
+        ns_filter = {str(n).lower().strip() for n in namespaces} if namespaces is not None else None
         track_key = track.lower().strip() if track else None
         if track_key:
             track_key = resolve_circuit_key(track_key, root_dir=self.root_dir) or track_key
@@ -244,6 +247,8 @@ class DataManager:
                 relative_parts = [part.lower() for part in path.relative_to(self.cache_dir).parts]
                 namespace = relative_parts[0] if relative_parts else ""
 
+                if ns_filter is not None and namespace not in ns_filter:
+                    continue
                 if year is not None and not contains_year(path, self.cache_dir):
                     continue
                 if track_key:
@@ -260,20 +265,41 @@ class DataManager:
 
         # Remove pre-namespace grid-cache files without treating raw datasets
         # or authoritative manifests as disposable cache.
-        legacy_grid_root = self.raw_data_dir / "grids"
-        if legacy_grid_root.exists() and self._is_managed_discovery_root(legacy_grid_root):
-            for path in legacy_grid_root.rglob("*.json"):
-                if not path.name.endswith(("_openf1_grid.json", "_f1_website_grid.json")):
-                    continue
-                if year is not None and not contains_year(path, legacy_grid_root):
-                    continue
-                if track_key and not self._legacy_grid_cache_matches_track(path, track_key):
-                    continue
-                protected, _ = self.is_protected(path)
-                if not protected:
-                    candidates.append(path)
+        if ns_filter is None or "grids" in ns_filter:
+            legacy_grid_root = self.raw_data_dir / "grids"
+            if legacy_grid_root.exists() and self._is_managed_discovery_root(legacy_grid_root):
+                for path in legacy_grid_root.rglob("*.json"):
+                    if not path.name.endswith(("_openf1_grid.json", "_f1_website_grid.json")):
+                        continue
+                    if year is not None and not contains_year(path, legacy_grid_root):
+                        continue
+                    if track_key and not self._legacy_grid_cache_matches_track(path, track_key):
+                        continue
+                    protected, _ = self.is_protected(path)
+                    if not protected:
+                        candidates.append(path)
 
         return sorted(list(set(candidates)))
+
+    def check_fastf1_cache_metadata(self) -> Dict[str, Any]:
+        """Inspect fastf1_cache_meta.json and report version/schema compatibility."""
+        from apexgrid.utils.paths import get_fastf1_cache_metadata
+        import fastf1
+
+        current_ver = str(getattr(fastf1, "__version__", "unknown"))
+        meta = get_fastf1_cache_metadata(self.root_dir)
+        if meta is None:
+            return {"present": False, "is_compatible": False, "current_version": current_ver, "cached_version": None}
+        cached_ver = str(meta.get("fastf1_version", ""))
+        schema_ver = meta.get("schema_version")
+        compatible = (cached_ver == current_ver) and (schema_ver == 1)
+        return {
+            "present": True,
+            "is_compatible": compatible,
+            "current_version": current_ver,
+            "cached_version": cached_ver,
+            "schema_version": schema_ver,
+        }
 
     def _legacy_grid_cache_matches_track(self, path: Path, track_key: str) -> bool:
         try:
@@ -358,6 +384,26 @@ class DataManager:
                         candidates.append(p)
 
         return sorted(list(set(candidates)))
+
+    def check_fastf1_cache_metadata(self) -> Dict[str, Any]:
+        """Inspect fastf1_cache_meta.json and report version/schema compatibility."""
+        from apexgrid.utils.paths import get_fastf1_cache_metadata
+        import fastf1
+
+        current_ver = str(getattr(fastf1, "__version__", "unknown"))
+        meta = get_fastf1_cache_metadata(self.root_dir)
+        if meta is None:
+            return {"present": False, "is_compatible": False, "current_version": current_ver, "cached_version": None}
+        cached_ver = str(meta.get("fastf1_version", ""))
+        schema_ver = meta.get("schema_version")
+        compatible = (cached_ver == current_ver) and (schema_ver == 1)
+        return {
+            "present": True,
+            "is_compatible": compatible,
+            "current_version": current_ver,
+            "cached_version": cached_ver,
+            "schema_version": schema_ver,
+        }
 
     def discover_collected_datasets(
         self,

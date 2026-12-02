@@ -56,6 +56,23 @@ def test_resolve_driver_metadata_prefers_session_df():
     assert meta["number"] == 44
 
 
+def test_driver_metadata_uses_catalog_when_session_values_are_missing():
+    session = pd.DataFrame([{
+        "Abbreviation": "VER",
+        "FullName": pd.NA,
+        "DriverNumber": pd.NA,
+        "TeamName": pd.NA,
+    }])
+
+    metadata = resolve_driver_metadata("VER", session)
+
+    assert metadata == {
+        "full_name": "Max Verstappen",
+        "number": 3,
+        "default_team": "Red Bull Racing",
+    }
+
+
 def test_pre_2018_after_qualifying_accepts_f1_website_grid_provenance(tmp_path):
     """
     Verifies that a pre-2018 race with cached f1_website_grid provenance and quali_df=None

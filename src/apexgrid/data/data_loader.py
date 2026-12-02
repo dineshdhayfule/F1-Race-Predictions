@@ -70,10 +70,24 @@ def is_historical_sprint_round(
         return round_num in sprint_calendar[year]
 
     if season_dir is None:
-        from apexgrid.utils.paths import get_runtime_root
+        from apexgrid.utils.paths import get_runtime_root, resolve_config_file
+        import json
+
         runtime_root = get_runtime_root()
-        raw_season = runtime_root / "data" / "raw" / "season" / str(year)
-        proc_season = runtime_root / "data" / "processed" / "season" / str(year)
+        raw_rel, proc_rel = "data/raw", "data/processed"
+        settings_path = resolve_config_file("settings.json", runtime_root)
+        if settings_path.exists():
+            try:
+                with open(settings_path, "r", encoding="utf-8") as sf:
+                    p_cfg = json.load(sf).get("paths", {})
+                raw_rel = p_cfg.get("raw_data_dir") or p_cfg.get("data_raw") or raw_rel
+                proc_rel = p_cfg.get("processed_data_dir") or p_cfg.get("data_processed") or proc_rel
+            except Exception:
+                pass
+        raw_base = Path(raw_rel) if Path(raw_rel).is_absolute() else (runtime_root / raw_rel)
+        proc_base = Path(proc_rel) if Path(proc_rel).is_absolute() else (runtime_root / proc_rel)
+        raw_season = raw_base / "season" / str(year)
+        proc_season = proc_base / "season" / str(year)
         if raw_season.exists():
             season_dir = raw_season
         elif proc_season.exists():
@@ -184,32 +198,48 @@ class DataLoader:
     @staticmethod
     def safe_read_csv(
         file_path: Union[str, Path],
-        normalize: bool = False
+        normalize: bool = False,
+        strict: bool = False,
     ) -> Optional[pd.DataFrame]:
         """
-        Safely reads a CSV file handling 0-byte, empty, or malformed data gracefully.
-        Returns None for missing, empty, or malformed files with informative logging.
-        Preserves descriptive ValueError if driver columns are missing.
+        Reads a CSV with optional strict handling for required datasets.
+        Non-strict mode returns None for missing, empty, or malformed files;
+        strict mode raises a descriptive exception instead.
         """
         p = Path(file_path)
         if not p.exists():
+            if strict:
+                raise FileNotFoundError(f"Required CSV dataset does not exist: {p}")
             return None
 
         if p.stat().st_size == 0:
             logger.warning(f"Skipping empty CSV file (0 bytes): {p}")
+            if strict:
+                raise ValueError(f"Required CSV dataset is empty: {p}")
             return None
 
         try:
             df = pd.read_csv(p)
         except pd.errors.EmptyDataError:
             logger.warning(f"Skipping CSV file with no columns to parse: {p}")
+            if strict:
+                raise ValueError(f"Required CSV dataset has no parseable columns: {p}")
             return None
         except pd.errors.ParserError as e:
             logger.error(f"Failed to parse malformed CSV file {p}: {e}")
+            if strict:
+                raise ValueError(f"Malformed CSV dataset {p}: {e}") from e
+            return None
+        except UnicodeDecodeError as e:
+            logger.error(f"Failed to decode CSV file {p}: {e}")
+            if strict:
+                raise ValueError(f"CSV dataset is not valid UTF-8 text: {p}") from e
             return None
 
         if df.empty:
             logger.warning(f"CSV file contains headers but zero data rows: {p}")
+            if strict:
+                raise ValueError(f"Required CSV dataset has headers but no data rows: {p}")
             if normalize:
                 try:
                     df = normalize_driver(df)
@@ -304,13 +334,13 @@ class DataLoader:
 
             qf = season_dir / f"{year}_round_{r_num}_qualifying.csv"
 
-            df_r = self.safe_read_csv(rf, normalize=True)
+            df_r = self.safe_read_csv(rf, normalize=True, strict=True)
             if df_r is not None and not df_r.empty:
                 df_r["Round"] = r_num
                 races.append(df_r)
 
             if qf.exists():
-                df_q = self.safe_read_csv(qf, normalize=True)
+                df_q = self.safe_read_csv(qf, normalize=True, strict=True)
                 if df_q is not None and not df_q.empty:
                     df_q["Round"] = r_num
                     qualis.append(df_q)
@@ -377,13 +407,13 @@ class DataLoader:
                         break
 
             if rf.exists():
-                df_r = self.safe_read_csv(rf, normalize=True)
+                df_r = self.safe_read_csv(rf, normalize=True, strict=True)
                 if df_r is not None and not df_r.empty:
                     df_r["Round"] = r_num
                     races.append(df_r)
 
             if qf.exists():
-                df_q = self.safe_read_csv(qf, normalize=True)
+                df_q = self.safe_read_csv(qf, normalize=True, strict=True)
                 if df_q is not None and not df_q.empty:
                     df_q["Round"] = r_num
                     qualis.append(df_q)
@@ -404,11 +434,23 @@ class DataLoader:
         Distinguishes Normal vs Sprint weekend per (year, round) without using
         track names or 2026 target configuration.
         """
-        season_dir = self.raw_data_dir / "season" / str(year)
-        if not season_dir.exists():
-            season_dir = self.processed_data_dir / "season" / str(year)
-        if not season_dir.exists():
-            season_dir = self.processed_data_dir
+        raw_season_dir = self.raw_data_dir / "season" / str(year)
+        proc_season_dir = self.processed_data_dir / "season" / str(year)
+        candidate_dirs = [
+            d for d in (raw_season_dir, proc_season_dir, self.processed_data_dir)
+            if d.exists()
+        ]
+        if not candidate_dirs:
+            candidate_dirs = [raw_season_dir]
+        season_dir = candidate_dirs[0]
+
+        def _find_session_file(*filenames: str) -> Optional[Path]:
+            for base_dir in candidate_dirs:
+                for fname in filenames:
+                    cand = base_dir / fname
+                    if cand.exists():
+                        return cand
+            return None
 
         from apexgrid.data.calendar_service import CalendarUnavailableError
 
@@ -431,45 +473,48 @@ class DataLoader:
                     r_num,
                     exc,
                 )
-                is_sprint = self.is_historical_sprint_round(
-                    year,
-                    r_num,
-                    season_dir=season_dir,
-                    sprint_calendar=sprint_calendar,
+                is_sprint = any(
+                    self.is_historical_sprint_round(
+                        year,
+                        r_num,
+                        season_dir=cdir,
+                        sprint_calendar=sprint_calendar,
+                    )
+                    for cdir in candidate_dirs
                 )
 
             if is_sprint:
                 # Sprint weekend: load FP1, Sprint Qualifying, Sprint Race
-                fp1_file = season_dir / f"{year}_round_{r_num}_fp1.csv"
-                if fp1_file.exists():
+                fp1_file = _find_session_file(f"{year}_round_{r_num}_fp1.csv")
+                if fp1_file is not None:
                     df = self.safe_read_csv(fp1_file, normalize=True)
                     if df is not None:
                         r_sessions["fp1"] = df
 
                 # Sprint Qualifying / Shootout
-                for sq_name in ("sprint_qualifying", "sprint_shootout", "sprint_quali", "sq"):
-                    sq_file = season_dir / f"{year}_round_{r_num}_{sq_name}.csv"
-                    if sq_file.exists():
-                        df = self.safe_read_csv(sq_file, normalize=True)
-                        if df is not None:
-                            r_sessions["sprint_qualifying"] = df
-                            break
+                sq_file = _find_session_file(
+                    *[f"{year}_round_{r_num}_{sq_name}.csv" for sq_name in ("sprint_qualifying", "sprint_shootout", "sprint_quali", "sq")]
+                )
+                if sq_file is not None:
+                    df = self.safe_read_csv(sq_file, normalize=True)
+                    if df is not None:
+                        r_sessions["sprint_qualifying"] = df
 
                 # Sprint Race
-                for sr_name in ("sprint_race", "sprint", "sr"):
-                    sr_file = season_dir / f"{year}_round_{r_num}_{sr_name}.csv"
-                    if sr_file.exists():
-                        df = self.safe_read_csv(sr_file, normalize=True)
-                        if df is not None:
-                            r_sessions["sprint_race"] = df
-                            break
+                sr_file = _find_session_file(
+                    *[f"{year}_round_{r_num}_{sr_name}.csv" for sr_name in ("sprint_race", "sprint", "sr")]
+                )
+                if sr_file is not None:
+                    df = self.safe_read_csv(sr_file, normalize=True)
+                    if df is not None:
+                        r_sessions["sprint_race"] = df
 
                 # FP2 and FP3 remain None for Sprint weekends
             else:
                 # Normal weekend: load FP1, FP2, FP3
                 for s in ("fp1", "fp2", "fp3"):
-                    sf = season_dir / f"{year}_round_{r_num}_{s}.csv"
-                    if sf.exists():
+                    sf = _find_session_file(f"{year}_round_{r_num}_{s}.csv")
+                    if sf is not None:
                         df = self.safe_read_csv(sf, normalize=True)
                         if df is not None:
                             r_sessions[s] = df
@@ -523,7 +568,7 @@ class DataLoader:
             ])
         for p in candidates:
             if p.exists():
-                df = self.safe_read_csv(p, normalize=True)
+                df = self.safe_read_csv(p, normalize=True, strict=True)
                 if df is not None:
                     return df
         return None
@@ -557,7 +602,7 @@ class DataLoader:
             ])
         for p in candidates:
             if p.exists():
-                df = self.safe_read_csv(p, normalize=True)
+                df = self.safe_read_csv(p, normalize=True, strict=True)
                 if df is not None:
                     return df
         return None

@@ -25,7 +25,14 @@ class PostRaceEvaluator:
         DNS non-starters distinctly from in-race retirements.
         """
         act = actual_race_df.copy()
-        pos_col = "Position" if "Position" in act.columns else "ActualFinish"
+        if "Position" in act.columns:
+            pos_col = "Position"
+        elif "ActualFinish" in act.columns:
+            pos_col = "ActualFinish"
+        else:
+            raise ValueError(
+                "actual_race_df must contain either a 'Position' or 'ActualFinish' column."
+            )
         status_col = "Status" if "Status" in act.columns else "RaceStatus"
 
         act["NumericFinish"] = pd.to_numeric(act[pos_col], errors="coerce")
@@ -75,10 +82,14 @@ class PostRaceEvaluator:
             mae_exp, mae_pred, spearman_stat = np.nan, np.nan, np.nan
             top1_act, top3_act, top5_act, top10_act = set(), set(), set(), set()
 
-        top1_pred = set(sim_results.sort_values("PredictedPosition").head(1)["Abbreviation"])
-        top3_pred = set(sim_results.sort_values("PredictedPosition").head(3)["Abbreviation"])
-        top5_pred = set(sim_results.sort_values("PredictedPosition").head(5)["Abbreviation"])
-        top10_pred = set(sim_results.sort_values("PredictedPosition").head(10)["Abbreviation"])
+        if "PredictedPosition" in sim_results.columns:
+            valid_pred_rows = sim_results.dropna(subset=["PredictedPosition"]).sort_values("PredictedPosition")
+            top1_pred = set(valid_pred_rows.head(1)["Abbreviation"])
+            top3_pred = set(valid_pred_rows.head(3)["Abbreviation"])
+            top5_pred = set(valid_pred_rows.head(5)["Abbreviation"])
+            top10_pred = set(valid_pred_rows.head(10)["Abbreviation"])
+        else:
+            top1_pred, top3_pred, top5_pred, top10_pred = set(), set(), set(), set()
 
         if not classified.empty:
             y_true_podium = (classified["NumericFinish"] <= 3).astype(int)

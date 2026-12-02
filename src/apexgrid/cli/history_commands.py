@@ -1,7 +1,7 @@
 """
 ApexGrid — Historical Formula 1 Analytics CLI Subcommands
 =========================================================
-Typer sub-application (`apexgrid history ...`) covering 1950–2026 driver,
+Typer sub-application (`apexgrid history ...`) covering 1950–Present driver,
 teammate, qualifying, race craft, circuit, standings, session, dominance,
 records, reliability, and regulatory era analytics.
 """
@@ -13,6 +13,10 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 import typer
+
+from apexgrid.utils.season_utils import get_active_season
+
+_ACTIVE_SEASON = get_active_season()
 
 APEX_RED = "#E10600"
 TELEMETRY_CYAN = "#00B4D8"
@@ -26,7 +30,7 @@ console = Console()
 
 history_app = typer.Typer(
     name="history",
-    help="Explore verified historical Formula 1 statistics and analytics across 1950–2026",
+    help=f"Explore verified historical Formula 1 statistics and analytics across 1950–{_ACTIVE_SEASON}",
     no_args_is_help=False,
     rich_markup_mode="rich",
 )
@@ -41,7 +45,7 @@ def _print_error(message: str, exc: Optional[Exception] = None, debug: bool = Fa
 
 @history_app.callback(invoke_without_command=True)
 def history_landing(ctx: typer.Context) -> None:
-    """Historical Formula 1 statistics subsystem (1950–2026)."""
+    """Historical Formula 1 statistics subsystem (1950–Present)."""
     if ctx.invoked_subcommand is None:
         from apexgrid.cli.historical_menu import HistoricalStatsMenu
         HistoricalStatsMenu().run()
@@ -310,9 +314,9 @@ def history_circuit(
     console.print(table)
 
 
-@history_app.command("standings", help="Query Formula 1 World Championship standings (1950–2026)")
+@history_app.command("standings", help=f"Query Formula 1 World Championship standings (1950–{_ACTIVE_SEASON})")
 def history_standings(
-    season: int = typer.Argument(2024, help="Championship season year"),
+    season: Optional[int] = typer.Argument(None, help="Championship season year (defaults to active season)"),
     show_all: bool = typer.Option(False, "--all", "-a", help="Display full grid standings with gap to leader, podiums, poles, and DNFs"),
     constructors: bool = typer.Option(False, "--constructors", "-c", help="Include Constructors Championship standings"),
 ) -> None:
@@ -320,6 +324,7 @@ def history_standings(
     from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.season_analytics import SeasonAnalyticsService
 
+    season = get_active_season() if season is None else season
     svc = SeasonAnalyticsService(HistoricalAPIClient())
     with console.status(f"[bold {TELEMETRY_CYAN}]Fetching championship standings for {season}...[/]"):
         try:
@@ -406,12 +411,14 @@ def history_standings(
 
 @history_app.command("session", help="Query official Grand Prix, qualifying, sprint, or practice results")
 def history_session(
-    year: int = typer.Option(2024, "--year", "-y", help="Championship season year (1950–2026)"),
+    year: Optional[int] = typer.Option(None, "--year", "-y", help=f"Championship season year (1950–{_ACTIVE_SEASON})"),
     round_num: int = typer.Option(1, "--round", "-r", help="Championship round number"),
     session_type: str = typer.Option("race", "--session", "-s", help="Session type: race, qualifying, sprint, sprint_qualifying, fp1, fp2, fp3"),
 ) -> None:
     """Queries official FIA session classifications and telemetry lap times."""
     from apexgrid.historical.analytics.session_results import SessionResultsService
+
+    year = year or get_active_season()
 
     svc = SessionResultsService()
     stype_clean = session_type.strip().lower()
@@ -777,7 +784,7 @@ def history_reliability(
         try:
             if v_clean in ("eras", "trends", "attrition"):
                 eras = svc.get_season_attrition_rates()[:top]
-                table = Table(title="Historical Attrition Evolution Across Eras (1950–2026)", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
+                table = Table(title=f"Historical Attrition Evolution Across Eras (1950–{_ACTIVE_SEASON})", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
                 table.add_column("Era", style="bold")
                 table.add_column("Races", justify="right")
                 table.add_column("Finish Rate %", justify="right", style=GREEN_FLAG)
@@ -833,7 +840,7 @@ def history_reliability(
             raise typer.Exit(code=1)
 
 
-@history_app.command("eras", help="Query regulatory eras and macro-metrics comparison (1950–2026)")
+@history_app.command("eras", help=f"Query regulatory eras and macro-metrics comparison (1950–{_ACTIVE_SEASON})")
 def history_eras() -> None:
     """Queries technical and regulatory era comparisons across Formula 1 history."""
     from apexgrid.historical.analytics.eras import EraAnalyticsService
@@ -846,7 +853,7 @@ def history_eras() -> None:
             _print_error(f"Era query failed: {e}", exc=e)
             raise typer.Exit(code=1)
 
-    table = Table(title="The 8 Canonical Technical Eras of Formula 1 (1950–2026)", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
+    table = Table(title=f"The 8 Canonical Technical Eras of Formula 1 (1950–{_ACTIVE_SEASON})", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
     table.add_column("Era", style="bold")
     table.add_column("Period", justify="center")
     table.add_column("Avg Races/Yr", justify="right")

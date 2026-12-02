@@ -985,13 +985,11 @@ def collect_grand_prix(
     elif include_practice is False and session_mode == "full":
         session_mode = "prediction_only"
 
+    from apexgrid.utils.circuit_mapping import load_tracks_config
     from apexgrid.utils.paths import enable_fastf1_cache, get_runtime_root
     root = get_runtime_root()
     enable_fastf1_cache(root)
-    from apexgrid.utils.paths import get_config_path
-    config_file = get_config_path("tracks.json")
-    with open(config_file, "r", encoding="utf-8") as f:
-        tracks_config = json.load(f).get("tracks", {})
+    tracks_config = load_tracks_config(root_dir=root)
 
     from apexgrid.data.collect_track import get_event_by_track_id
 

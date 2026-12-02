@@ -112,6 +112,18 @@ def get_fastf1_cache_dir(root_dir: Optional[Path] = None) -> Path:
     return get_cache_dir(root_dir) / "fastf1"
 
 
+def get_fastf1_cache_metadata(root_dir: Optional[Path] = None) -> Optional[dict]:
+    """Read the FastF1 cache version stamp if present and valid."""
+    meta_path = get_fastf1_cache_dir(root_dir) / "fastf1_cache_meta.json"
+    if not meta_path.is_file():
+        return None
+    try:
+        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
 def enable_fastf1_cache(
     root_dir: Optional[Path] = None,
     cache_dir: Optional[Path] = None,
@@ -126,6 +138,13 @@ def enable_fastf1_cache(
         else get_fastf1_cache_dir(root_dir)
     )
     cache_path.mkdir(parents=True, exist_ok=True)
+    meta_path = cache_path / "fastf1_cache_meta.json"
+    ff1_version = str(getattr(fastf1, "__version__", "unknown"))
+    meta_payload = {"fastf1_version": ff1_version, "schema_version": 1}
+    try:
+        meta_path.write_text(json.dumps(meta_payload), encoding="utf-8")
+    except OSError:
+        pass
     configure_cache = getattr(fastf1.Cache, "configure", None)
     if configure_cache is not None:
         configure_cache(cache_dir=str(cache_path))

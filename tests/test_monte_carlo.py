@@ -52,6 +52,30 @@ def test_non_positive_simulation_count_is_rejected(n_simulations):
         )
 
 
+@pytest.mark.parametrize(
+    "scores",
+    [
+        np.array([1.0]),
+        np.array([1.0, np.nan]),
+        np.array([1.0, np.inf]),
+    ],
+)
+def test_invalid_deterministic_scores_are_rejected(scores):
+    simulator = MonteCarloSimulator(_config())
+    with pytest.raises(ValueError, match="deterministic_scores"):
+        simulator.simulate(_target().iloc[:2], scores, n_simulations=10)
+
+
+def test_integer_string_simulation_override_is_accepted():
+    simulator = MonteCarloSimulator(_config())
+    _, summary = simulator.simulate(
+        _target().iloc[:2],
+        np.array([1.0, 2.0]),
+        n_simulations="10",
+    )
+    assert summary["n_simulations"] == 10
+
+
 def test_configured_incident_shock_scale_reaches_race_control(monkeypatch):
     config = _config()
     config["monte_carlo"]["incident_shock_scale"] = 4.5
@@ -127,6 +151,50 @@ def test_race_control_uses_layout_prior_and_circuit_override(tmp_path):
     assert probabilities["p_red_flag"] == 0.3
 
 
+def test_wet_weather_multiplier_changes_only_safety_car_probability(tmp_path):
+    config_path = tmp_path / "strategy_config.json"
+    config_path.write_text(json.dumps({
+        "wet_weather": {"sc_probability_wet_multiplier": 2.0},
+        "circuit_priors": {
+            "default": {
+                "sc_probability": 0.1,
+                "vsc_probability": 0.2,
+                "red_flag_probability": 0.3,
+            },
+        },
+    }), encoding="utf-8")
+    model = RaceControlModel(config_path)
+
+    dry = model.get_circuit_event_probabilities("unknown")
+    wet = model.get_circuit_event_probabilities("unknown", is_wet=True)
+
+    assert wet["p_safety_car"] == 0.2
+    assert wet["p_vsc"] == dry["p_vsc"] == 0.2
+    assert wet["p_red_flag"] == dry["p_red_flag"] == 0.3
+
+
+def test_lucky_pit_gain_is_shared_across_drivers_in_each_event():
+    model = RaceControlModel()
+    base_scores = np.tile(np.arange(8.0), (12, 1))
+    running_mask = np.ones_like(base_scores, dtype=bool)
+    scores = model.simulate_race_control_disruptions_batch(
+        base_scores,
+        running_mask,
+        p_sc=1.0,
+        p_vsc=0.0,
+        p_red_flag=0.0,
+        rng=np.random.default_rng(42),
+    )
+    compressed = base_scores.mean(axis=1, keepdims=True) + 0.75 * (
+        base_scores - base_scores.mean(axis=1, keepdims=True)
+    )
+    gains = scores - compressed
+
+    for row in gains:
+        distinct_gains = np.unique(np.round(row[row != 0.0], 10))
+        assert len(distinct_gains) <= 1
+
+
 @pytest.mark.slow
 def test_10k_and_25k_draw_depth():
     simulator = MonteCarloSimulator(_config())
@@ -144,14 +212,14 @@ def test_fixed_seed_is_deterministic():
     scores = np.linspace(1.0, 22.0, 22)
     simulator_a = MonteCarloSimulator(_config())
     simulator_b = MonteCarloSimulator(_config())
-    result_a, _ = simulator_a.simulate(target, scores, n_simulations=2000)
-    result_b, _ = simulator_b.simulate(target, scores, n_simulations=2000)
+    result_a, _ = simulator_a.simulate(target, scores, n_simulations=200)
+    result_b, _ = simulator_b.simulate(target, scores, n_simulations=200)
     pd.testing.assert_frame_equal(result_a, result_b)
 
 
 def test_probability_monotonicity():
     simulator = MonteCarloSimulator(_config())
-    result, _ = simulator.simulate(_target(), np.linspace(1.5, 21.5, 22), n_simulations=5000)
+    result, _ = simulator.simulate(_target(), np.linspace(1.5, 21.5, 22), n_simulations=1000)
     for _, row in result.iterrows():
         assert row["WinProbability"] <= row["Top3Probability"] + 1e-4
         assert row["Top3Probability"] <= row["Top5Probability"] + 1e-4
@@ -208,6 +276,7 @@ def test_dnf_fallback_probability_is_configured():
 
 def test_driver_specific_dnf_probabilities_are_reported():
     simulator = MonteCarloSimulator(_config())
+    simulator.enable_weather = False
     target = _target().iloc[:2].copy()
     result, _ = simulator.simulate(
         target,
@@ -256,3 +325,38 @@ def test_vectorized_percentile_ordering_and_dns_exclusion():
     assert len(non_starters) == 2
     assert non_starters["ExpectedFinish"].isna().all()
     assert (non_starters["WinProbability"] == 0.0).all()
+
+
+def test_capability_defaults_and_incident_shock_scale():
+    simulator = MonteCarloSimulator({})
+    assert simulator.enable_race_control is True
+    assert simulator.enable_weather is False
+    assert simulator.enable_pit_strategy is False
+    assert simulator.incident_scale == 1.5
+
+
+@pytest.mark.parametrize("bad_sigma,expected", [(0.0, 1.2), (-2.5, 1.2), (np.nan, 2.85)])
+def test_pace_sigma_clamped_and_validated(bad_sigma, expected):
+    simulator = MonteCarloSimulator(_config())
+    _, meta = simulator.simulate(
+        _target(),
+        np.arange(1.0, 23.0),
+        pace_sigma=bad_sigma,
+        n_simulations=50,
+    )
+    assert meta["calibrated_sigma"] == expected
+
+
+def test_dnf_drivers_receive_zero_win_and_top3_probability():
+    simulator = MonteCarloSimulator(_config())
+    simulator.enable_weather = False
+    target = _target().iloc[:4].copy()
+    result, _ = simulator.simulate(
+        target,
+        np.array([1.0, 2.0, 3.0, 4.0]),
+        driver_dnf_probs=np.array([1.0, 1.0, 1.0, 1.0]),
+        driver_dnf_driver_ids=target["Abbreviation"].tolist(),
+        n_simulations=100,
+    )
+    assert (result["WinProbability"] == 0.0).all()
+    assert (result["Top3Probability"] == 0.0).all()

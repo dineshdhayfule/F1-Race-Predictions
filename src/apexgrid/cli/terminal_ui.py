@@ -11,7 +11,9 @@ import sys
 import shutil
 import re
 import math
-from typing import List, Optional, Any, Sequence, Dict, Tuple
+from typing import Callable, List, Optional, Any, Sequence, Dict, Tuple
+
+from apexgrid.cli.resize_guard import ResizeMonitor
 
 try:
     import rich
@@ -303,17 +305,40 @@ def print_info(message: str) -> None:
         print(f" {Colors.BLUE}[INFO]{Colors.RESET} {message}")
 
 
-def prompt_choice(prompt_text: str, valid_choices: Sequence[str], default: Optional[str] = None) -> str:
+def _prompt_with_resize(
+    prompt_label: str,
+    on_resize: Optional[Callable[[Tuple[int, int]], None]] = None,
+) -> str:
+    """Read a line from stdin, wrapping with ResizeMonitor when on_resize is provided."""
+    def _redraw_and_reprompt(new_size: Tuple[int, int]) -> None:
+        if on_resize is not None:
+            on_resize(new_size)
+            sys.stdout.write(prompt_label)
+            sys.stdout.flush()
+
+    with ResizeMonitor(on_resize=_redraw_and_reprompt if on_resize is not None else None):
+        return input(prompt_label).strip()
+
+
+def prompt_choice(
+    prompt_text: str,
+    valid_choices: Sequence[str],
+    default: Optional[str] = None,
+    on_resize: Optional[Callable[[Tuple[int, int]], None]] = None,
+) -> str:
     """
     Prompts the user for a single choice among valid_choices.
     Validates input loop until a valid choice is entered or EOF/Ctrl+C is received.
+    When ``on_resize`` is provided on an interactive TTY, debounced terminal
+    resizes trigger a screen redraw and re-display the prompt.
     """
     valid_set = {str(c).strip().lower() for c in valid_choices}
     default_str = f" [{default}]" if default else ""
+    prompt_label = f"{Colors.BOLD}{prompt_text}{default_str}:{Colors.RESET} "
 
     while True:
         try:
-            raw = input(f"{Colors.BOLD}{prompt_text}{default_str}:{Colors.RESET} ").strip()
+            raw = _prompt_with_resize(prompt_label, on_resize=on_resize)
         except (KeyboardInterrupt, EOFError):
             print("\n")
             return "0"
@@ -338,6 +363,7 @@ def prompt_int(
     default: Optional[int] = None,
     allowed_values: Optional[List[int]] = None,
     allow_zero_back: bool = False,
+    on_resize: Optional[Callable[[Tuple[int, int]], None]] = None,
 ) -> Optional[int]:
     """Prompts the user for an integer within an optional range or explicit allowed values."""
     range_hint = ""
@@ -358,9 +384,11 @@ def prompt_int(
         range_hint = f" (>= {min_val})"
     default_str = f" [{default}]" if default is not None else ""
 
+    prompt_label = f"{Colors.BOLD}{prompt_text}{range_hint}{default_str}:{Colors.RESET} "
+
     while True:
         try:
-            raw = input(f"{Colors.BOLD}{prompt_text}{range_hint}{default_str}:{Colors.RESET} ").strip()
+            raw = _prompt_with_resize(prompt_label, on_resize=on_resize)
         except (KeyboardInterrupt, EOFError):
             print("\n")
             return None
@@ -386,12 +414,18 @@ def prompt_int(
             print_warning(f"Please enter a valid integer.")
 
 
-def prompt_str(prompt_text: str, default: Optional[str] = None, allow_empty: bool = False) -> str:
+def prompt_str(
+    prompt_text: str,
+    default: Optional[str] = None,
+    allow_empty: bool = False,
+    on_resize: Optional[Callable[[Tuple[int, int]], None]] = None,
+) -> str:
     """Prompts for a string input with optional default."""
     default_str = f" [{default}]" if default else ""
+    prompt_label = f"{Colors.BOLD}{prompt_text}{default_str}:{Colors.RESET} "
     while True:
         try:
-            raw = input(f"{Colors.BOLD}{prompt_text}{default_str}:{Colors.RESET} ").strip()
+            raw = _prompt_with_resize(prompt_label, on_resize=on_resize)
         except (KeyboardInterrupt, EOFError):
             print("\n")
             return ""
@@ -404,12 +438,17 @@ def prompt_str(prompt_text: str, default: Optional[str] = None, allow_empty: boo
         return raw
 
 
-def prompt_confirm(prompt_text: str, default: bool = True) -> bool:
+def prompt_confirm(
+    prompt_text: str,
+    default: bool = True,
+    on_resize: Optional[Callable[[Tuple[int, int]], None]] = None,
+) -> bool:
     """Asks for confirmation (y/n)."""
     hint = " [Y/n]" if default else " [y/N]"
+    prompt_label = f"{Colors.BOLD}{prompt_text}{hint}:{Colors.RESET} "
     while True:
         try:
-            raw = input(f"{Colors.BOLD}{prompt_text}{hint}:{Colors.RESET} ").strip().lower()
+            raw = _prompt_with_resize(prompt_label, on_resize=on_resize).lower()
         except (KeyboardInterrupt, EOFError):
             print("\n")
             return False

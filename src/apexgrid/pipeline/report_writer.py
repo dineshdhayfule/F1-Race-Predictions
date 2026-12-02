@@ -74,8 +74,9 @@ class PredictionReportWriter:
             winner_line = "**Predicted Winner**: *N/A* (No active simulation results)"
         else:
             top_driver = sim_results.iloc[0]["Abbreviation"]
-            top_prob = sim_results.iloc[0]["WinProbability"]
-            winner_line = f"**Predicted Winner**: **{top_driver}** ({top_prob}% win probability)"
+            top_prob = sim_results.iloc[0].get("WinProbability")
+            prob_str = f"{top_prob:.1f}%" if pd.notna(top_prob) else "N/A"
+            winner_line = f"**Predicted Winner**: **{top_driver}** ({prob_str} win probability)"
 
         lines.extend([
             winner_line,
@@ -105,10 +106,10 @@ class PredictionReportWriter:
             grid = _format_grid_cell(row)
             exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
             med = str(int(row["MedianFinish"])) if pd.notna(row.get("MedianFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%"
-            pod = f"{row['Top3Probability']:.1f}%"
-            top5 = f"{row['Top5Probability']:.1f}%"
-            pts = f"{row['PointsProbability']:.1f}%"
+            win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
+            pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
+            top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
+            pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
             rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
 
             lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {med} | {win} | {pod} | {top5} | {pts} | {rng} |")
@@ -149,6 +150,21 @@ class PredictionReportWriter:
                 f"{format_optional_metric(row.get('rmse'))} | "
                 f"{format_optional_metric(row.get('spearman'))} |"
             )
+
+        ct_breakdown = sim_meta.get("circuit_type_breakdown") or {}
+        if ct_breakdown:
+            lines.extend([
+                "",
+                "### Walk-Forward Breakdown by Circuit Layout",
+                "",
+                "| Circuit Type | Rounds | Samples | MAE | RMSE |",
+                "|:-------------|:------:|:-------:|:---:|:----:|",
+            ])
+            for c_type_val, stats in ct_breakdown.items():
+                lines.append(
+                    f"| {c_type_val} | {stats.get('rounds', '-')} | {stats.get('samples', '-')} | "
+                    f"{format_optional_metric(stats.get('mae'))} | {format_optional_metric(stats.get('rmse'))} |"
+                )
 
         lines.extend([
             "",
@@ -224,9 +240,9 @@ class PredictionReportWriter:
             drv = row["Abbreviation"]
             team = row["TeamName"]
             exp = f"{row['ExpectedQualifyingPosition']:.2f}"
-            pole = f"{row['PoleProbability']:.1f}%"
-            top3 = f"{row['Top3Probability']:.1f}%"
-            top5 = f"{row['Top5Probability']:.1f}%"
+            pole = f"{row['PoleProbability']:.1f}%" if pd.notna(row.get("PoleProbability")) else "N/A"
+            top3 = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
+            top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
             rng = f"P{int(row['P5'])}-P{int(row['P95'])}"
             lines.append(f"| {pos} | **{drv}** | {team} | {exp} | {pole} | {top3} | {top5} | {rng} |")
 
@@ -274,9 +290,9 @@ class PredictionReportWriter:
             team = row["TeamName"]
             grid = _format_grid_cell(row)
             exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%"
-            pod = f"{row['Top3Probability']:.1f}%"
-            pts = f"{row['PointsProbability']:.1f}%"
+            win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
+            pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
+            pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
             rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
             lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {win} | {pod} | {pts} | {rng} |")
 
@@ -324,10 +340,10 @@ class PredictionReportWriter:
             team = row["TeamName"]
             grid = _format_grid_cell(row)
             exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%"
-            pod = f"{row['Top3Probability']:.1f}%"
-            top5 = f"{row['Top5Probability']:.1f}%"
-            pts = f"{row['PointsProbability']:.1f}%"
+            win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
+            pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
+            top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
+            pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
             rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
             lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {win} | {pod} | {top5} | {pts} | {rng} |")
 
@@ -408,9 +424,9 @@ class PredictionReportWriter:
             pred_p = int(raw_pred_p) if pd.notna(raw_pred_p) else None
             pred_str = f"P{pred_p}" if pred_p is not None else str(r.get("StartingGridStatus", "-"))
             exp_f = f"{r['ExpectedFinish']:.2f}" if pd.notna(r.get("ExpectedFinish")) else "-"
-            win_p = f"{r['WinProbability']:.1f}%"
-            pod_p = f"{r['Top3Probability']:.1f}%"
-            pts_p = f"{r['PointsProbability']:.1f}%"
+            win_p = f"{r['WinProbability']:.1f}%" if pd.notna(r.get("WinProbability")) else "N/A"
+            pod_p = f"{r['Top3Probability']:.1f}%" if pd.notna(r.get("Top3Probability")) else "N/A"
+            pts_p = f"{r['PointsProbability']:.1f}%" if pd.notna(r.get("PointsProbability")) else "N/A"
             dnf_p = f"{r['DNFProbability']:.1f}%" if pd.notna(r.get("DNFProbability")) else "-"
             status = str(r.get("Status", "Finished"))
             pts = int(r.get("Points", 0)) if pd.notna(r.get("Points")) else 0

@@ -14,7 +14,7 @@ import pandas as pd
 
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
-from apexgrid.utils.paths import get_config_path
+from apexgrid.utils.paths import get_config_path, resolve_config_file
 
 logger = get_logger("weather_features")
 
@@ -68,8 +68,13 @@ def extract_session_weather_metrics(weather_df: Optional[pd.DataFrame]) -> Dict[
 class WeatherModel:
     """Manages weather features and forecast scenarios."""
 
-    def __init__(self, config_path: Optional[Path] = None):
-        cfg_path = config_path or DEFAULT_STRATEGY_CFG_PATH
+    def __init__(self, config_path: Optional[Path] = None, root_dir: Optional[Path] = None):
+        self.root_dir = Path(root_dir) if root_dir is not None else None
+        cfg_path = config_path or (
+            resolve_config_file("strategy_config.json", self.root_dir)
+            if self.root_dir is not None
+            else DEFAULT_STRATEGY_CFG_PATH
+        )
         if cfg_path.exists():
             with open(cfg_path, "r", encoding="utf-8") as f:
                 self.config = json.load(f)
@@ -119,7 +124,7 @@ class WeatherModel:
             "default": {"air_temp": 23.0, "track_temp": 35.0, "humidity": 60.0, "wind_speed": 3.5, "rain_prob": 0.20},
         }
         raw_key = str(circuit_key).lower().strip() if circuit_key else "default"
-        canon_key = resolve_circuit_key(raw_key)
+        canon_key = resolve_circuit_key(raw_key, root_dir=self.root_dir)
         for k in [canon_key, raw_key]:
             if k and k in climate_map:
                 return climate_map[k]
@@ -164,7 +169,11 @@ class WeatherModel:
                     humidity = float(np.mean(hum_vals))
                 if wind_vals:
                     wind_speed = float(np.mean(wind_vals))
-                rain_fractions = [m.get("rain_fraction", 0.0) for m in valid_metrics]
+                rain_fractions = [
+                    m["rain_fraction"]
+                    for m in valid_metrics
+                    if "rain_fraction" in m and np.isfinite(m["rain_fraction"])
+                ]
                 if rain_fractions:
                     rain_prob = float(np.clip(np.mean(rain_fractions) * 2.0, rain_prob * 0.5, 0.90))
                 confidence = 0.85
@@ -192,9 +201,10 @@ def build_weather_features(
     circuit_key: Optional[str] = None,
     session_weather_list: Optional[List[pd.DataFrame]] = None,
     stage: str = "after_qualifying",
+    root_dir: Optional[Path] = None,
 ) -> pd.DataFrame:
     """Unified entry point for weather feature extraction."""
-    model = WeatherModel()
+    model = WeatherModel(root_dir=root_dir)
     return model.build_weather_features_for_stage(
         drivers=drivers,
         circuit_key=circuit_key,

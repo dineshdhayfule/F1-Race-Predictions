@@ -214,7 +214,14 @@ class TireDegradationModel:
             ], columns=TIRE_FEATURE_COLUMNS)
         df["Abbreviation"] = normalize_driver_series(df[driver_col])
 
-        if "LapTimeSeconds" not in df.columns and "LapTime" in df.columns:
+        if "LapTimeSeconds" in df.columns:
+            df["LapTimeSeconds"] = pd.to_numeric(df["LapTimeSeconds"], errors="coerce")
+        elif "LapSeconds" in df.columns:
+            df["LapTimeSeconds"] = pd.to_numeric(df["LapSeconds"], errors="coerce")
+        elif "LapTime" in df.columns:
+            df["LapTimeSeconds"] = df["LapTime"].apply(timedelta_to_seconds)
+
+        if "LapTimeSeconds" in df.columns and df["LapTimeSeconds"].isna().all() and "LapTime" in df.columns:
             df["LapTimeSeconds"] = df["LapTime"].apply(timedelta_to_seconds)
         if "LapTimeSeconds" not in df.columns:
             logger.warning(
@@ -325,6 +332,45 @@ class TireDegradationModel:
         return pd.DataFrame(results, columns=TIRE_FEATURE_COLUMNS)
 
 
+class TyreDegWarningTracker:
+    """Tracks seen (circuit, stage) fallback warning contexts and suppressed repeat counts."""
+
+    def __init__(self) -> None:
+        self.seen_contexts: set[tuple[str, str]] = set()
+        self.suppressed_count: int = 0
+
+    def record_missing_telemetry(
+        self,
+        circuit_key: Optional[str],
+        stage: Optional[str],
+        driver_count: int,
+    ) -> None:
+        ctx = (str(circuit_key or "unknown"), str(stage or "default"))
+        if ctx not in self.seen_contexts:
+            self.seen_contexts.add(ctx)
+            logger.warning(
+                "No practice telemetry was available for tyre degradation; "
+                "using configured circuit priors for %d drivers (circuit=%s, stage=%s).",
+                driver_count,
+                ctx[0],
+                ctx[1],
+            )
+        else:
+            self.suppressed_count += 1
+
+    def flush(self) -> int:
+        """Emit a single summary for suppressed repeat warnings and return the count."""
+        flushed = self.suppressed_count
+        if flushed > 0:
+            logger.info(
+                "Suppressed %d repeated tyre-degradation fallback warning(s) across %d circuit/stage context(s).",
+                flushed,
+                len(self.seen_contexts),
+            )
+            self.suppressed_count = 0
+        return flushed
+
+
 def build_tire_degradation_features(
     session_dfs: Dict[str, Optional[pd.DataFrame]],
     drivers: List[str],
@@ -333,6 +379,8 @@ def build_tire_degradation_features(
     team_map: Optional[Dict[str, str]] = None,
     circuit_type: Optional[str] = None,
     track_profile: Optional[TrackProfile] = None,
+    stage: Optional[str] = None,
+    warning_tracker: Optional[TyreDegWarningTracker] = None,
 ) -> pd.DataFrame:
     """
     Unified entry point for tyre degradation feature calculation.
@@ -347,11 +395,14 @@ def build_tire_degradation_features(
                 tagged["Session"] = s_name
             all_laps_list.append(tagged)
     if not all_laps_list and drivers:
-        logger.warning(
-            "No practice telemetry was available for tyre degradation; "
-            "using configured circuit priors for %d drivers.",
-            len(drivers),
-        )
+        if warning_tracker is not None:
+            warning_tracker.record_missing_telemetry(circuit_key, stage, len(drivers))
+        else:
+            logger.warning(
+                "No practice telemetry was available for tyre degradation; "
+                "using configured circuit priors for %d drivers.",
+                len(drivers),
+            )
 
     pooled_laps = pd.concat(all_laps_list, ignore_index=True) if all_laps_list else pd.DataFrame()
 

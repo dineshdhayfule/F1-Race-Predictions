@@ -108,7 +108,7 @@ class AllTimeRecordsService:
             {"rank": 2, "driver": "Daniel Ricciardo", "count": 232, "season": "2011–2022", "races": "Britain '11 to Abu Dhabi '22"},
             {"rank": 3, "driver": "Nico Rosberg", "count": 206, "season": "2006–2016", "races": "Bahrain '06 to Abu Dhabi '16"},
             {"rank": 4, "driver": "Riccardo Patrese", "count": 187, "season": "1982–1993", "races": "Belgium '82 to Australia '93"},
-            {"rank": 5, "driver": "Max Verstappen", "count": 185, "season": "2015–2024", "races": "Australia '15 to Present"},
+            {"rank": 5, "driver": "Max Verstappen", "count": 185, "season": "2015–2024", "races": "Australia '15–Saudi '24 (static ref)"},
         ]
     }
 

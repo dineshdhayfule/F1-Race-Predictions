@@ -129,9 +129,12 @@ def test_view_circuit_history_numeric_selection_qatar(monkeypatch):
     menu.circuit_service.get_circuit_history.assert_called_once_with("losail")
 
 
-def test_render_circuit_spec_card_handles_partial_metadata():
+def test_render_circuit_spec_card_handles_partial_metadata(capsys):
     from apexgrid.cli.historical_menu import HistoricalStatsMenu
 
     menu = HistoricalStatsMenu()
     # Partial dict with missing turns, drs_zones, lap_record, etc. must not raise KeyError
     menu._render_circuit_spec_card({"circuit_name": "Partial Circuit", "circuit_type": "permanent"})
+    out = capsys.readouterr().out
+    assert "Track Specifications:" in out
+    assert "Permanent" in out or "permanent" in out

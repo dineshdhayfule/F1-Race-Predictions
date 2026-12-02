@@ -203,6 +203,16 @@ class HistoricalAPIClient:
             ttl_seconds: Optional TTL cache duration
             bypass_cache: Whether to bypass memory cache and force network fetch
         """
+        if isinstance(page_size, bool):
+            raise ValueError("page_size must be a positive integer.")
+        try:
+            page_size_numeric = float(page_size)
+            page_size = int(page_size_numeric)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("page_size must be a positive integer.") from exc
+        if page_size <= 0 or not math.isfinite(page_size_numeric) or page_size != page_size_numeric:
+            raise ValueError("page_size must be a positive integer.")
+
         all_items: List[Dict[str, Any]] = []
         offset = 0
         req_params = dict(params or {})
@@ -218,25 +228,78 @@ class HistoricalAPIClient:
             )
 
             mrdata = response.get("MRData") if isinstance(response, dict) else None
-            mrdata = mrdata if isinstance(mrdata, dict) else {}
+            if not isinstance(mrdata, dict):
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: missing MRData object."
+                )
+            raw_total = mrdata.get("total")
+            if isinstance(raw_total, bool):
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: invalid total {raw_total!r}."
+                )
             try:
-                total = int(mrdata.get("total", 0))
-            except (ValueError, TypeError):
-                total = 0
-
-            try:
-                limit_applied = int(mrdata.get("limit", page_size))
-            except (ValueError, TypeError):
-                limit_applied = page_size
-
-            if limit_applied <= 0:
-                limit_applied = page_size
+                total = int(raw_total)
+                total_numeric = float(raw_total)
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: invalid total {raw_total!r}."
+                ) from exc
+            if not math.isfinite(total_numeric) or total != total_numeric:
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: invalid total {raw_total!r}."
+                )
+            if total < 0:
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: negative total {total}."
+                )
 
             table = mrdata.get(table_key)
             table = table if isinstance(table, dict) else {}
             items = table.get(items_key)
-            items = items if isinstance(items, list) else []
+            if total == 0 and items is None:
+                return all_items
+            if not isinstance(items, list):
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: "
+                    f"{table_key}.{items_key} must be a list."
+                )
+            if total == 0:
+                if not items:
+                    return all_items
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: total is zero but records were returned."
+                )
+            raw_limit = mrdata.get("limit")
+            if isinstance(raw_limit, bool):
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: invalid limit {raw_limit!r}."
+                )
+            try:
+                limit_applied = int(raw_limit)
+                limit_numeric = float(raw_limit)
+            except (ValueError, TypeError, OverflowError) as exc:
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: invalid limit {raw_limit!r}."
+                ) from exc
+            if (
+                not math.isfinite(limit_numeric)
+                or limit_applied != limit_numeric
+                or limit_applied <= 0
+            ):
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: limit must be positive."
+                )
+            if limit_applied > page_size:
+                raise HistoricalAPIError(
+                    f"Malformed pagination response for {endpoint}: "
+                    f"reported limit {limit_applied} exceeds requested page_size {page_size}."
+                )
             if not items:
+                if offset < total:
+                    raise HistoricalAPIError(
+                        f"Incomplete pagination response for {endpoint}: "
+                        f"no records at offset {offset} of {total}."
+                    )
                 break
 
             all_items.extend(items)
@@ -248,24 +311,5 @@ class HistoricalAPIClient:
 
             if total > 0 and offset >= total:
                 break
-
-            # Fallback for missing/malformed total metadata (total <= 0):
-            # Inspect records returned in this page to safely detect the final page.
-            if total <= 0:
-                records_in_page = 0
-                for item in items:
-                    if isinstance(item, dict):
-                        for key in ("Results", "QualifyingResults", "SprintResults", "Laps", "PitStops"):
-                            nested = item.get(key)
-                            if isinstance(nested, list):
-                                records_in_page += len(nested)
-                                break
-                        else:
-                            records_in_page += 1
-                    else:
-                        records_in_page += 1
-
-                if records_in_page < limit_applied:
-                    break
 
         return all_items

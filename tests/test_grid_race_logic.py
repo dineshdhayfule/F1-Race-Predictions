@@ -3,10 +3,34 @@ import pandas as pd
 import pytest
 
 from apexgrid.features.grid_conversion import compute_grid_conversion_map, get_conversion_features_for_grid
-from apexgrid.features.grid_features import apply_grid_penalties
+from apexgrid.features.grid_features import (
+    StartingGridStatus,
+    apply_grid_penalties,
+    normalize_starting_grid_status,
+    resolve_fia_starting_grid,
+)
 from apexgrid.features.season_features import classify_race_status, is_dnf, is_classified_finish
 from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
+
+
+def test_starting_grid_status_normalization_rejects_unknown_values():
+    assert normalize_starting_grid_status("did not start") is StartingGridStatus.DNS
+    with pytest.raises(ValueError, match="Unknown starting-grid status"):
+        normalize_starting_grid_status("NOT SURE")
+    with pytest.raises(ValueError, match="Unknown starting-grid status"):
+        normalize_starting_grid_status(pd.NA)
+
+
+def test_noncanonical_dns_grid_status_is_excluded_from_active_ranks():
+    grid = resolve_fia_starting_grid(pd.DataFrame([
+        {"Abbreviation": "VER", "Position": 1, "StartingGridStatus": "classified"},
+        {"Abbreviation": "NOR", "Position": 2, "StartingGridStatus": "did not start"},
+    ]), expected_grid_size=2)
+
+    dns = grid.loc[grid["Abbreviation"] == "NOR"].iloc[0]
+    assert dns["StartingGridStatus"] == StartingGridStatus.DNS.value
+    assert pd.isna(dns["simulation_start_rank"])
 
 
 def test_finished_status_is_classified():

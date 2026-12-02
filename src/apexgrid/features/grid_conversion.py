@@ -120,7 +120,8 @@ def compute_grid_conversion_map(
     # Precompute bucket metrics
     bucket_stats: Dict[str, Dict[str, float]] = {}
     for b_name, (g_min, g_max) in GRID_BUCKETS.items():
-        b_df = valid_df[(valid_df["GridPosition"] >= g_min) & (valid_df["GridPosition"] <= g_max)]
+        eff_max = max(g_max, expected_grid_size) if b_name == "backmarkers" else g_max
+        b_df = valid_df[(valid_df["GridPosition"] >= g_min) & (valid_df["GridPosition"] <= eff_max)]
         if b_df.empty:
             bucket_stats[b_name] = {
                 "running_mean": (g_min + g_max) / 2.0,

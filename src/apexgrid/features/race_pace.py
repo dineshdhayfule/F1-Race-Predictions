@@ -74,11 +74,11 @@ def extract_stints_from_laps(
         if "LapTime" in df.columns:
             df["LapTimeSeconds"] = df["LapTime"].apply(timedelta_to_seconds)
         elif "LapSeconds" in df.columns:
-            df["LapTimeSeconds"] = pd.to_numeric(df["LapSeconds"], errors="coerce")
+            df["LapTimeSeconds"] = df["LapSeconds"].apply(timedelta_to_seconds)
         else:
             return []
     else:
-        df["LapTimeSeconds"] = pd.to_numeric(df["LapTimeSeconds"], errors="coerce")
+        df["LapTimeSeconds"] = df["LapTimeSeconds"].apply(timedelta_to_seconds)
 
     # Exclude non-positive or unrealistically short lap times (< 50 seconds for F1 circuits)
     df = df[df["LapTimeSeconds"] > 50.0].copy()
@@ -137,7 +137,7 @@ def extract_stints_from_laps(
         # Estimated fuel-load correction: pace improves by ~0.035s per lap as fuel burns
         # Measured pace is uncorrected; fuel-adjusted pace normalizes across stint progression
         lap_indices = np.arange(n_laps)
-        fuel_adj_times = raw_times + (fuel_correction_per_lap * lap_indices)
+        fuel_adj_times = raw_times - (fuel_correction_per_lap * lap_indices)
 
         # Robust linear degradation slope (seconds per lap increase)
         if n_laps >= 4:

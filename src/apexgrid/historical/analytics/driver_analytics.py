@@ -200,14 +200,10 @@ class DriverAnalyticsService:
         has_quali_api_error = False
 
         # Driver career qualifying retrieval:
-        # Check whether get_season_qualifying was mocked (e.g. in targeted tests)
-        is_get_season_q_mocked = hasattr(getattr(self.qualifying_service, "get_season_qualifying", None), "mock_calls") or \
-                                  "Mock" in type(getattr(self.qualifying_service, "get_season_qualifying", None)).__name__
-
         poles_by_season: Dict[int, int] = defaultdict(int)
         driver_quali_error = False
 
-        if has_post_1993_seasons and not is_get_season_q_mocked:
+        if has_post_1993_seasons:
             # Preferred production path: direct driver-specific qualifying endpoint
             try:
                 q_races = self.qualifying_service.get_driver_qualifying_results(driver_clean, season=season)
@@ -315,29 +311,10 @@ class DriverAnalyticsService:
             # Pole positions for season (only available 1994+)
             s_poles: Optional[int] = None
             if s_year >= 1994:
-                if is_get_season_q_mocked:
-                    try:
-                        season_q = self.qualifying_service.get_season_qualifying(s_year)
-                        s_poles = 0
-                        for rnd, q_entries in season_q.items():
-                            for q_entry in q_entries:
-                                if q_entry.driver_id == driver_clean and q_entry.position == 1:
-                                    s_poles += 1
-                                    break
-                        total_poles += s_poles
-                    except HistoricalAPIError as e:
-                        logger.warning(f"Error fetching qualifying for {s_year}: {e}")
-                        s_poles = None
-                        has_quali_api_error = True
-                    except Exception as e:
-                        logger.warning(f"Unexpected error in qualifying for {s_year}: {e}")
-                        s_poles = None
-                        has_quali_api_error = True
+                if not driver_quali_error:
+                    s_poles = poles_by_season.get(s_year, 0)
                 else:
-                    if not driver_quali_error:
-                        s_poles = poles_by_season.get(s_year, 0)
-                    else:
-                        s_poles = None
+                    s_poles = None
 
             from apexgrid.utils.season_utils import get_active_season
             is_prov = (s_year >= get_active_season())

@@ -122,10 +122,17 @@ class CalendarService:
                 return None
             if any(event.year != year for event in events):
                 raise ValueError("Cached schedule contains an event for a different year.")
+            if not self._has_contiguous_rounds(events):
+                raise ValueError("Cached schedule has missing, duplicate, or invalid round numbers.")
         except (TypeError, ValueError) as exc:
             logger.warning("Ignoring invalid cached schedule for %s: %s", year, exc)
             return None
         return events, entry.is_fresh()
+
+    @staticmethod
+    def _has_contiguous_rounds(events: List[CalendarEvent]) -> bool:
+        rounds = sorted(event.round_number for event in events)
+        return bool(rounds) and rounds == list(range(1, len(rounds) + 1))
 
     def _write_schedule_cache(self, year: int, events: List[CalendarEvent]) -> None:
         write_json_cache(
@@ -184,11 +191,12 @@ class CalendarService:
             raise ValueError(f"Year {year} is earlier than the first F1 championship ({MIN_CHAMPIONSHIP_YEAR}).")
 
         cached_schedule = self._read_schedule_cache(year)
-        fallback_schedule = (
-            cached_schedule[0]
-            if cached_schedule is not None
-            else self._memory_cache.get(year)
-        )
+        current_year = date.today().year
+        fallback_schedule = None
+        if cached_schedule is not None and (year < current_year or cached_schedule[1]):
+            fallback_schedule = cached_schedule[0]
+        elif year < current_year:
+            fallback_schedule = self._memory_cache.get(year)
         if not force_refresh and cached_schedule is not None and cached_schedule[1]:
             self._memory_cache[year] = deepcopy(cached_schedule[0])
             logger.debug("Using persistent cached calendar for season %s.", year)
@@ -220,8 +228,8 @@ class CalendarService:
             )
 
         events = self._normalize_schedule(year, raw_schedule)
-        if not events:
-            logger.warning("FastF1 schedule for %s contained no usable championship events.", year)
+        if not events or not self._has_contiguous_rounds(events):
+            logger.warning("FastF1 schedule for %s was empty or had incomplete round numbering.", year)
             if fallback_schedule is not None:
                 self._memory_cache[year] = deepcopy(fallback_schedule)
                 return deepcopy(fallback_schedule)
@@ -305,7 +313,7 @@ class CalendarService:
 
         championship_df = championship_df.sort_values(by="RoundNumber")
 
-        tracks_cfg = load_tracks_config()
+        tracks_cfg = load_tracks_config(root_dir=self.root_dir)
         normalized_events: List[CalendarEvent] = []
 
         for _, row in championship_df.iterrows():

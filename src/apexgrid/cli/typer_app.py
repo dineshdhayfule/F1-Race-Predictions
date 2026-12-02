@@ -63,6 +63,8 @@ def print_error(message: str, exc: Optional[Exception] = None, debug: bool = Fal
 
 def render_probability_bar(prob_pct: float, width: int = 10) -> str:
     """Renders visual horizontal ASCII probability bar."""
+    if pd.isna(prob_pct):
+        return "N/A"
     pct = max(0.0, min(100.0, float(prob_pct or 0.0)))
     filled = int(round((pct / 100.0) * width))
     bar = "█" * filled + "░" * (width - filled)
@@ -171,13 +173,13 @@ def cmd_predict_quali(
 # Subcommand: predict
 # ==============================================================================
 
-@app.command("predict", help="Execute end-to-end race prediction pipeline with 25,000 Monte Carlo draws")
+@app.command("predict", help="Execute end-to-end race prediction pipeline with Monte Carlo simulation")
 def cmd_predict(
     track: str = typer.Option(..., "--track", "-t", help="Circuit identifier (e.g. melbourne, sepang, monza, baku)"),
     year: Optional[int] = typer.Option(None, "--year", "-y", help="Championship season year (defaults to current season)"),
     round_num: Optional[int] = typer.Option(None, "--round", "-r", help="Championship round number"),
     stage: str = typer.Option("after_qualifying", "--stage", "-s", help="Prediction timeline stage cutoff"),
-    model: str = typer.Option("ensemble", "--model", "-m", help="Prediction model: 'rf', 'xgb', 'ridge', 'hybrid', 'ensemble'/'multi', 'weekend_only'"),
+    model: str = typer.Option("ensemble", "--model", "-m", help="Prediction model: 'rf', 'xgb', 'ridge', 'hybrid', 'ensemble'/'multi', 'auto', 'weekend_only'"),
     rf_weight: Optional[float] = typer.Option(None, "--rf-weight", help="Custom Random Forest weight percentage (0-100)"),
     xgb_weight: Optional[float] = typer.Option(None, "--xgb-weight", help="Custom XGBoost weight percentage (0-100)"),
     enhanced: bool = typer.Option(False, "--enhanced", help="Enable 5 ML Enhancements (Pace, Tires, Pit Strategy, Safety Car, Weather)"),
@@ -193,8 +195,8 @@ def cmd_predict(
     model_clean = model.strip().lower()
     if weekend_only:
         model_clean = "weekend_only"
-    elif model_clean not in ("rf", "xgb", "ridge", "hybrid", "ensemble", "multi", "weekend_only"):
-        print_error(f"Invalid model architecture: '{model}'. Choose from 'rf', 'xgb', 'ridge', 'hybrid', 'ensemble', 'multi', 'weekend_only'.")
+    elif model_clean not in ("rf", "xgb", "ridge", "hybrid", "ensemble", "multi", "auto", "weekend_only"):
+        print_error(f"Invalid model architecture: '{model}'. Choose from 'rf', 'xgb', 'ridge', 'hybrid', 'ensemble', 'multi', 'auto', 'weekend_only'.")
         raise typer.Exit(code=2)
 
     # Validate custom weights
@@ -209,7 +211,7 @@ def cmd_predict(
         if abs((rf_weight + xgb_weight) - 100.0) > 1e-4:
             print_error(f"Weight sum must equal 100% (got {rf_weight} + {xgb_weight} = {rf_weight + xgb_weight}%).")
             raise typer.Exit(code=2)
-        if model_clean in ("rf", "xgb", "ridge", "ensemble", "multi"):
+        if model_clean in ("rf", "xgb", "ridge", "ensemble", "multi", "auto"):
             print_error(f"Custom weights cannot be used with '{model_clean}' model (use with 'hybrid').")
             raise typer.Exit(code=2)
 
@@ -234,7 +236,8 @@ def cmd_predict(
             f"Predictions in weekend-only mode rely strictly on starting grid / historical baseline signals.[/]"
         )
     
-    with console.status(f"[bold {TELEMETRY_CYAN}]Executing 25,000 Monte Carlo draws for {track.title()} {year} [{stage_clean}]...[/]"):
+    sim_display = f"{simulations:,}" if simulations is not None else "10,000"
+    with console.status(f"[bold {TELEMETRY_CYAN}]Executing {sim_display} Monte Carlo draws for {track.title()} {year} [{stage_clean}]...[/]"):
         try:
             results = pipeline.run(
                 track_key=track,
@@ -319,9 +322,12 @@ def cmd_predict(
 
         exp_raw = r.get("ExpectedFinish")
         exp_str = f"{exp_raw:.2f}" if pd.notna(exp_raw) else "-"
-        win_str = render_probability_bar(r.get('WinProbability', 0.0), width=6)
-        pod_str = f"{r.get('Top3Probability', 0.0):.1f}%"
-        pts_str = f"{r.get('PointsProbability', 0.0):.1f}%"
+        win_val = r.get('WinProbability')
+        pod_val = r.get('Top3Probability')
+        pts_val = r.get('PointsProbability')
+        win_str = render_probability_bar(win_val, width=6) if pd.notna(win_val) else "N/A"
+        pod_str = f"{float(pod_val):.1f}%" if pd.notna(pod_val) else "N/A"
+        pts_str = f"{float(pts_val):.1f}%" if pd.notna(pts_val) else "N/A"
         p5_raw, p95_raw = r.get("P5"), r.get("P95")
         rng_str = f"P{int(p5_raw)}-P{int(p95_raw)}" if (pd.notna(p5_raw) and pd.notna(p95_raw)) else "-"
 
@@ -372,6 +378,7 @@ def cmd_evaluate(
     track: str = typer.Option(..., "--track", "-t", help="Target circuit identifier"),
     year: Optional[int] = typer.Option(None, "--year", "-y", help="Championship season year (defaults to current season)"),
     round_num: Optional[int] = typer.Option(None, "--round", "-r", help="Championship round number"),
+    ablate: bool = typer.Option(False, "--ablate", help="Compare walk-forward MAE across capability combinations"),
 ) -> None:
     """Executes model walk-forward evaluation and prints metrics scorecard."""
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
@@ -448,6 +455,32 @@ def cmd_evaluate(
     console.print(table)
     console.print(f"[dim]Empirical DNF Hazard Rate: {eval_results['empirical_dnf_rate']*100:.1f}%[/dim]\n")
 
+    if ablate:
+        ablation = pipeline.evaluate_capability_ablation(
+            races_df=races_df,
+            qualis_df=qualis_df,
+            practice_sessions_by_round=sessions_by_round,
+            train_rounds=train_rounds,
+        )
+        ab_table = Table(
+            title="Walk-Forward Capability Ablation",
+            border_style="dim",
+            header_style=f"bold {TITANIUM_WHITE}",
+        )
+        ab_table.add_column("Profile", style="bold")
+        ab_table.add_column("Best Model")
+        ab_table.add_column("MAE", justify="right", style=TELEMETRY_CYAN)
+        ab_table.add_column("Status")
+        for item in ablation["profiles"]:
+            mae_val = f"{item['best_mae']:.3f}" if item.get("best_mae") is not None else "N/A"
+            ab_table.add_row(
+                item["profile"],
+                str(item.get("best_model_name") or "N/A"),
+                mae_val,
+                str(item.get("validation_status") or "UNKNOWN"),
+            )
+        console.print(ab_table)
+
 
 # ==============================================================================
 # Subcommand: validate
@@ -509,7 +542,12 @@ def cmd_validate(
                 stage=stage,
                 track_key=track_key,
             )
-            report = pipeline.data_validator.audit_leakage(train_feats, target_feats, target_round)
+            report = pipeline.data_validator.audit_leakage(
+                train_feats,
+                target_feats,
+                target_round,
+                stage=stage,
+            )
         except Exception as e:
             print_error(f"Validation failed: {e}", exc=e)
             raise typer.Exit(code=1)

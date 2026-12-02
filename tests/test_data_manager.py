@@ -1,8 +1,23 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from apexgrid.data.data_manager import DataManager
+from apexgrid.data.data_loader import DataLoader
 from apexgrid.utils.season_utils import get_active_season
+
+
+def test_safe_read_csv_distinguishes_empty_and_malformed_required_files(tmp_path):
+    empty = tmp_path / "empty.csv"
+    malformed = tmp_path / "malformed.csv"
+    empty.write_text("", encoding="utf-8")
+    malformed.write_text('a,b\n1,"unterminated\n', encoding="utf-8")
+
+    with pytest.raises(ValueError, match="empty"):
+        DataLoader.safe_read_csv(empty, strict=True)
+    with pytest.raises(ValueError, match="Malformed"):
+        DataLoader.safe_read_csv(malformed, strict=True)
 
 
 def test_synthetic_workspace_discovery(tmp_path):

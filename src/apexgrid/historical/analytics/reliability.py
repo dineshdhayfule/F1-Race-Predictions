@@ -24,7 +24,7 @@ class ReliabilityAnalyticsService:
         {"era": "1990s (V10 / V12 Atmospheric)", "races": 162, "total_starts": 4180, "finish_rate_pct": 53.2, "mech_dnf_pct": 34.6, "accident_dnf_pct": 12.2, "avg_finishers": 13.7},
         {"era": "2000s (High-Rev V10 & Early V8)", "races": 174, "total_starts": 3690, "finish_rate_pct": 72.8, "mech_dnf_pct": 18.2, "accident_dnf_pct": 9.0, "avg_finishers": 15.4},
         {"era": "2010s (Late V8 & V6 Turbo-Hybrid)", "races": 198, "total_starts": 4150, "finish_rate_pct": 84.1, "mech_dnf_pct": 9.4, "accident_dnf_pct": 6.5, "avg_finishers": 17.6},
-        {"era": "2020–2026 (Modern Ground Effect)", "races": 110, "total_starts": 2200, "finish_rate_pct": 88.5, "mech_dnf_pct": 6.1, "accident_dnf_pct": 5.4, "avg_finishers": 17.7},
+        {"era": "2020–2024 (Modern Ground Effect, static ref)", "races": 110, "total_starts": 2200, "finish_rate_pct": 88.5, "mech_dnf_pct": 6.1, "accident_dnf_pct": 5.4, "avg_finishers": 17.7},
     ]
 
     MOST_ATTRITIONAL_RACES = [
@@ -39,11 +39,11 @@ class ReliabilityAnalyticsService:
     ]
 
     MOST_RELIABLE_CONSTRUCTORS_MODERN = [
-        {"rank": 1, "constructor": "Mercedes", "era": "V6 Turbo-Hybrid (2014–2026)", "starts": 470, "finish_rate_pct": 91.5, "engine": "Mercedes PU106"},
-        {"rank": 2, "constructor": "Red Bull Racing", "era": "V6 Turbo-Hybrid (2014–2026)", "starts": 470, "finish_rate_pct": 88.3, "engine": "Renault / Honda / RBPT"},
-        {"rank": 3, "constructor": "Ferrari", "era": "V6 Turbo-Hybrid (2014–2026)", "starts": 470, "finish_rate_pct": 87.8, "engine": "Ferrari 059/066"},
-        {"rank": 4, "constructor": "McLaren", "era": "V6 Turbo-Hybrid (2014–2026)", "starts": 470, "finish_rate_pct": 84.6, "engine": "Mercedes / Honda / Renault"},
-        {"rank": 5, "constructor": "Aston Martin / Racing Point", "era": "V6 Turbo-Hybrid (2014–2026)", "starts": 470, "finish_rate_pct": 83.2, "engine": "Mercedes PU106"},
+        {"rank": 1, "constructor": "Mercedes", "era": "V6 Turbo-Hybrid (2014–2024, static ref)", "starts": 470, "finish_rate_pct": 91.5, "engine": "Mercedes PU106"},
+        {"rank": 2, "constructor": "Red Bull Racing", "era": "V6 Turbo-Hybrid (2014–2024, static ref)", "starts": 470, "finish_rate_pct": 88.3, "engine": "Renault / Honda / RBPT"},
+        {"rank": 3, "constructor": "Ferrari", "era": "V6 Turbo-Hybrid (2014–2024, static ref)", "starts": 470, "finish_rate_pct": 87.8, "engine": "Ferrari 059/066"},
+        {"rank": 4, "constructor": "McLaren", "era": "V6 Turbo-Hybrid (2014–2024, static ref)", "starts": 470, "finish_rate_pct": 84.6, "engine": "Mercedes / Honda / Renault"},
+        {"rank": 5, "constructor": "Aston Martin / Racing Point", "era": "V6 Turbo-Hybrid (2014–2024, static ref)", "starts": 470, "finish_rate_pct": 83.2, "engine": "Mercedes PU106"},
     ]
 
     def __init__(self, api_client=None):

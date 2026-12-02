@@ -9,12 +9,42 @@ from pandas.testing import assert_frame_equal
 
 from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 from apexgrid.data.data_loader import DataLoader
+from apexgrid.data.data_validator import DataValidator
 from apexgrid.data.grid_retriever import StartingGridRetriever
 from apexgrid.features.build_features import FeatureEngineer
 from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.in_memory_cache import InMemoryTTLCache
 from apexgrid.utils import circuit_mapping, json_cache
+
+
+def test_leakage_audit_checks_stage_unavailable_feature_values():
+    training = pd.DataFrame({"Round": [1]})
+    target = pd.DataFrame({
+        "Abbreviation": ["VER"],
+        "practice_gap_pct": [0.2],
+    })
+
+    report = DataValidator.audit_leakage(
+        training,
+        target,
+        target_round=2,
+        stage="pre_fp1",
+    )
+
+    assert not report["is_clean"]
+    assert any("Stage-unavailable features" in item for item in report["violations"])
+
+    training_leak = pd.DataFrame({"Round": [1], "practice_gap_pct": [0.2]})
+    target_clean = pd.DataFrame({"Abbreviation": ["VER"]})
+    train_report = DataValidator.audit_leakage(
+        training_leak,
+        target_clean,
+        target_round=2,
+        stage="pre_fp1",
+    )
+    assert not train_report["is_clean"]
+    assert any("training_df" in item for item in train_report["violations"])
 
 
 def _schedule(event_name):
@@ -48,6 +78,62 @@ def _race_rows():
                 "Points": points,
             })
     return pd.DataFrame(rows)
+
+
+def test_historical_grid_fallback_is_blocked_for_live_after_qualifying(tmp_path, monkeypatch):
+    retriever = StartingGridRetriever(root_dir=tmp_path)
+    year, round_num = 2026, 1
+    race_file = (
+        tmp_path / "data" / "raw" / "season" / str(year)
+        / f"{year}_round_{round_num}_race.csv"
+    )
+    race_file.parent.mkdir(parents=True)
+    pd.DataFrame([{"Abbreviation": "VER", "GridPosition": 1}]).to_csv(
+        race_file, index=False
+    )
+    monkeypatch.setattr("apexgrid.utils.season_utils.get_active_season", lambda: year)
+
+    grid, metadata = retriever._retrieve_historical_race_grid(
+        "bahrain",
+        year,
+        round_num,
+        stage="after_qualifying",
+        expected_grid_size=1,
+    )
+
+    assert grid is None
+    assert metadata == {}
+
+
+def test_historical_grid_requires_completed_race_evidence_for_retrospective_stage(
+    tmp_path, monkeypatch
+):
+    current_year = 2026
+    year, round_num = current_year - 1, 1
+    retriever = StartingGridRetriever(root_dir=tmp_path)
+    race_file = (
+        tmp_path / "data" / "raw" / "season" / str(year)
+        / f"{year}_round_{round_num}_race.csv"
+    )
+    race_file.parent.mkdir(parents=True)
+    pd.DataFrame([{"Abbreviation": "VER", "GridPosition": 1}]).to_csv(
+        race_file, index=False
+    )
+    monkeypatch.setattr(
+        "apexgrid.utils.season_utils.get_active_season",
+        lambda: current_year,
+    )
+
+    grid, metadata = retriever._retrieve_historical_race_grid(
+        "bahrain",
+        year,
+        round_num,
+        stage="after_qualifying",
+        expected_grid_size=1,
+    )
+
+    assert grid is None
+    assert metadata == {}
 
 
 def test_historical_api_cache_uses_canonical_parameter_keys_and_is_mutation_safe():

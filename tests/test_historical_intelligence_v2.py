@@ -15,7 +15,7 @@ import pandas as pd
 from unittest.mock import MagicMock, patch
 
 from apexgrid.historical.models import RaceResultEntry, SprintResultEntry, QualifyingResultEntry
-from apexgrid.historical.api_client import HistoricalAPIClient
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.analytics import (
     SessionResultsService,
     DominanceAnalyticsService,
@@ -24,6 +24,29 @@ from apexgrid.historical.analytics import (
     EraAnalyticsService,
 )
 from apexgrid.cli.historical_menu import HistoricalStatsMenu
+
+
+@pytest.mark.parametrize(
+    "mrdata",
+    [
+        {"limit": "10", "RaceTable": {"Races": []}},
+        {"total": "2", "limit": "invalid", "RaceTable": {"Races": [{"round": "1"}]}},
+        {"total": "2", "RaceTable": {"Races": [{"round": "1"}]}},
+    ],
+)
+def test_historical_pagination_rejects_missing_or_malformed_metadata(mrdata):
+    client = HistoricalAPIClient()
+    client.get_json = MagicMock(return_value={"MRData": mrdata})
+
+    with pytest.raises(HistoricalAPIError, match="pagination response"):
+        client.get_all_pages("2024/results", "RaceTable", "Races")
+
+
+def test_historical_pagination_accepts_explicit_empty_not_found_response():
+    client = HistoricalAPIClient()
+    client.get_json = MagicMock(return_value={"MRData": {"total": "0"}})
+
+    assert client.get_all_pages("2024/results", "RaceTable", "Races") == []
 
 
 def test_session_results_service_practice_classification():

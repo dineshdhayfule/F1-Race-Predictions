@@ -26,11 +26,22 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("model_evaluate")
 
 
-def top_k_overlap(pred_series: pd.Series, actual_series: pd.Series, k: int) -> float:
-    """Computes percentage overlap between predicted top-k and actual top-k drivers."""
-    pred_top = set(pred_series.nsmallest(k).index)
-    actual_top = set(actual_series.nsmallest(k).index)
-    return len(pred_top & actual_top) / float(k)
+def compute_pairwise_ordering_accuracy(actuals: np.ndarray, preds: np.ndarray) -> float:
+    """Compute fraction of distinct actual pairs ordered consistently by predictions."""
+    y = np.asarray(actuals, dtype=float)
+    p = np.asarray(preds, dtype=float)
+    mask = np.isfinite(y) & np.isfinite(p)
+    y, p = y[mask], p[mask]
+    if len(y) < 2:
+        return float("nan")
+    dy = y[:, None] - y[None, :]
+    dp = p[:, None] - p[None, :]
+    valid_pairs = dy < 0.0
+    total = int(valid_pairs.sum())
+    if total == 0:
+        return float("nan")
+    concordant = int(((dp < 0.0) & valid_pairs).sum() + 0.5 * ((dp == 0.0) & valid_pairs).sum())
+    return float(concordant / total)
 
 
 class ModelEvaluator:
@@ -44,9 +55,24 @@ class ModelEvaluator:
         self.val_cfg = config.get("validation", {})
 
         self.min_train_rounds = self.val_cfg.get("min_train_rounds", 3)
+        raw_min_samples = self.val_cfg.get(
+            "min_train_samples", max(10, self.min_train_rounds * 2)
+        )
+        try:
+            min_samples_numeric = float(raw_min_samples)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("validation.min_train_samples must be a positive integer.") from exc
+        if (
+            isinstance(raw_min_samples, bool)
+            or not np.isfinite(min_samples_numeric)
+            or min_samples_numeric < 1
+            or not min_samples_numeric.is_integer()
+        ):
+            raise ValueError("validation.min_train_samples must be a positive integer.")
+        self.min_train_samples = int(min_samples_numeric)
         self.model_cfg = config.get("models", {})
         blend_cfg = config.get("blending", {})
-        ens_cfg = self.model_cfg.get("ensemble", {})
+        ens_cfg = config.get("model_selection", {}).get("promoted_ensemble", {})
         self.grid_weight = blend_cfg.get("grid_weight", ens_cfg.get("grid_weight", 0.35))
         self.ml_weight = blend_cfg.get("ml_weight", ens_cfg.get("ml_weight", 0.65))
         self.circuit_weights = blend_cfg.get("circuit_weights", {
@@ -55,7 +81,7 @@ class ModelEvaluator:
             "temporary": {"grid_weight": 0.45, "ml_weight": 0.55},
             "default": {"grid_weight": 0.35, "ml_weight": 0.65},
         })
-    def _resolve_circuit_type(self, test_df: pd.DataFrame, round_num: Any) -> str:
+    def _resolve_circuit_info(self, test_df: pd.DataFrame, round_num: Any) -> Tuple[str, str]:
         year_val = (
             int(test_df["Year"].iloc[0])
             if "Year" in test_df.columns and pd.notna(test_df["Year"].iloc[0])
@@ -75,22 +101,30 @@ class ModelEvaluator:
                 )
                 event = None
             if event is not None:
-                return TrackProfileResolver.get_profile(
+                profile = TrackProfileResolver.get_profile(
                     event.circuit_key or event.event_name,
                     root_dir=self.root_dir,
-                ).circuit_type
+                )
+                return profile.track_key, profile.circuit_type
 
         for col in ("Race", "Track", "Circuit", "track_key"):
             if col in test_df.columns and pd.notna(test_df[col].iloc[0]):
-                return TrackProfileResolver.get_profile(
+                profile = TrackProfileResolver.get_profile(
                     str(test_df[col].iloc[0]).strip(),
                     root_dir=self.root_dir,
-                ).circuit_type
+                )
+                return profile.track_key, profile.circuit_type
         if "circuit_type" in test_df.columns and pd.notna(test_df["circuit_type"].iloc[0]):
             circuit_type = str(test_df["circuit_type"].iloc[0]).lower().strip()
             if circuit_type in {"permanent", "street", "temporary"}:
-                return circuit_type
-        return "default"
+                return f"round_{round_num}", circuit_type
+        if "circuit_is_street" in test_df.columns and pd.notna(test_df["circuit_is_street"].iloc[0]):
+            is_street = float(test_df["circuit_is_street"].iloc[0]) >= 0.5
+            return f"round_{round_num}", ("street" if is_street else "permanent")
+        return f"round_{round_num}", "default"
+
+    def _resolve_circuit_type(self, test_df: pd.DataFrame, round_num: Any) -> str:
+        return self._resolve_circuit_info(test_df, round_num)[1]
 
     def evaluate_walk_forward(
         self,
@@ -150,8 +184,64 @@ class ModelEvaluator:
                 "actuals": np.array([]),
             }
 
+        training_df = prepare_pace_training_rows(training_df.copy())
+        if training_df.empty:
+            return {
+                "validation_rounds": [],
+                "requested_rounds": [],
+                "is_out_of_sample": False,
+                "validation_status": "BLOCKED",
+                "validation_method": "none",
+                "sample_count": 0,
+                "failed_folds": [],
+                "completed_folds": [],
+                "diagnostic_message": "No classified-finisher rows are eligible for pace regression.",
+                "ensemble_comparisons": [],
+                "best_w_rf": 0.40,
+                "best_w_xgb": 0.30,
+                "best_w_ridge": 0.30,
+                "best_model_name": "Unavailable",
+                "best_mae": None,
+                "selected_residuals": np.array([]),
+                "team_residuals": {},
+                "rf_residuals": np.array([]),
+                "xgb_residuals": np.array([]),
+                "ridge_residuals": np.array([]),
+                "multi_residuals": np.array([]),
+                "rf_mae": None,
+                "xgb_mae": None,
+                "ridge_mae": None,
+                "multi_mae": None,
+                "custom_mae": None,
+                "custom_residuals": None,
+                "empirical_dnf_rate": empirical_dnf_rate,
+                "grid_positions": np.array([]),
+                "round_predictions": {},
+                "actuals": np.array([]),
+            }
+        if "ActualFinish" not in training_df.columns:
+            raise ValueError("Walk-forward evaluation requires an ActualFinish target column.")
+        training_df["ActualFinish"] = pd.to_numeric(
+            training_df["ActualFinish"], errors="coerce"
+        )
+        training_df.loc[
+            ~np.isfinite(training_df["ActualFinish"]), "ActualFinish"
+        ] = np.nan
+
         min_priors = self.min_train_rounds
-        val_rounds = [r for r in rounds if len([pr for pr in rounds if pr < r]) >= min_priors]
+        eligible_rounds = sorted(
+            pd.to_numeric(training_df["Round"], errors="coerce").dropna().astype(int).unique()
+        )
+        val_rounds = [
+            r for r in eligible_rounds
+            if len([pr for pr in eligible_rounds if pr < r]) >= min_priors
+            and len(
+                training_df[
+                    (training_df["Round"] < r)
+                    & training_df["ActualFinish"].notna()
+                ]
+            ) >= self.min_train_samples
+        ]
 
         tested_weights = [
             (1.0, 0.0, "100% RF"),
@@ -181,7 +271,7 @@ class ModelEvaluator:
         if not val_rounds:
             logger.info(
                 f"No walk-forward validation rounds available ({len(rounds)} completed rounds <= min_train_rounds={self.min_train_rounds}). "
-                f"Evaluating in-sample on available training data."
+                f"Falling back to PRIOR_FALLBACK without out-of-sample evaluation."
             )
             train_copy = prepare_pace_training_rows(training_df.copy())
             if train_copy.empty:
@@ -299,21 +389,27 @@ class ModelEvaluator:
         round_actuals = []
         round_grids = []
         round_teams = []
+        round_circuit_keys = []
+        round_circuit_types = []
+        fold_metadata = []
 
         failed_folds = []
         completed_folds = []
 
         for r in val_rounds:
-            train = prepare_pace_training_rows(training_df[training_df["Round"] < r].copy())
-            test = prepare_pace_training_rows(training_df[training_df["Round"] == r].copy())
+            train = training_df[training_df["Round"] < r].copy()
+            test = training_df[training_df["Round"] == r].copy()
 
             if "ActualFinish" in train.columns:
                 train = train.dropna(subset=["ActualFinish"])
             if "ActualFinish" in test.columns:
                 test = test.dropna(subset=["ActualFinish"])
 
-            if train.empty:
-                failed_folds.append({"round": r, "reason": "empty_training_fold"})
+            if len(train) < self.min_train_samples:
+                failed_folds.append({
+                    "round": r,
+                    "reason": f"insufficient_eligible_training_samples:{len(train)}<{self.min_train_samples}",
+                })
                 continue
             if test.empty:
                 failed_folds.append({"round": r, "reason": "empty_testing_fold"})
@@ -351,7 +447,7 @@ class ModelEvaluator:
             # XGBoost
             xgb_cfg = self.model_cfg.get("xgboost", {})
             model_xgb = xgb.XGBRegressor(
-                n_estimators=xgb_cfg.get("n_estimators", 300),
+                n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
                 max_depth=xgb_cfg.get("max_depth", 4),
                 learning_rate=xgb_cfg.get("learning_rate", 0.03),
                 subsample=xgb_cfg.get("subsample", 0.8),
@@ -391,21 +487,23 @@ class ModelEvaluator:
             has_grid_data = False
             if grid_col in test.columns:
                 raw_grids = pd.to_numeric(test[grid_col], errors="coerce")
+                raw_grids = raw_grids.where(np.isfinite(raw_grids))
                 if raw_grids.notna().any():
                     has_grid_data = True
-                    median_grid = float(raw_grids.median()) if not np.isnan(raw_grids.median()) else 12.0
+                    median_grid = float(raw_grids.median())
                     grids = raw_grids.fillna(median_grid).values
                 else:
-                    grids = np.full(len(test), 12.0)
+                    grids = np.full(len(test), np.nan)
             else:
-                grids = np.full(len(test), 12.0)
+                grids = np.full(len(test), np.nan)
             round_grids.extend(grids)
+            grid_component = np.where(np.isfinite(grids), grids, 0.0)
 
             # Resolve circuit-aware grid blending weights matching deployment Predictor
+            c_key, c_type = self._resolve_circuit_info(test, r)
             stage_str = str(stage or "after_qualifying").lower().strip()
             is_pre_quali = stage_str in PRE_QUALI_STAGES
             if apply_grid_blending and (not is_pre_quali) and has_grid_data:
-                c_type = self._resolve_circuit_type(test, r)
                 c_weights = self.circuit_weights.get(c_type, self.circuit_weights.get("default", {"grid_weight": 0.35, "ml_weight": 0.65}))
                 eff_grid_w = float(c_weights.get("grid_weight", self.grid_weight))
                 eff_ml_w = float(c_weights.get("ml_weight", self.ml_weight))
@@ -413,10 +511,10 @@ class ModelEvaluator:
                 eff_grid_w = 0.0
                 eff_ml_w = 1.0
 
-            blended_rf = eff_ml_w * rf_pred + eff_grid_w * grids
-            blended_xgb = eff_ml_w * xgb_pred + eff_grid_w * grids
-            blended_ridge = eff_ml_w * ridge_pred + eff_grid_w * grids
-            blended_multi = eff_ml_w * multi_pred + eff_grid_w * grids
+            blended_rf = eff_ml_w * rf_pred + eff_grid_w * grid_component
+            blended_xgb = eff_ml_w * xgb_pred + eff_grid_w * grid_component
+            blended_ridge = eff_ml_w * ridge_pred + eff_grid_w * grid_component
+            blended_multi = eff_ml_w * multi_pred + eff_grid_w * grid_component
 
             rf_residuals.extend(y_test - blended_rf)
             xgb_residuals.extend(y_test - blended_xgb)
@@ -433,11 +531,19 @@ class ModelEvaluator:
 
             for w_rf, w_xgb, name in tested_weights:
                 blend_pred = w_rf * rf_pred + w_xgb * xgb_pred
-                final_blended = eff_ml_w * blend_pred + eff_grid_w * grids
+                final_blended = eff_ml_w * blend_pred + eff_grid_w * grid_component
                 round_predictions[name].extend(final_blended)
 
             round_predictions["100% Ridge"].extend(blended_ridge)
             round_predictions["Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)"].extend(blended_multi)
+            round_circuit_keys.extend([c_key] * len(y_test))
+            round_circuit_types.extend([c_type] * len(y_test))
+            fold_metadata.append({
+                "round": int(r),
+                "circuit_key": c_key,
+                "circuit_type": c_type,
+                "samples": int(len(y_test)),
+            })
             completed_folds.append(r)
 
         if failed_folds or len(completed_folds) == 0:
@@ -523,6 +629,7 @@ class ModelEvaluator:
             medae = float(median_absolute_error(actuals, preds))
             rmse = float(np.sqrt(mean_squared_error(actuals, preds)))
             spearman_corr = float(spearmanr(actuals, preds).statistic)
+            pairwise_acc = compute_pairwise_ordering_accuracy(actuals, preds)
 
             ensemble_results.append({
                 "model_name": name,
@@ -532,6 +639,7 @@ class ModelEvaluator:
                 "medae": round(medae, 4),
                 "rmse": round(rmse, 4),
                 "spearman": round(spearman_corr, 4),
+                "pairwise_accuracy": round(pairwise_acc, 4) if np.isfinite(pairwise_acc) else None,
             })
 
         # Add Ridge and Multi-Model evaluations
@@ -540,6 +648,7 @@ class ModelEvaluator:
         ridge_medae = float(median_absolute_error(actuals, ridge_preds))
         ridge_rmse = float(np.sqrt(mean_squared_error(actuals, ridge_preds)))
         ridge_spearman = float(spearmanr(actuals, ridge_preds).statistic)
+        ridge_pairwise = compute_pairwise_ordering_accuracy(actuals, ridge_preds)
 
         ensemble_results.append({
             "model_name": "100% Ridge",
@@ -550,6 +659,7 @@ class ModelEvaluator:
             "medae": round(ridge_medae, 4),
             "rmse": round(ridge_rmse, 4),
             "spearman": round(ridge_spearman, 4),
+            "pairwise_accuracy": round(ridge_pairwise, 4) if np.isfinite(ridge_pairwise) else None,
         })
 
         multi_preds = np.array(round_predictions["Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)"])
@@ -557,6 +667,7 @@ class ModelEvaluator:
         multi_medae = float(median_absolute_error(actuals, multi_preds))
         multi_rmse = float(np.sqrt(mean_squared_error(actuals, multi_preds)))
         multi_spearman = float(spearmanr(actuals, multi_preds).statistic)
+        multi_pairwise = compute_pairwise_ordering_accuracy(actuals, multi_preds)
 
         ensemble_results.append({
             "model_name": "Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)",
@@ -567,6 +678,7 @@ class ModelEvaluator:
             "medae": round(multi_medae, 4),
             "rmse": round(multi_rmse, 4),
             "spearman": round(multi_spearman, 4),
+            "pairwise_accuracy": round(multi_pairwise, 4) if np.isfinite(multi_pairwise) else None,
         })
 
         # Rank configurations strictly by walk-forward MAE (Option 1: dynamic auto-selection)
@@ -610,6 +722,46 @@ class ModelEvaluator:
             team: np.array(vals, dtype=float) for team, vals in team_residuals_map.items()
         }
 
+        best_preds_arr = (
+            np.array(round_predictions[best_name], dtype=float)
+            if best_name in round_predictions and len(round_predictions[best_name]) == len(actuals)
+            else actuals - selected_residuals
+        )
+        circuit_type_breakdown: Dict[str, Dict[str, Any]] = {}
+        for c_type_val in sorted(set(round_circuit_types)):
+            mask = np.array([ct == c_type_val for ct in round_circuit_types], dtype=bool)
+            if mask.any():
+                ct_actuals = actuals[mask]
+                ct_preds = best_preds_arr[mask]
+                ct_rounds = len({fm["round"] for fm in fold_metadata if fm["circuit_type"] == c_type_val})
+                circuit_type_breakdown[c_type_val] = {
+                    "rounds": ct_rounds,
+                    "samples": int(mask.sum()),
+                    "mae": round(float(mean_absolute_error(ct_actuals, ct_preds)), 4),
+                    "rmse": round(float(np.sqrt(mean_squared_error(ct_actuals, ct_preds))), 4),
+                }
+
+        circuit_breakdown: Dict[str, Dict[str, Any]] = {}
+        for c_key_val in sorted(set(round_circuit_keys)):
+            mask = np.array([ck == c_key_val for ck in round_circuit_keys], dtype=bool)
+            if mask.any():
+                ck_actuals = actuals[mask]
+                ck_preds = best_preds_arr[mask]
+                ck_type = next((fm["circuit_type"] for fm in fold_metadata if fm["circuit_key"] == c_key_val), "default")
+                circuit_breakdown[c_key_val] = {
+                    "circuit_type": ck_type,
+                    "samples": int(mask.sum()),
+                    "mae": round(float(mean_absolute_error(ck_actuals, ck_preds)), 4),
+                    "rmse": round(float(np.sqrt(mean_squared_error(ck_actuals, ck_preds))), 4),
+                }
+
+        if circuit_type_breakdown:
+            summary_str = ", ".join(
+                f"{ct}: MAE={stats['mae']:.3f} ({stats['rounds']}r)"
+                for ct, stats in circuit_type_breakdown.items()
+            )
+            logger.info(f"Walk-forward circuit-type breakdown [{best_name}]: {summary_str}")
+
         return {
             "validation_rounds": val_rounds,
             "requested_rounds": val_rounds,
@@ -619,6 +771,9 @@ class ModelEvaluator:
             "sample_count": len(actuals),
             "failed_folds": [],
             "completed_folds": completed_folds,
+            "fold_metadata": fold_metadata,
+            "circuit_type_breakdown": circuit_type_breakdown,
+            "circuit_breakdown": circuit_breakdown,
             "diagnostic_message": f"Successfully completed chronological walk-forward validation across {len(completed_folds)} rounds.",
             "ensemble_comparisons": ensemble_results,
             "best_w_rf": best_w_rf,
@@ -669,6 +824,8 @@ class ModelEvaluator:
         if len(actuals) == 0:
             return {}
         grids = eval_base["grid_positions"]
+        if not np.isfinite(grids).all():
+            return {}
         round_preds = eval_base["round_predictions"]
 
         if ml_models is None:
@@ -769,8 +926,26 @@ class ModelEvaluator:
                 "folds": [],
             }
 
+        training_df = prepare_pace_training_rows(training_df.copy())
+        if "ActualFinish" not in training_df.columns:
+            raise ValueError("Probabilistic calibration requires an ActualFinish target column.")
+        training_df["ActualFinish"] = pd.to_numeric(
+            training_df["ActualFinish"], errors="coerce"
+        )
+        training_df.loc[
+            ~np.isfinite(training_df["ActualFinish"]), "ActualFinish"
+        ] = np.nan
         rounds = sorted([int(r) for r in training_df["Round"].dropna().unique()])
-        val_rounds = [r for r in rounds if len([pr for pr in rounds if pr < r]) >= self.min_train_rounds]
+        val_rounds = [
+            r for r in rounds
+            if len([pr for pr in rounds if pr < r]) >= self.min_train_rounds
+            and len(
+                training_df[
+                    (training_df["Round"] < r)
+                    & training_df["ActualFinish"].notna()
+                ]
+            ) >= self.min_train_samples
+        ]
         if not val_rounds:
             return {
                 "status": "PRIOR_FALLBACK",
@@ -792,8 +967,8 @@ class ModelEvaluator:
         fold_summaries: list[Dict[str, Any]] = []
 
         for r in val_rounds:
-            train = prepare_pace_training_rows(training_df[training_df["Round"] < r].copy())
-            test = prepare_pace_training_rows(training_df[training_df["Round"] == r].copy())
+            train = training_df[training_df["Round"] < r].copy()
+            test = training_df[training_df["Round"] == r].copy()
             if "ActualFinish" in train.columns:
                 train = train.dropna(subset=["ActualFinish"])
             if "ActualFinish" in test.columns:
@@ -838,7 +1013,7 @@ class ModelEvaluator:
 
             xgb_cfg = self.model_cfg.get("xgboost", {})
             model_xgb = xgb.XGBRegressor(
-                n_estimators=xgb_cfg.get("n_estimators", 300),
+                n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
                 max_depth=xgb_cfg.get("max_depth", 4),
                 learning_rate=xgb_cfg.get("learning_rate", 0.03),
                 subsample=xgb_cfg.get("subsample", 0.8),

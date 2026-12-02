@@ -37,8 +37,6 @@ class RaceControlModel:
             self.config = {}
 
         self.circuit_priors = self.config.get("circuit_priors", {})
-        self.sc_discount = self.config.get("sc_pit_loss_discount", 0.40)
-        self.vsc_discount = self.config.get("vsc_pit_loss_discount", 0.30)
 
     def get_circuit_event_probabilities(
         self,
@@ -69,8 +67,6 @@ class RaceControlModel:
         if is_wet:
             wet_mult = float(self.config.get("wet_weather", {}).get("sc_probability_wet_multiplier", 1.40))
             p_sc = min(0.95, p_sc * wet_mult)
-            p_vsc = min(0.90, p_vsc * wet_mult)
-            p_rf = min(0.60, p_rf * wet_mult)
 
         return {
             "p_safety_car": round(p_sc, 3),
@@ -101,7 +97,7 @@ class RaceControlModel:
         n = len(scores)
 
         has_sc = bool(rng.random() < p_sc)
-        has_vsc = bool(rng.random() < p_vsc)
+        has_vsc = (not has_sc) and bool(rng.random() < p_vsc)
         has_rf = bool(rng.random() < p_red_flag)
 
         events_occurred = {
@@ -181,12 +177,14 @@ class RaceControlModel:
             if np.any(has_sc):
                 n_lucky_sc = rng.integers(2, 5, size=(num_sims, 1))
                 lucky_sc = has_sc & running & (pit_order < n_lucky_sc)
-                scores = np.where(lucky_sc, scores - rng.uniform(1.2, 2.8, size=(num_sims, n)), scores)
+                sc_gain = rng.uniform(1.2, 2.8, size=(num_sims, 1))
+                scores = np.where(lucky_sc, scores - sc_gain, scores)
 
             if np.any(has_vsc):
                 n_lucky_vsc = rng.integers(1, 3, size=(num_sims, 1))
                 lucky_vsc = has_vsc & running & (pit_order < n_lucky_vsc)
-                scores = np.where(lucky_vsc, scores - rng.uniform(0.6, 1.4, size=(num_sims, n)), scores)
+                vsc_gain = rng.uniform(0.6, 1.4, size=(num_sims, 1))
+                scores = np.where(lucky_vsc, scores - vsc_gain, scores)
 
         if np.any(has_rf):
             restart_shock = rng.normal(0.0, incident_shock_scale, size=(num_sims, n))

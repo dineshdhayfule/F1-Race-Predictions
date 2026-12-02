@@ -55,6 +55,15 @@ def build_practice_features(
 
         df["Abbreviation"] = normalize_driver_series(df["Abbreviation"])
 
+        for pit_col in ("PitInTime", "PitOutTime"):
+            if pit_col in df.columns:
+                df = df.loc[df[pit_col].isna()]
+        if df.empty:
+            output[f"{session}_best_lap"] = np.nan
+            output[f"{session}_gap_pct"] = np.nan
+            output[f"{session}_laps"] = 0
+            continue
+
         time_col = None
         for col in ["LapTimeSeconds", "LapSeconds", "LapTime"]:
             if col in df.columns:
@@ -67,10 +76,7 @@ def build_practice_features(
             output[f"{session}_laps"] = 0
             continue
 
-        if time_col == "LapTime":
-            df["LapTimeSeconds"] = df["LapTime"].apply(timedelta_to_seconds)
-        else:
-            df["LapTimeSeconds"] = pd.to_numeric(df[time_col], errors="coerce")
+        df["LapTimeSeconds"] = df[time_col].apply(timedelta_to_seconds)
 
         if "Deleted" in df.columns:
             deleted = df["Deleted"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})

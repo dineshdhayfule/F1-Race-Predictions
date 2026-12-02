@@ -237,6 +237,9 @@ class StartingGridRetriever:
                 continue
 
             drv_clean = NAME_TO_CODE.get(str(drv).upper().strip(), str(drv).upper().strip())
+            if "/" in drv_clean or "\\" in drv_clean:
+                errors.append(f"Entry {idx} has unresolved shared-drive abbreviation: {drv_clean}")
+                continue
             if drv_clean in drivers_seen:
                 errors.append(f"Duplicate driver in grid manifest: {drv_clean}")
             drivers_seen.add(drv_clean)
@@ -322,6 +325,12 @@ class StartingGridRetriever:
         if df["Abbreviation"].duplicated().any():
             dups = df[df["Abbreviation"].duplicated()]["Abbreviation"].tolist()
             errors.append(f"Duplicate drivers in starting grid: {dups}")
+        combined = df["Abbreviation"].astype(str).str.contains(r"[/\\]", regex=True)
+        if combined.any():
+            errors.append(
+                "Unresolved combined driver abbreviations in starting grid: "
+                f"{df.loc[combined, 'Abbreviation'].tolist()}"
+            )
 
         # Physical starters validation
         phys_starters = df[df["is_pit_lane_start"] == 0]
@@ -461,13 +470,16 @@ class StartingGridRetriever:
         # ---------------------------------------------------------------------
         # SOURCE 5: Historical Race Results Grid Fallback (Ergast Archive)
         # ---------------------------------------------------------------------
-        df_hist, meta_hist = self._retrieve_historical_race_grid(
-            track_key=track_key,
-            year=year,
-            round_num=round_num,
-            stage=stage_clean,
-            expected_grid_size=expected_grid_size,
-        )
+        from apexgrid.utils.season_utils import get_active_season
+        df_hist, meta_hist = (None, {})
+        if stage_clean == "post_race" or year < get_active_season():
+            df_hist, meta_hist = self._retrieve_historical_race_grid(
+                track_key=track_key,
+                year=year,
+                round_num=round_num,
+                stage=stage_clean,
+                expected_grid_size=expected_grid_size,
+            )
         if df_hist is not None:
             return df_hist, meta_hist
 
@@ -555,6 +567,7 @@ class StartingGridRetriever:
         expected_grid_size: int = 22,
         timeout: float = 10.0,
         force_refresh: bool = False,
+        allow_stale: bool = False,
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
         context = self._cache_context("f1_website", year, round_num, track_key, stage)
         f1_path = self._grid_cache_path(context, "f1_website")
@@ -588,8 +601,11 @@ class StartingGridRetriever:
                     logger.warning(f"Live F1 website grid failed validation: {errs}")
                     data = None
             if not data and cached_data is not None:
-                logger.warning("F1 website grid refresh failed; using cached data from %s.", f1_path)
-                data = cached_data
+                if allow_stale or getattr(self, "allow_stale_cache", False):
+                    logger.warning("F1 website grid refresh failed; using stale cached data from %s.", f1_path)
+                    data = cached_data
+                else:
+                    logger.warning("F1 website grid refresh failed; refusing stale/legacy cached data at %s.", f1_path)
 
         if not data:
             return None, {}
@@ -660,7 +676,6 @@ class StartingGridRetriever:
         Fetches and parses the official published starting grid from formula1.com.
         """
         import urllib.request
-        from urllib.error import HTTPError, URLError
 
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ApexGrid/2.0"}
 
@@ -751,9 +766,14 @@ class StartingGridRetriever:
 
         # 5. Parse driver entries
         quali_lookup = {}
+        quali_number_lookup = {}
         if quali_df is not None and not quali_df.empty:
             pos_col = "Position" if "Position" in quali_df.columns else "QualifyingPosition"
             drv_col = "Abbreviation" if "Abbreviation" in quali_df.columns else "Driver"
+            number_col = next(
+                (col for col in ("DriverNumber", "CarNumber", "Number") if col in quali_df.columns),
+                None,
+            )
             for _, qr in quali_df.iterrows():
                 d_code = str(qr.get(drv_col, "")).upper().strip()
                 q_p = qr.get(pos_col)
@@ -762,6 +782,8 @@ class StartingGridRetriever:
                         quali_lookup[d_code] = int(q_p)
                     except (ValueError, TypeError):
                         pass
+                if number_col is not None and pd.notna(qr.get(number_col)) and d_code:
+                    quali_number_lookup[str(qr[number_col]).strip()] = d_code
 
         raw_parsed = []
         for r in rows[1:]:
@@ -775,16 +797,37 @@ class StartingGridRetriever:
             time_str = cells[4].strip() if len(cells) > 4 else ""
 
             clean_driver = driver_cell.replace("\xa0", " ").strip()
-            match = re.search(r'([A-Z]{3})$', clean_driver)
-            if match:
-                abbr = match.group(1)
-                full_name = clean_driver[:-3].strip()
-            else:
-                abbr = clean_driver[:3].upper()
-                full_name = clean_driver
-
-            from apexgrid.utils.driver_mapping import NAME_TO_CODE
-            abbr_canonical = NAME_TO_CODE.get(abbr.upper(), abbr.upper())
+            from apexgrid.utils.driver_mapping import EXACT_NAME_TO_CODE
+            abbr_canonical = EXACT_NAME_TO_CODE.get(clean_driver.upper())
+            full_name = clean_driver
+            number_driver = quali_number_lookup.get(num_str)
+            if abbr_canonical is None and number_driver is not None:
+                abbr_canonical = number_driver
+                full_name = DRIVER_CATALOG.get(number_driver, {}).get("full_name", clean_driver)
+            if abbr_canonical is None:
+                match = re.fullmatch(r"(.+?)\s+([A-Z]{3})", clean_driver)
+                if match:
+                    candidate_name, candidate_code = match.groups()
+                    known_name = DRIVER_CATALOG.get(candidate_code, {}).get("full_name", "")
+                    candidate_norm = re.sub(r"[^a-z]", "", candidate_name.lower())
+                    known_norm = re.sub(r"[^a-z]", "", known_name.lower())
+                    if known_norm and candidate_norm == known_norm:
+                        abbr_canonical = candidate_code
+                        full_name = candidate_name.strip()
+            if abbr_canonical is None:
+                logger.warning("Skipping unverified F1 grid participant %r.", clean_driver)
+                continue
+            if quali_number_lookup:
+                if number_driver is None or number_driver != abbr_canonical:
+                    logger.warning(
+                        "Skipping F1 grid row with driver/number mismatch: %s / %s.",
+                        abbr_canonical,
+                        num_str,
+                    )
+                    continue
+            if "/" in abbr_canonical or "\\" in abbr_canonical:
+                logger.warning("Skipping unresolved combined F1 grid participant %r.", clean_driver)
+                continue
 
             is_pit = 1 if pos_str.upper() in ["PL", "PIT", "PIT LANE", "PITLANE"] else 0
             if not is_pit and stewards_notes:
@@ -895,6 +938,7 @@ class StartingGridRetriever:
         quali_df: Optional[pd.DataFrame] = None,
         expected_grid_size: int = 22,
         force_refresh: bool = False,
+        allow_stale: bool = False,
     ) -> Tuple[Optional[pd.DataFrame], Dict[str, Any]]:
         context = self._cache_context("openf1", year, round_num, track_key, stage)
         cache_path = self._grid_cache_path(context, "openf1")
@@ -919,8 +963,11 @@ class StartingGridRetriever:
                     logger.warning("Live OpenF1 grid did not match the requested event context.")
                     data = None
             if not data and cached_data is not None:
-                logger.warning("OpenF1 grid refresh failed; using cached data from %s.", cache_path)
-                data = cached_data
+                if allow_stale or getattr(self, "allow_stale_cache", False):
+                    logger.warning("OpenF1 grid refresh failed; using stale cached data from %s.", cache_path)
+                    data = cached_data
+                else:
+                    logger.warning("OpenF1 grid refresh failed; refusing stale/legacy cached data at %s.", cache_path)
 
         if not data or "grid" not in data or not data["grid"]:
             return None, {}
@@ -1039,7 +1086,6 @@ class StartingGridRetriever:
     ) -> Optional[Dict[str, Any]]:
         """Performs live network query against OpenF1 API endpoints."""
         import urllib.request
-        from urllib.error import URLError, HTTPError
 
         headers = {"User-Agent": "F1PredictionEngine/1.0"}
         timeout = 5
@@ -1284,13 +1330,18 @@ class StartingGridRetriever:
                 sim_rank = grid_pos if pd.notna(grid_pos) else float(total_entrants)
             sim_rank = float(sim_rank) if sim_rank is not None else np.nan
 
-            is_pit = int(e.get("is_pit_lane_start", 1 if pd.isna(grid_pos) else 0))
+            raw_is_pit = e.get("is_pit_lane_start")
+            is_pit = int(raw_is_pit if raw_is_pit is not None else (1 if pd.isna(grid_pos) else 0))
             status = e.get("status") or (
                 StartingGridStatus.PIT_LANE.value if is_pit == 1 else StartingGridStatus.CLASSIFIED.value
             )
 
-            pen_places = int(e.get("grid_penalty_places", e.get("GridPenalty", 0)))
-            delta = int(e.get("grid_vs_quali_delta", 0))
+            raw_pen = e.get("grid_penalty_places")
+            if raw_pen is None:
+                raw_pen = e.get("GridPenalty")
+            pen_places = int(raw_pen if raw_pen is not None else 0)
+            raw_delta = e.get("grid_vs_quali_delta")
+            delta = int(raw_delta if raw_delta is not None else 0)
             if delta == 0 and pd.notna(grid_pos) and pd.notna(q_pos):
                 delta = int(grid_pos - q_pos)
 
@@ -1337,6 +1388,20 @@ class StartingGridRetriever:
         Only extracts pre-race grid positions and driver identifiers.
         Excludes finishing Position, ClassifiedPosition, Points, Status, Time, and post-race outcome fields.
         """
+        stage_clean = str(stage or "after_qualifying").lower().strip()
+        from apexgrid.utils.season_utils import get_active_season
+
+        retrospective_stage = stage_clean in {"after_qualifying", "before_race"}
+        if stage_clean != "post_race" and (
+            not retrospective_stage or year >= get_active_season()
+        ):
+            logger.info(
+                "Skipping historical race-grid fallback for live stage '%s' in season %s.",
+                stage_clean,
+                year,
+            )
+            return None, {}
+
         tk = track_key.lower().strip()
         race_candidates = [
             self.root_dir / "data" / "raw" / "season" / str(year) / f"{year}_round_{round_num}_race.csv",
@@ -1369,6 +1434,23 @@ class StartingGridRetriever:
                 logger.warning(f"FastF1 race grid fallback failed for {year} R{round_num}: {e}")
 
         if race_df is None or race_df.empty:
+            return None, {}
+
+        result_columns = {
+            "ActualFinish", "Position", "ClassifiedPosition", "Status",
+            "Points", "Laps", "Time",
+        }
+        completed_race_verified = any(
+            col in race_df.columns and race_df[col].notna().any()
+            for col in result_columns
+        )
+        if stage_clean != "post_race" and not completed_race_verified:
+            logger.warning(
+                "Rejecting historical grid for %s %s Round %s: race completion is unverified.",
+                track_key,
+                year,
+                round_num,
+            )
             return None, {}
 
         grid_col = "GridPosition" if "GridPosition" in race_df.columns else "grid"
@@ -1443,6 +1525,13 @@ class StartingGridRetriever:
                 is_starter_resolved = False
                 shared_drvs = sorted([str(r.get("Abbreviation")).strip().upper() for r in driver_rows])
                 car_abbr = " / ".join(shared_drvs)
+                logger.warning(
+                    "Rejecting historical grid for %s %s: shared-drive car %s has no verified starter.",
+                    track_key,
+                    year,
+                    car_abbr,
+                )
+                return None, {}
 
             physical_entries.append({
                 "CarNumber": str(c_num) if pd.notna(c_num) else "",
@@ -1491,6 +1580,7 @@ class StartingGridRetriever:
             "provenance": GridProvenance.HISTORICAL_RACE_RESULTS.value,
             "publication_status": GridPublicationStatus.FINAL.value,
             "document_reference": "Historical Race Results Official Starting Grid (Ergast Archive)",
+            "completed_race_verified": completed_race_verified,
             "season": year,
             "round": round_num,
             "circuit_key": track_key,

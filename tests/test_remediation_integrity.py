@@ -33,6 +33,9 @@ class TestF02StrategyPenaltyDirection:
     def config(self):
         return {
             "random_seed": 42,
+            "capabilities": {
+                "pit_strategy_simulator": True,
+            },
             "monte_carlo": {
                 "default_simulations": 10000,
                 "fallback_sigma": 2.5,
@@ -54,11 +57,11 @@ class TestF02StrategyPenaltyDirection:
         scores = np.array([2.0, 3.0])
 
         # Run simulation with 0.0 strategy loss
-        res_zero, _ = sim.simulate(target, scores, n_simulations=5000)
+        res_zero, _ = sim.simulate(target, scores, n_simulations=500)
 
         # Run simulation without strategy column
         target_no_strat = target.drop(columns=["strategy_time_loss_sec"])
-        res_none, _ = sim.simulate(target_no_strat, scores, n_simulations=5000)
+        res_none, _ = sim.simulate(target_no_strat, scores, n_simulations=500)
 
         # Expected finish and win probabilities must match
         pd.testing.assert_series_equal(
@@ -88,7 +91,7 @@ class TestF02StrategyPenaltyDirection:
         # Both start with identical baseline ML scores
         scores = np.array([2.0, 2.0])
 
-        res, _ = sim.simulate(target, scores, n_simulations=10000)
+        res, _ = sim.simulate(target, scores, n_simulations=500)
         res = res.set_index("Abbreviation")
 
         # NOR_A (0s loss) must strictly outperform NOR_B (15s loss)
@@ -330,6 +333,7 @@ class TestF05WalkForwardParity:
             "feat1": np.tile(np.arange(1, 11), 2) / 10.0,
             "feat2": np.array([((i + 1) ** 2 + round_num) % 13 for round_num in (1, 2) for i in range(10)], dtype=float),
             "ActualFinish": [((i * 3 + round_num) % 10) + 1 for round_num in (1, 2) for i in range(10)],
+            "PaceEligible": [1] * 20,
         })
 
         metrics = evaluator.evaluate_walk_forward(

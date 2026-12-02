@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.features.track_profile_resolver import TrackProfile, resolve_circuit_prior
+from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver, resolve_circuit_prior
 from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("strategy_simulator")
@@ -33,7 +33,8 @@ class PitStrategySimulator:
             self.config = {}
 
         self.default_pit_loss = self.config.get("default_pit_loss_seconds", 22.0)
-        self.stationary_stop = self.config.get("stationary_stop_seconds", 2.5)
+        self.default_nominal_lap = float(self.config.get("default_nominal_lap_seconds", 85.0))
+        self.reference_speed_kph = float(self.config.get("reference_speed_kph", 215.0))
         self.fuel_effect = self.config.get("fuel_effect_seconds_per_lap", 0.035)
         self.compounds = self.config.get("compounds", {
             "SOFT": {"base_deg_rate_sec_per_lap": 0.110, "pace_delta_sec": -0.65, "max_usable_laps": 22},
@@ -56,6 +57,65 @@ class PitStrategySimulator:
             track_profile=track_profile,
         )
         return float(prior.get("pit_loss_seconds", self.default_pit_loss))
+
+    def resolve_nominal_lap_pace(
+        self,
+        circuit_key: Optional[str] = None,
+        track_profile: Optional[TrackProfile] = None,
+    ) -> float:
+        """Estimate nominal dry lap time from circuit length, falling back to configured default."""
+        profile = track_profile
+        if profile is None and circuit_key:
+            candidate = TrackProfileResolver.get_profile(circuit_key)
+            if not candidate.is_synthetic:
+                profile = candidate
+        if profile is not None and profile.track_length_km > 0 and self.reference_speed_kph > 0:
+            scaled = (float(profile.track_length_km) * 3600.0) / self.reference_speed_kph
+            return round(float(np.clip(scaled, 62.0, 125.0)), 2)
+        return float(self.default_nominal_lap)
+
+    def _build_dry_candidate(
+        self,
+        base_lap_pace: float,
+        total_laps: int,
+        pit_loss: float,
+        compounds: List[str],
+        stint_lengths: List[int],
+        deg_map: Dict[str, float],
+        label_prefix: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Validate stint bounds and construct a dry strategy candidate dict."""
+        if total_laps <= 0 or sum(stint_lengths) != total_laps:
+            return None
+        for comp, length in zip(compounds, stint_lengths):
+            max_laps = int(self.compounds.get(comp, {}).get("max_usable_laps", 60))
+            if length <= 0 or length > max_laps:
+                return None
+
+        total_time = (len(compounds) - 1) * pit_loss
+        start_lap = 1
+        for comp, length in zip(compounds, stint_lengths):
+            total_time += self.calculate_stint_time(
+                base_lap_pace, comp, length, start_lap, total_laps, deg_map[comp]
+            )
+            start_lap += length
+
+        pit_laps: List[int] = []
+        cum = 0
+        for length in stint_lengths[:-1]:
+            cum += length
+            pit_laps.append(cum)
+        lap_str = ", ".join(str(p) for p in pit_laps)
+        stop_count = len(pit_laps)
+        lap_word = "Lap" if stop_count == 1 else "Laps"
+        return {
+            "strategy_name": f"{stop_count}-Stop ({label_prefix}, {lap_word} {lap_str})",
+            "stop_count": stop_count,
+            "pit_laps": pit_laps,
+            "compounds": compounds,
+            "total_time_seconds": round(total_time, 2),
+            "is_valid_regulation": len(set(compounds)) >= 2,
+        }
 
     def calculate_stint_time(
         self,
@@ -107,6 +167,8 @@ class PitStrategySimulator:
         pit_loss = self.get_circuit_pit_loss(circuit_key, circuit_type, track_profile)
         deg_rates = driver_deg_rates or {}
         candidates = []
+        if total_laps <= 0:
+            return candidates
 
         if is_wet:
             # Wet weather strategies: Intermediates or Full Wet, single compound permitted
@@ -143,93 +205,46 @@ class PitStrategySimulator:
         soft_deg = deg_rates.get("SOFT", self.compounds["SOFT"]["base_deg_rate_sec_per_lap"])
         med_deg = deg_rates.get("MEDIUM", self.compounds["MEDIUM"]["base_deg_rate_sec_per_lap"])
         hard_deg = deg_rates.get("HARD", self.compounds["HARD"]["base_deg_rate_sec_per_lap"])
+        deg_map = {"SOFT": soft_deg, "MEDIUM": med_deg, "HARD": hard_deg}
 
         candidates = []
+        if total_laps <= 0:
+            return candidates
 
-        # --- 1-Stop Strategies ---
-        # 1. Medium -> Hard (Standard default 1-stop)
-        split_mh = int(round(total_laps * 0.42))
-        if split_mh <= self.compounds["MEDIUM"]["max_usable_laps"] and (total_laps - split_mh) <= self.compounds["HARD"]["max_usable_laps"]:
-            t1 = self.calculate_stint_time(base_lap_pace, "MEDIUM", split_mh, 1, total_laps, med_deg)
-            t2 = self.calculate_stint_time(base_lap_pace, "HARD", total_laps - split_mh, split_mh + 1, total_laps, hard_deg)
-            total_time = t1 + t2 + pit_loss
-            candidates.append({
-                "strategy_name": f"1-Stop (M-H, Lap {split_mh})",
-                "stop_count": 1,
-                "pit_laps": [split_mh],
-                "compounds": ["MEDIUM", "HARD"],
-                "total_time_seconds": round(total_time, 2),
-                "is_valid_regulation": True,
-            })
-
-        # 2. Hard -> Medium (Reverse 1-stop)
-        split_hm = int(round(total_laps * 0.58))
-        if split_hm <= self.compounds["HARD"]["max_usable_laps"] and (total_laps - split_hm) <= self.compounds["MEDIUM"]["max_usable_laps"]:
-            t1 = self.calculate_stint_time(base_lap_pace, "HARD", split_hm, 1, total_laps, hard_deg)
-            t2 = self.calculate_stint_time(base_lap_pace, "MEDIUM", total_laps - split_hm, split_hm + 1, total_laps, med_deg)
-            total_time = t1 + t2 + pit_loss
-            candidates.append({
-                "strategy_name": f"1-Stop (H-M, Lap {split_hm})",
-                "stop_count": 1,
-                "pit_laps": [split_hm],
-                "compounds": ["HARD", "MEDIUM"],
-                "total_time_seconds": round(total_time, 2),
-                "is_valid_regulation": True,
-            })
-
-        # 3. Soft -> Hard (Aggressive early-stop 1-stop)
-        split_sh = int(round(total_laps * 0.28))
-        if split_sh <= self.compounds["SOFT"]["max_usable_laps"] and (total_laps - split_sh) <= self.compounds["HARD"]["max_usable_laps"]:
-            t1 = self.calculate_stint_time(base_lap_pace, "SOFT", split_sh, 1, total_laps, soft_deg)
-            t2 = self.calculate_stint_time(base_lap_pace, "HARD", total_laps - split_sh, split_sh + 1, total_laps, hard_deg)
-            total_time = t1 + t2 + pit_loss
-            candidates.append({
-                "strategy_name": f"1-Stop (S-H, Lap {split_sh})",
-                "stop_count": 1,
-                "pit_laps": [split_sh],
-                "compounds": ["SOFT", "HARD"],
-                "total_time_seconds": round(total_time, 2),
-                "is_valid_regulation": True,
-            })
+        # --- 1-Stop Strategies (nominal + dynamic pit-window offsets) ---
+        one_stop_specs = [
+            (["MEDIUM", "HARD"], "M-H", 0.42),
+            (["HARD", "MEDIUM"], "H-M", 0.58),
+            (["SOFT", "HARD"], "S-H", 0.28),
+        ]
+        offsets = (0, -3, 3) if total_laps >= 20 else (0,)
+        for comps, label, frac in one_stop_specs:
+            base_split = int(round(total_laps * frac))
+            seen_splits = set()
+            for delta in offsets:
+                split = base_split + delta
+                if split in seen_splits:
+                    continue
+                seen_splits.add(split)
+                cand = self._build_dry_candidate(
+                    base_lap_pace, total_laps, pit_loss, comps, [split, total_laps - split], deg_map, label
+                )
+                if cand is not None:
+                    candidates.append(cand)
 
         # --- 2-Stop Strategies ---
-        # 4. Medium -> Hard -> Medium
-        p1_mhm = int(round(total_laps * 0.30))
-        p2_mhm = int(round(total_laps * 0.68))
-        l1 = p1_mhm
-        l2 = p2_mhm - p1_mhm
-        l3 = total_laps - p2_mhm
-        t1 = self.calculate_stint_time(base_lap_pace, "MEDIUM", l1, 1, total_laps, med_deg)
-        t2 = self.calculate_stint_time(base_lap_pace, "HARD", l2, p1_mhm + 1, total_laps, hard_deg)
-        t3 = self.calculate_stint_time(base_lap_pace, "MEDIUM", l3, p2_mhm + 1, total_laps, med_deg)
-        total_time = t1 + t2 + t3 + (2 * pit_loss)
-        candidates.append({
-            "strategy_name": f"2-Stop (M-H-M, Laps {p1_mhm}, {p2_mhm})",
-            "stop_count": 2,
-            "pit_laps": [p1_mhm, p2_mhm],
-            "compounds": ["MEDIUM", "HARD", "MEDIUM"],
-            "total_time_seconds": round(total_time, 2),
-            "is_valid_regulation": True,
-        })
-
-        # 5. Soft -> Medium -> Hard (Sprint-aggressive 2-stop)
-        p1_smh = int(round(total_laps * 0.22))
-        p2_smh = int(round(total_laps * 0.58))
-        l1 = p1_smh
-        l2 = p2_smh - p1_smh
-        l3 = total_laps - p2_smh
-        t1 = self.calculate_stint_time(base_lap_pace, "SOFT", l1, 1, total_laps, soft_deg)
-        t2 = self.calculate_stint_time(base_lap_pace, "MEDIUM", l2, p1_smh + 1, total_laps, med_deg)
-        t3 = self.calculate_stint_time(base_lap_pace, "HARD", l3, p2_smh + 1, total_laps, hard_deg)
-        total_time = t1 + t2 + t3 + (2 * pit_loss)
-        candidates.append({
-            "strategy_name": f"2-Stop (S-M-H, Laps {p1_smh}, {p2_smh})",
-            "stop_count": 2,
-            "pit_laps": [p1_smh, p2_smh],
-            "compounds": ["SOFT", "MEDIUM", "HARD"],
-            "total_time_seconds": round(total_time, 2),
-            "is_valid_regulation": True,
-        })
+        two_stop_specs = [
+            (["MEDIUM", "HARD", "MEDIUM"], "M-H-M", 0.30, 0.68),
+            (["SOFT", "MEDIUM", "HARD"], "S-M-H", 0.22, 0.58),
+        ]
+        for comps, label, f1, f2 in two_stop_specs:
+            p1 = int(round(total_laps * f1))
+            p2 = int(round(total_laps * f2))
+            cand = self._build_dry_candidate(
+                base_lap_pace, total_laps, pit_loss, comps, [p1, p2 - p1, total_laps - p2], deg_map, label
+            )
+            if cand is not None:
+                candidates.append(cand)
 
         # Sort candidates strictly by total race time
         candidates.sort(key=lambda x: x["total_time_seconds"])
@@ -243,6 +258,7 @@ class PitStrategySimulator:
         is_wet: bool = False,
         circuit_type: Optional[str] = None,
         track_profile: Optional[TrackProfile] = None,
+        stage: Optional[str] = None,
     ) -> pd.DataFrame:
         """
         Runs strategy simulation for every driver on the target starting grid.
@@ -258,10 +274,34 @@ class PitStrategySimulator:
             - strategy_delta_seconds
             - strategy_confidence
         """
-        drivers = target_df["Abbreviation"].tolist()
+        if target_df is None or target_df.empty:
+            return pd.DataFrame(columns=[
+                "Abbreviation",
+                "optimal_strategy_stops",
+                "strategy_time_loss_sec",
+                "recommended_strategy",
+                "alternative_strategy",
+                "strategy_delta_seconds",
+                "strategy_confidence",
+            ])
         results = []
 
-        base_nominal_pace = 85.0  # seconds
+        base_nominal_pace = self.resolve_nominal_lap_pace(
+            circuit_key=circuit_key,
+            track_profile=track_profile,
+        )
+
+        pre_quali_stages = {
+            "pre_fp1",
+            "after_fp1",
+            "after_fp2",
+            "after_fp3",
+            "after_sprint_qualifying",
+            "after_sprint_race",
+            "after_sprint",
+        }
+        stage_clean = str(stage).lower().strip() if stage else ""
+        allow_quali_pos = stage_clean not in pre_quali_stages
 
         driver_candidates = []
         for _, row in target_df.iterrows():
@@ -275,7 +315,7 @@ class PitStrategySimulator:
             conf = float(row.get("tyre_deg_confidence", 0.50)) if pd.notna(row.get("tyre_deg_confidence")) else 0.50
 
             # Slightly adjust base pace by qualifying rank (fastest qualifier has lower base lap time)
-            raw_q = row.get("QualifyingPosition")
+            raw_q = row.get("QualifyingPosition") if allow_quali_pos else None
             q_pos = float(raw_q) if pd.notna(raw_q) else 12.0
             drv_base_pace = base_nominal_pace + (q_pos - 1.0) * 0.08
 
@@ -335,6 +375,7 @@ def build_pit_strategy_features(
     is_wet: bool = False,
     circuit_type: Optional[str] = None,
     track_profile: Optional[TrackProfile] = None,
+    stage: Optional[str] = None,
 ) -> pd.DataFrame:
     """Unified entry point for generating pit strategy features."""
     sim = PitStrategySimulator()
@@ -345,5 +386,6 @@ def build_pit_strategy_features(
         is_wet=is_wet,
         circuit_type=circuit_type,
         track_profile=track_profile,
+        stage=stage,
     )
 

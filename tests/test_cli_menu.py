@@ -87,6 +87,12 @@ def test_validate_command_builds_target_features_without_undefined_track_info(mo
         build_training_dataset=MagicMock(return_value=pd.DataFrame()),
         build_target_dataset=MagicMock(return_value=pd.DataFrame()),
     )
+    audit_leakage = MagicMock(return_value={
+        "is_clean": True,
+        "training_samples": 1,
+        "target_drivers": 1,
+        "violations": [],
+    })
     pipeline = SimpleNamespace(
         tracks_config={"tracks": {"bahrain": {"display_name": "Bahrain Circuit"}}},
         data_loader=SimpleNamespace(
@@ -98,12 +104,7 @@ def test_validate_command_builds_target_features_without_undefined_track_info(mo
             ),
         ),
         feature_engineer=feature_engineer,
-        data_validator=SimpleNamespace(audit_leakage=MagicMock(return_value={
-            "is_clean": True,
-            "training_samples": 1,
-            "target_drivers": 1,
-            "violations": [],
-        })),
+        data_validator=SimpleNamespace(audit_leakage=audit_leakage),
     )
     event = SimpleNamespace(round_number=2)
     monkeypatch.setattr(
@@ -120,6 +121,7 @@ def test_validate_command_builds_target_features_without_undefined_track_info(mo
     assert result.exit_code == 0, result.output
     assert "PASSED" in result.output
     assert feature_engineer.build_target_dataset.call_args.kwargs["track_name"] == "Bahrain Circuit"
+    assert audit_leakage.call_args.kwargs["stage"] == "after_qualifying"
 
 
 def test_prediction_results_display_missing_team_name(tmp_path, capsys):
@@ -195,6 +197,19 @@ def test_cancelled_year_prompts_stop_collectors_and_deletions(tmp_path, monkeypa
     menu = InteractiveMenu(root_dir=tmp_path)
     monkeypatch.setattr("apexgrid.cli.menu.prompt_int", lambda *args, **kwargs: None)
     monkeypatch.setattr("apexgrid.cli.menu.prompt_str", lambda *args, **kwargs: "austin")
+    monkeypatch.setattr(
+        "apexgrid.data.collect_season.collect_season_data",
+        lambda *args, **kwargs: pytest.fail("cancelled year must not run full season collector"),
+    )
+    monkeypatch.setattr(
+        "apexgrid.data.collect_track.collect_track_data",
+        lambda *args, **kwargs: pytest.fail("cancelled year must not run track collector"),
+    )
+    monkeypatch.setattr(
+        menu.data_manager,
+        "discover_grand_prix_data",
+        lambda *args, **kwargs: pytest.fail("cancelled year must not discover grand prix data for deletion"),
+    )
 
     menu._run_full_season_collector()
     menu._run_track_collector()
@@ -224,6 +239,98 @@ def test_round_session_zero_returns_to_circuit_list(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(menu, "_check_session_dataset_availability", lambda *args, **kwargs: "UNKNOWN")
     assert menu._display_round_session_availability(event, 2026) == "back"
+
+
+def test_typer_predict_auto_model_routing(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import pandas as pd
+    from typer.testing import CliRunner
+    from apexgrid.cli.typer_app import app
+
+    runner = CliRunner()
+    predictions = pd.DataFrame([{
+        "PredictedPosition": 1,
+        "Abbreviation": "VER",
+        "TeamName": "Red Bull",
+        "ActualStartingGrid": 1,
+        "ExpectedFinish": 1.0,
+        "WinProbability": 80.0,
+        "Top3Probability": 95.0,
+        "PointsProbability": 99.0,
+        "P5": 1,
+        "P95": 3,
+    }])
+    pipeline = SimpleNamespace(run=MagicMock(return_value={
+        "predictions": predictions,
+        "track_name": "Test Track",
+        "selected_model": "100% Ridge",
+        "selected_mae": 2.95,
+        "grid_meta": {},
+        "output_dir": "",
+    }))
+    monkeypatch.setattr(
+        "apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline",
+        lambda root_dir: pipeline,
+    )
+
+    result = runner.invoke(
+        app,
+        ["predict", "--track", "test_track", "--year", "2026", "--model", "auto", "--top", "1"],
+    )
+
+    assert result.exit_code == 0
+    assert pipeline.run.call_args.kwargs["model"] == "auto"
+
+
+def test_menu_option_8_routes_to_auto_model(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import pandas as pd
+    from apexgrid.cli.menu import InteractiveMenu
+
+    menu = InteractiveMenu(root_dir=tmp_path)
+    event = SimpleNamespace(
+        event_name="Italian Grand Prix",
+        circuit_name="Autodromo Nazionale Monza",
+        circuit_key="monza",
+        country="Italy",
+        event_date="2026-09-06",
+        round_number=13,
+        is_sprint=False,
+        sessions={"Practice 1": "2026-09-04", "Qualifying": "2026-09-05", "Race": "2026-09-06"},
+    )
+    monkeypatch.setattr("apexgrid.cli.menu.clear_screen", lambda: None)
+    monkeypatch.setattr("apexgrid.cli.menu.print_banner", lambda *a, **kw: None)
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_int", lambda *a, **kw: 2026)
+    monkeypatch.setattr(menu.calendar_service, "get_calendar", lambda y: [event])
+    monkeypatch.setattr(menu, "_get_default_circuit_for_season", lambda y: ("monza", 13))
+    monkeypatch.setattr(menu, "_get_stage_availability_metadata", lambda *a, **kw: [
+        {"num": "1", "key": "after_qualifying", "label": "After Qualifying", "desc": "After Qualifying", "selectable": True, "badge": "[READY]", "block_reason": ""}
+    ])
+    monkeypatch.setattr("apexgrid.cli.menu.is_internet_available", lambda: False)
+    monkeypatch.setattr(menu, "_audit_prediction_readiness", lambda *a, **kw: (True, [("OK", "Ready")]))
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_confirm", lambda *a, **kw: False)
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_str", lambda *a, **kw: "")
+
+    # Step 2 event ("1"), Step 3 stage ("1"), Step 5 model ("8" -> auto), Step 7 display ("1")
+    choices = iter(["1", "1", "8", "1"])
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_choice", lambda *a, **kw: next(choices))
+
+    mock_pipeline = SimpleNamespace(run=MagicMock(return_value={
+        "predictions": pd.DataFrame([{"PredictedPosition": 1, "Abbreviation": "VER", "TeamName": "Red Bull"}]),
+        "track_name": "Italian Grand Prix",
+        "selected_model": "100% Ridge",
+        "selected_mae": 2.95,
+        "output_dir": str(tmp_path),
+    }))
+    monkeypatch.setattr(menu, "_get_pipeline", lambda: mock_pipeline)
+    monkeypatch.setattr(menu, "_display_prediction_results", lambda *a, **kw: None)
+    monkeypatch.setattr(menu, "_handle_post_prediction_actions", lambda *a, **kw: None)
+
+    menu.menu_predict_race()
+
+    assert mock_pipeline.run.call_args.kwargs["model"] == "auto"
 
 
 def test_circuits_command():

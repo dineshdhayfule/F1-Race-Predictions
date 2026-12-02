@@ -190,12 +190,11 @@ def collect_historical_track_data(
     Safely skips existing files when force=False.
     Returns a dict with successes, skips, and failures.
     """
-    from apexgrid.utils.paths import get_config_path, get_runtime_root
+    from apexgrid.utils.circuit_mapping import load_tracks_config
+    from apexgrid.utils.paths import get_runtime_root
     root = get_runtime_root()
     if tracks_config is None:
-        config_file = get_config_path("tracks.json")
-        with open(config_file, "r", encoding="utf-8") as f:
-            tracks_config = json.load(f).get("tracks", {})
+        tracks_config = load_tracks_config(root_dir=root)
 
     t_key = resolve_circuit_key(track_id) or track_id.lower().strip().replace("-", "_").replace(" ", "_")
     info = tracks_config.get(t_key)

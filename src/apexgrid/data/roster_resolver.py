@@ -490,24 +490,6 @@ class RosterResolver:
                             if len(team_slots[team]) >= 2:
                                 break
 
-            # If team still has only 1 driver (e.g., both recent drivers unavailable), check catalog defaults
-            if len(team_slots[team]) < 2:
-                for cat_abbr, cat_meta in DRIVER_CATALOG.items():
-                    if cat_meta.get("default_team") == team and cat_abbr not in team_slots[team]:
-                        team_slots[team].append(cat_abbr)
-                        if cat_abbr not in entries_by_driver:
-                            entries_by_driver[cat_abbr] = {
-                                "Abbreviation": cat_abbr,
-                                "FullName": cat_meta.get("full_name", cat_abbr),
-                                "TeamName": team,
-                                "DriverNumber": cat_meta.get("number"),
-                                "EntryStatus": "active",
-                                "Source": "season_pool",
-                                "Confidence": "provisional",
-                            }
-                        if len(team_slots[team]) >= 2:
-                            break
-
         roster_df = pd.DataFrame(list(entries_by_driver.values()))
         return roster_df
 

@@ -26,6 +26,22 @@ def test_previous_race_dns_repairs_team_slot():
     assert "BEA" in haas
 
 
+def test_season_pool_does_not_invent_missing_driver_from_catalog_defaults():
+    resolver = RosterResolver()
+    pool = resolver._build_from_season_pool(
+        year=2026,
+        round_num=2,
+        season_races_df=pd.DataFrame([
+            {"Round": 1, "Abbreviation": "VER", "TeamName": "Red Bull Racing", "Position": 1},
+        ]),
+        season_qualis_df=pd.DataFrame(),
+        practice_seed=None,
+        expected_grid_size=2,
+    )
+
+    assert pool["Abbreviation"].tolist() == ["VER"]
+
+
 def test_official_entry_list_excludes_previous_reserve():
     resolver = RosterResolver()
     entry_list = pd.DataFrame([

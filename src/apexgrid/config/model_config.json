@@ -6,7 +6,7 @@
     "default_simulations": 10000,
     "fallback_sigma": 2.85,
     "fallback_dnf_prob": 0.158,
-    "incident_shock_scale": 12.0,
+    "incident_shock_scale": 1.5,
     "stage_sigma_map": {
       "pre_fp1": 3.80,
       "after_fp1": 3.50,

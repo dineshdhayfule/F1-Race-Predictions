@@ -64,243 +64,17 @@ from apexgrid.utils.network import is_internet_available
 from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
 from apexgrid.utils.season_utils import get_active_season
 
+from apexgrid.cli.menu_helpers import (
+    ReadinessAuditResult,
+    format_grid_display,
+    get_available_stages_for_event,
+    prompt_custom_weights_only,
+    prompt_model_selection,
+    select_probability_podium,
+)
+
 ROOT = get_runtime_root()
 logger = get_logger("menu")
-
-
-def get_available_stages_for_event(year: int, is_sprint: bool = False) -> List[Tuple[str, str, str]]:
-    """
-    Returns ordered (option_num, stage_key, description) tuples valid for the event's era and format.
-    Excludes FP1-FP3 and Sprint stages for pre-2018 historical seasons.
-    """
-    if year < 2018:
-        return [
-            ("1", "before_race", "Pre-Race (Official Starting Grid / Historical Classification)"),
-            ("2", "pre_fp1", "Pre-Weekend (Rolling Historical Form Only)"),
-            ("3", "after_qualifying", "After Qualifying / Official Grid (if recorded for season)"),
-            ("4", "post_race", "Post-Race Evaluation (Verified actual finish)"),
-        ]
-    if year >= 2021 and is_sprint:
-        return [
-            ("1", "pre_fp1", "Before weekend start (Zero telemetry, rolling form only)"),
-            ("2", "after_fp1", "After Free Practice 1 telemetry observed"),
-            ("3", "after_sprint_qualifying", "After Sprint Shootout results observed"),
-            ("4", "after_sprint_race", "After Sprint Race classification observed"),
-            ("5", "after_qualifying", "After Grand Prix Qualifying (Actual Starting Grid)"),
-            ("6", "before_race", "Sunday Pre-Race (Final Starting Grid with penalties)"),
-            ("7", "post_race", "Post-Race Evaluation (Verified actual finish)"),
-        ]
-    return [
-        ("1", "pre_fp1", "Before weekend start (Zero telemetry, rolling form only)"),
-        ("2", "after_fp1", "After Free Practice 1 telemetry observed"),
-        ("3", "after_fp2", "After Free Practice 2 telemetry observed"),
-        ("4", "after_fp3", "After Free Practice 3 telemetry observed"),
-        ("5", "after_qualifying", "After Grand Prix Qualifying (Actual Starting Grid)"),
-        ("6", "before_race", "Sunday Pre-Race (Final Starting Grid with penalties)"),
-        ("7", "post_race", "Post-Race Evaluation (Verified actual finish)"),
-    ]
-
-
-def format_grid_display(
-    grid_raw: Any = None,
-    prov_raw: Any = None,
-    raw_pit: Any = 0,
-) -> str:
-    """
-    Formats the grid position display string with strict priority:
-    1) Valid pit lane start -> 'PL'
-    2) Valid official ActualStartingGrid -> 'P<number>'
-    3) Valid provisional_grid_position -> '~P<number>'
-    4) Neither -> '-'
-    """
-    is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
-    if is_pit:
-        return "PL"
-    if pd.notna(grid_raw):
-        try:
-            return f"P{int(round(float(grid_raw)))}"
-        except (ValueError, TypeError):
-            s = str(grid_raw).strip()
-            return s if s.startswith("P") else f"P{s}"
-    if pd.notna(prov_raw):
-        try:
-            return f"~P{int(round(float(prov_raw)))}"
-        except (ValueError, TypeError):
-            s = str(prov_raw).strip()
-            return s if s.startswith("~P") else f"~P{s}"
-    return "-"
-
-
-def select_probability_podium(df: pd.DataFrame) -> List[Dict[str, Any]]:
-    """
-    Selects top 3 drivers for podium display based strictly on:
-    1. Win probability descending (WinProbability)
-    2. Podium probability descending (Top3Probability)
-    3. Expected finish ascending (ExpectedFinish) as tie-breaker
-
-    Preserves the caller's DataFrame without mutation or reordering.
-    Safely handles missing probability columns, NaNs, empty inputs, or < 3 drivers.
-    """
-    if df is None or len(df) == 0:
-        return []
-
-    # Create an explicit shallow copy to prevent mutating the original DataFrame
-    working_df = df.copy()
-
-    win_col = "WinProbability" if "WinProbability" in working_df.columns else None
-    pod_col = "Top3Probability" if "Top3Probability" in working_df.columns else None
-    exp_col = "ExpectedFinish" if "ExpectedFinish" in working_df.columns else None
-
-    sort_cols = []
-    ascending_flags = []
-
-    if win_col:
-        working_df["_sort_win"] = working_df[win_col].fillna(0.0)
-        sort_cols.append("_sort_win")
-        ascending_flags.append(False)
-
-    if pod_col:
-        working_df["_sort_pod"] = working_df[pod_col].fillna(0.0)
-        sort_cols.append("_sort_pod")
-        ascending_flags.append(False)
-
-    if exp_col:
-        working_df["_sort_exp"] = working_df[exp_col].fillna(999.0)
-        sort_cols.append("_sort_exp")
-        ascending_flags.append(True)
-
-    if sort_cols:
-        sorted_df = working_df.sort_values(by=sort_cols, ascending=ascending_flags)
-    else:
-        sorted_df = working_df
-
-    top3 = sorted_df.head(3)
-    results = []
-    for _, row in top3.iterrows():
-        r_dict = row.to_dict()
-        r_dict.pop("_sort_win", None)
-        r_dict.pop("_sort_pod", None)
-        r_dict.pop("_sort_exp", None)
-        results.append(r_dict)
-
-    return results
-
-
-def prompt_custom_weights_only() -> Tuple[Optional[str], Optional[float], Optional[float]]:
-    """Prompt for custom RF and XGBoost weights with validation and confirmation."""
-    while True:
-        try:
-            rf_input = input("Enter Random Forest weight (%): ").strip()
-            xgb_input = input("Enter XGBoost weight (%): ").strip()
-        except (KeyboardInterrupt, EOFError):
-            return None, None, None
-
-        try:
-            rf_w = float(rf_input)
-            xgb_w = float(xgb_input)
-        except ValueError:
-            print("Error: Both values must be numeric. Please try again.\n")
-            continue
-
-        if not (0.0 <= rf_w <= 100.0 and 0.0 <= xgb_w <= 100.0):
-            print("Error: Each weight must be between 0 and 100. Please try again.\n")
-            continue
-
-        if abs((rf_w + xgb_w) - 100.0) > 1e-4:
-            print(f"Error: Weight sum must equal exactly 100 (got {rf_w} + {xgb_w} = {rf_w + xgb_w}%). Please try again.\n")
-            continue
-
-        rf_disp = int(rf_w) if rf_w.is_integer() else rf_w
-        xgb_disp = int(xgb_w) if xgb_w.is_integer() else xgb_w
-        print()
-        print(f"Random Forest : {rf_disp}%")
-        print(f"XGBoost       : {xgb_disp}%")
-        print()
-        try:
-            confirm = input("Confirm configuration? (Y/N): ").strip().upper()
-        except (KeyboardInterrupt, EOFError):
-            return None, None, None
-
-        if confirm in ("Y", "YES", ""):
-            return ("hybrid", rf_w, xgb_w)
-        elif confirm in ("N", "NO"):
-            return None, None, None
-        else:
-            print("Invalid response. Please enter Y or N.\n")
-            continue
-
-
-def prompt_model_selection() -> Tuple[str, Optional[float], Optional[float]]:
-    """
-    Interactive prompt for model selection when bare --model is supplied:
-
-    ========== MODEL SELECTION ==========
-
-    1. Random Forest (100%)
-    2. XGBoost (100%)
-    3. Hybrid Ensemble (Custom Weights)
-
-    Select model:
-    """
-    while True:
-        print("\n========== MODEL SELECTION ==========\n")
-        print("1. Random Forest (100%)")
-        print("2. XGBoost (100%)")
-        print("3. Hybrid Ensemble (Custom Weights)")
-        print("4. Ridge Regression (100%)")
-        print("5. Validated Multi-Model Ensemble (40% RF / 30% XGB / 30% Ridge)\n")
-        try:
-            choice = input("Select model: ").strip()
-        except (KeyboardInterrupt, EOFError):
-            print("\nModel selection cancelled.")
-            sys.exit(0)
-
-        if choice == "1":
-            return ("rf", None, None)
-        elif choice == "2":
-            return ("xgb", None, None)
-        elif choice == "3":
-            model, rf_w, xgb_w = prompt_custom_weights_only()
-            if model is None:
-                # N returns to model selection
-                continue
-            return (model, rf_w, xgb_w)
-        elif choice == "4":
-            return ("ridge", None, None)
-        elif choice == "5":
-            return ("ensemble", None, None)
-        else:
-            print("Invalid choice. Please select 1, 2, 3, 4, or 5.\n")
-
-
-class ReadinessAuditResult(tuple):
-    """
-    Two-element tuple (is_ready, details) for backward-compatible tuple unpacking,
-    enriched with explicit readiness classification ('BLOCKED', 'EXPERIMENTAL', 'VALIDATED')
-    and audit metadata.
-    """
-    def __new__(
-        cls,
-        is_ready: bool,
-        details: List[tuple],
-        classification: str = "VALIDATED",
-        completed_rounds: int = 0,
-        total_training_rounds: int = 0,
-        driver_observations: int = 0,
-        can_walk_forward: bool = False,
-        **kwargs,
-    ):
-        inst = super().__new__(cls, (is_ready, details))
-        inst.is_ready = is_ready
-        inst.details = details
-        inst.classification = classification
-        inst.completed_rounds = completed_rounds
-        inst.total_training_rounds = total_training_rounds
-        inst.driver_observations = driver_observations
-        inst.can_walk_forward = can_walk_forward
-        for k, v in kwargs.items():
-            setattr(inst, k, v)
-        return inst
 
 
 class InteractiveMenu:
@@ -335,44 +109,53 @@ class InteractiveMenu:
                 return json.load(f)
         return {}
 
+    def _render_main_menu(self) -> None:
+        """Clears the screen and renders the main menu dynamically to terminal width."""
+        clear_screen()
+        from apexgrid.utils.season_utils import get_active_season
+        active_season = get_active_season()
+        print_banner(season=active_season, status_text="Ready")
+        console = get_console()
+        if HAS_RICH and console and _supports_color():
+            # console.print("[bold #F5F5F7]MAIN MENU[/]\n")
+            console.print(f"  {format_menu_divider('Core Pipeline', 'bold #00B4D8')}")
+            console.print("  [bold white]1.[/] Predict a Race")
+            console.print("  [bold white]2.[/] Load / Collect Data")
+            console.print("  [bold white]3.[/] Evaluate a Prediction")
+            console.print(f"\n  {format_menu_divider('Analytics & History', 'bold #B138DD')}")
+            console.print("  [bold white]4.[/] View Previous Predictions & Reports")
+            console.print(f"  [bold white]5.[/] Historical Statistics & Analytics (1950–{active_season})")
+            console.print(f"\n  {format_menu_divider('System & Admin', 'bold #8E8E93')}")
+            console.print("  [bold white]6.[/] System Health & Data Readiness")
+            console.print("  [bold white]7.[/] Configuration & Supported Circuits")
+            console.print("  [bold white]8.[/] Data Management & Deletion")
+            console.print("\n  [bold red]0.[/] Exit\n")
+        else:
+            # print(f"{Colors.BOLD}MAIN MENU{Colors.RESET}\n")
+            print(f"  {format_menu_divider('Core Pipeline')}")
+            print("  1. Predict a Race")
+            print("  2. Load / Collect Data")
+            print("  3. Evaluate a Prediction")
+            print(f"\n  {format_menu_divider('Analytics & History')}")
+            print("  4. View Previous Predictions & Reports")
+            print(f"  5. Historical Statistics & Analytics (1950–{active_season})")
+            print(f"\n  {format_menu_divider('System & Admin')}")
+            print("  6. System Health & Data Readiness")
+            print("  7. Configuration & Supported Circuits")
+            print("  8. Data Management & Deletion")
+            print("\n  0. Exit\n")
+
     def run(self) -> None:
         """Main event loop."""
         while True:
             try:
-                clear_screen()
-                from apexgrid.utils.season_utils import get_active_season
-                print_banner(season=get_active_season(), status_text="Ready")
-                console = get_console()
-                if HAS_RICH and console and _supports_color():
-                    console.print("[bold #F5F5F7]MAIN MENU[/]\n")
-                    console.print(f"  {format_menu_divider('Core Pipeline', 'bold #00B4D8')}")
-                    console.print("  [bold white]1.[/] Predict a Race")
-                    console.print("  [bold white]2.[/] Load / Collect Data")
-                    console.print("  [bold white]3.[/] Evaluate a Prediction")
-                    console.print(f"\n  {format_menu_divider('Analytics & History', 'bold #B138DD')}")
-                    console.print("  [bold white]4.[/] View Previous Predictions & Reports")
-                    console.print("  [bold white]5.[/] Historical Statistics & Analytics (1950–2026)")
-                    console.print(f"\n  {format_menu_divider('System & Admin', 'bold #8E8E93')}")
-                    console.print("  [bold white]6.[/] System Health & Data Readiness")
-                    console.print("  [bold white]7.[/] Configuration & Supported Circuits")
-                    console.print("  [bold white]8.[/] Data Management & Deletion")
-                    console.print("\n  [bold red]0.[/] Exit\n")
-                else:
-                    print(f"{Colors.BOLD}MAIN MENU{Colors.RESET}\n")
-                    print(f"  {format_menu_divider('Core Pipeline')}")
-                    print("  1. Predict a Race")
-                    print("  2. Load / Collect Data")
-                    print("  3. Evaluate a Prediction")
-                    print(f"\n  {format_menu_divider('Analytics & History')}")
-                    print("  4. View Previous Predictions & Reports")
-                    print("  5. Historical Statistics & Analytics (1950–2026)")
-                    print(f"\n  {format_menu_divider('System & Admin')}")
-                    print("  6. System Health & Data Readiness")
-                    print("  7. Configuration & Supported Circuits")
-                    print("  8. Data Management & Deletion")
-                    print("\n  0. Exit\n")
-
-                choice = prompt_choice("Enter your choice", ["1", "2", "3", "4", "5", "6", "7", "8", "0"], default="1")
+                self._render_main_menu()
+                choice = prompt_choice(
+                    "Enter your choice",
+                    ["1", "2", "3", "4", "5", "6", "7", "8", "0"],
+                    default="1",
+                    on_resize=lambda _size: self._render_main_menu(),
+                )
 
                 if choice == "0":
                     print("\nExiting ApexGrid. Goodbye!\n")
@@ -614,10 +397,21 @@ class InteractiveMenu:
                     if default_round and ev.round_number == default_round:
                         default_choice = str(idx)
 
+                def _render_step2() -> None:
+                    clear_screen()
+                    print_header(f"Step 2: Select Grand Prix ({year})")
+                    print_table(["#", "Round", "Grand Prix", "Country", "Format", "Circuit Key"], rows)
+                    print("  0. Back\n")
+
                 print_table(["#", "Round", "Grand Prix", "Country", "Format", "Circuit Key"], rows)
                 print("  0. Back\n")
 
-                selected_input = prompt_choice("Select Grand Prix (# or key)", list(key_map.keys()) + ["0"], default=default_choice)
+                selected_input = prompt_choice(
+                    "Select Grand Prix (# or key)",
+                    list(key_map.keys()) + ["0"],
+                    default=default_choice,
+                    on_resize=lambda _sz: _render_step2(),
+                )
                 if selected_input == "0":
                     step = 1
                     continue
@@ -669,8 +463,30 @@ class InteractiveMenu:
                     stage_lookup[item["num"]] = item
                     stage_lookup[item["key"]] = item
 
+                def _render_step3() -> None:
+                    clear_screen()
+                    print_header("Step 3: Select Prediction Timeline Stage", f"{track_display} (Round {round_num})")
+                    if HAS_RICH and console and _supports_color():
+                        console.print(f"  Format: {fmt_badge}  |  Network: {net_badge}\n")
+                    else:
+                        fmt_txt = "[SPRINT]" if is_sprint else "[NORMAL]"
+                        net_txt = "[ONLINE]" if is_online else "[OFFLINE]"
+                        print(f"  Format: {fmt_txt}  |  Network: {net_txt}\n")
+                    for item in stage_items:
+                        if HAS_RICH and console and _supports_color():
+                            console.print(f"  {item['num']}. {item['key']:<24} {item['badge']:<38} - {item['desc']}")
+                        else:
+                            plain_badge = re.sub(r"\[/?[^\]]+\]", "", item["badge"])
+                            print(f"  {item['num']}. {item['key']:<24} {plain_badge:<18} - {item['desc']}")
+                    print("  0. Cancel / Back\n")
+
                 while True:
-                    chosen_stage_val = prompt_choice("Select Stage (# or name)", stage_choice_keys, default=default_stage_choice)
+                    chosen_stage_val = prompt_choice(
+                        "Select Stage (# or name)",
+                        stage_choice_keys,
+                        default=default_stage_choice,
+                        on_resize=lambda _sz: _render_step3(),
+                    )
                     if chosen_stage_val == "0":
                         chosen_item = None
                         break
@@ -783,18 +599,31 @@ class InteractiveMenu:
             elif step == 5:
                 print_header("Step 5: Select Prediction Model", f"Circuit: {track_display} | Stage: {stage}")
                 model_table_rows = [
-                    ["1", "Random Forest (100%)", "Non-linear feature interactions, robust to outliers", "3.612"],
-                    ["2", "XGBoost (100%)", "Gradient-boosted decision trees, fast convergence", "3.684"],
-                    ["3", "Ridge Regression (100%)", "L2 regularized linear model, baseline stability", "3.750"],
-                    ["4", "Hybrid Ensemble (60% RF / 40% XGB)", "Default balanced dual-model ensemble", "3.585"],
+                    ["1", "Random Forest (100%)", "Non-linear feature interactions, robust to outliers", "Single-Model"],
+                    ["2", "XGBoost (100%)", "Gradient-boosted decision trees, fast convergence", "Single-Model"],
+                    ["3", "Ridge Regression (100%)", "L2 regularized linear model, baseline stability", "Linear Baseline"],
+                    ["4", "Hybrid Ensemble (60% RF / 40% XGB)", "Default balanced dual-model ensemble", "Dual-Model"],
                     ["5", "Hybrid Ensemble (Custom Weights)", "User-configured percentage weights", "Custom"],
-                    ["6", "Validated Multi-Model Ensemble", "Production benchmark: 40% RF / 30% XGB / 30% Ridge", "3.534"],
-                    ["7", "Weekend-Only Analytical Telemetry Scorer", "Active weekend telemetry only (zero prior season history)", "N/A"],
+                    ["6", "Validated Multi-Model Ensemble", "Promoted benchmark: 40% RF / 30% XGB / 30% Ridge", "Promoted Default"],
+                    ["7", "Weekend-Only Analytical Telemetry Scorer", "Active weekend telemetry only (zero prior season history)", "Telemetry-Only"],
+                    ["8", "Walk-Forward Auto Winner", "Dynamically deploys lowest-MAE walk-forward CV model", "Auto (CV)"],
                 ]
-                print_table(["#", "Model Architecture", "Description", "Overall Historical CV MAE"], model_table_rows, align_right=[True, False, False, True])
-                print(f"{Colors.DIM}Note: The figures above represent overall historical cross-validation benchmarks and are not dynamically calculated track-specific MAEs.{Colors.RESET}\n")
+                def _render_step5() -> None:
+                    clear_screen()
+                    print_header("Step 5: Select Prediction Model", f"Circuit: {track_display} | Stage: {stage}")
+                    print_table(["#", "Model Architecture", "Description", "Mode / Role"], model_table_rows, align_right=[True, False, False, True])
+                    print(f"{Colors.DIM}Note: Track-specific CV MAE is evaluated dynamically per circuit during pipeline execution.{Colors.RESET}\n")
+                    print("  0. Cancel / Back\n")
+
+                print_table(["#", "Model Architecture", "Description", "Mode / Role"], model_table_rows, align_right=[True, False, False, True])
+                print(f"{Colors.DIM}Note: Track-specific CV MAE is evaluated dynamically per circuit during pipeline execution.{Colors.RESET}\n")
                 print("  0. Cancel / Back\n")
-                model_choice_input = prompt_choice("Select Model", ["1", "2", "3", "4", "5", "6", "7", "0"], default="7" if selected_weekend_only else "6")
+                model_choice_input = prompt_choice(
+                    "Select Model",
+                    ["1", "2", "3", "4", "5", "6", "7", "8", "0"],
+                    default="7" if selected_weekend_only else "6",
+                    on_resize=lambda _sz: _render_step5(),
+                )
                 if model_choice_input == "0":
                     step = 3
                     continue
@@ -817,6 +646,8 @@ class InteractiveMenu:
                 elif model_choice_input == "7":
                     selected_model_opt = "weekend_only"
                     selected_weekend_only = True
+                elif model_choice_input == "8":
+                    selected_model_opt = "auto"
                 else:
                     selected_model_opt = "hybrid"
                 step = 6
@@ -859,11 +690,12 @@ class InteractiveMenu:
         # Step 8: Execute Prediction
         pipeline = self._get_pipeline()
         console = get_console()
+        default_sims = int(self.model_cfg.get("monte_carlo", {}).get("default_simulations", 10000))
         if forecast_mode == "quali_only":
-            print_header("Executing Qualifying & Pole Prediction", "Running 25,000 Qualifying Monte Carlo Simulations...")
+            print_header("Executing Qualifying & Pole Prediction", f"Running {default_sims:,} Qualifying Monte Carlo Simulations...")
             try:
                 if HAS_RICH and console and _supports_color():
-                    with console.status("[bold #00B4D8]Simulating Qualifying & Pole (25,000 draws)...[/]"):
+                    with console.status(f"[bold #00B4D8]Simulating Qualifying & Pole ({default_sims:,} draws)...[/]"):
                         quali_res = pipeline.predict_qualifying(
                             track_key=track_key,
                             year=year,
@@ -895,10 +727,10 @@ class InteractiveMenu:
             prompt_str("Press [Enter] to return to Main Menu", allow_empty=True)
             return
 
-        print_header("Executing Prediction Pipeline", "Running 25,000 Monte Carlo Simulations...")
+        print_header("Executing Prediction Pipeline", f"Running {default_sims:,} Monte Carlo Simulations...")
         try:
             if HAS_RICH and console and _supports_color():
-                with console.status("[bold #E10600]Simulating Grand Prix (25,000 Monte Carlo draws)...[/]"):
+                with console.status(f"[bold #E10600]Simulating Grand Prix ({default_sims:,} Monte Carlo draws)...[/]"):
                     results = pipeline.run(
                         track_key=track_key,
                         year=year,
@@ -1383,9 +1215,15 @@ class InteractiveMenu:
             raw_pit = r.get("is_pit_lane_start", 0)
             grid = format_grid_display(grid_raw, prov_raw, raw_pit)
             exp = f"{r['ExpectedFinish']:.2f}" if pd.notna(r.get("ExpectedFinish")) else "-"
-            win = render_probability_bar(r['WinProbability']) if (HAS_RICH and _supports_color()) else f"{r['WinProbability']:.1f}%"
-            pod = f"{r['Top3Probability']:.1f}%"
-            pts = f"{r['PointsProbability']:.1f}%"
+            win_val = r['WinProbability']
+            pod_val = r['Top3Probability']
+            pts_val = r['PointsProbability']
+            if pd.notna(win_val):
+                win = render_probability_bar(win_val) if (HAS_RICH and _supports_color()) else f"{float(win_val):.1f}%"
+            else:
+                win = "N/A"
+            pod = f"{float(pod_val):.1f}%" if pd.notna(pod_val) else "N/A"
+            pts = f"{float(pts_val):.1f}%" if pd.notna(pts_val) else "N/A"
             p5_raw, p95_raw = r.get("P5"), r.get("P95")
             rng = f"P{int(p5_raw)}-P{int(p95_raw)}" if (pd.notna(p5_raw) and pd.notna(p95_raw)) else "-"
             rows.append([pos, drv, team, grid, exp, win, pod, pts, rng])
@@ -1403,8 +1241,10 @@ class InteractiveMenu:
             strat_rows = []
             for _, r in sub_df.iterrows():
                 rec_strat = str(r.get("RecommendedStrategy", "1-Stop"))
-                stops = str(int(r.get("OptimalStops", 1)))
-                delta_sec = f"{float(r.get('StrategyDeltaSec', 0.0)):.1f}s"
+                raw_stops = pd.to_numeric(r.get("OptimalStops"), errors="coerce")
+                stops = str(int(raw_stops)) if pd.notna(raw_stops) else "-"
+                raw_delta = pd.to_numeric(r.get("StrategyDeltaSec"), errors="coerce")
+                delta_sec = f"{float(raw_delta):.1f}s" if pd.notna(raw_delta) else "-"
                 strat_rows.append([r["Abbreviation"], rec_strat, stops, delta_sec])
             print_table(strat_headers, strat_rows, align_right=[False, False, True, True])
 
@@ -1708,21 +1548,28 @@ class InteractiveMenu:
     # =========================================================================
     # OPTION 2: LOAD / COLLECT DATA
     # =========================================================================
+    def _render_collect_data_menu(self) -> None:
+        clear_screen()
+        print_banner(season=get_active_season())
+        print_header("Load & Collect Session Data")
+        print("  1. Inspect existing dataset inventory")
+        print("  2. Collect data for an ENTIRE season (Interactive: Full Weekend, Quali+Race, Practice)")
+        print("  3. Collect data for specific season rounds (Interactive: Full Weekend, Quali+Race, Practice)")
+        print("  4. Collect data for a specific circuit (Interactive: Full Weekend, Quali+Race, Practice)")
+        print("  5. Collect historical circuit data (configured tracks & year ranges)")
+        print("  6. Audit data integrity & validate schemas")
+        print("  7. Browse session availability by year")
+        print("  0. Back to Main Menu\n")
+
     def menu_collect_data(self) -> None:
         while True:
-            clear_screen()
-            print_banner(season=2026)
-            print_header("Load & Collect Session Data")
-            print("  1. Inspect existing dataset inventory")
-            print("  2. Collect data for an ENTIRE season (Interactive: Full Weekend, Quali+Race, Practice)")
-            print("  3. Collect data for specific season rounds (Interactive: Full Weekend, Quali+Race, Practice)")
-            print("  4. Collect data for a specific circuit (Interactive: Full Weekend, Quali+Race, Practice)")
-            print("  5. Collect historical circuit data (configured tracks & year ranges)")
-            print("  6. Audit data integrity & validate schemas")
-            print("  7. Browse session availability by year")
-            print("  0. Back to Main Menu\n")
-
-            c = prompt_choice("Select option", ["1", "2", "3", "4", "5", "6", "7", "0"], default="1")
+            self._render_collect_data_menu()
+            c = prompt_choice(
+                "Select option",
+                ["1", "2", "3", "4", "5", "6", "7", "0"],
+                default="1",
+                on_resize=lambda _size: self._render_collect_data_menu(),
+            )
             if c == "0":
                 break
             elif c == "1":
@@ -1758,10 +1605,11 @@ class InteractiveMenu:
     def _inspect_data_inventory(self) -> None:
         clear_screen()
         print_header("Dataset Inventory")
-        raw_season = self.loader.raw_data_dir / "season" / "2026"
+        active_year = get_active_season()
+        raw_season = self.loader.raw_data_dir / "season" / str(active_year)
         raw_tracks = self.loader.raw_data_dir / "tracks"
 
-        print(f"{Colors.BOLD}Season 2026 Files:{Colors.RESET}")
+        print(f"{Colors.BOLD}Season {active_year} Files:{Colors.RESET}")
         if raw_season.exists():
             s_files = sorted(raw_season.glob("*.csv"))
             print(f"  Total CSV files: {len(s_files)}")
@@ -1868,7 +1716,7 @@ class InteractiveMenu:
         from apexgrid.data.collect_track import format_year_range, collect_historical_track_data
 
         clear_screen()
-        print_banner(season=2026)
+        print_banner(season=get_active_season())
         print_header("HISTORICAL CIRCUIT DATA COLLECTION")
 
         # Read circuits dynamically from config
@@ -2072,7 +1920,7 @@ class InteractiveMenu:
     def _browse_session_availability_by_year(self) -> None:
         """
         Dataset Availability Explorer (Option 7):
-        Step 1: Enter Year (1950-2026).
+        Step 1: Enter Year (1950-Present).
         Step 2: Display Circuit List with championship round numbers.
         Step 3: Display Session Availability for selected circuit in chronological order.
         """
@@ -2430,9 +2278,9 @@ class InteractiveMenu:
     def menu_view_outputs(self) -> None:
         while True:
             clear_screen()
-            print_banner(season=2026)
+            print_banner(season=get_active_season())
             print_header("Inspect Saved Predictions & Reports")
-            out_root = self.root_dir / "outputs"
+            out_root = self.data_manager.outputs_dir
             if not out_root.exists():
                 print_warning("No outputs/ directory detected.")
                 prompt_str("Press [Enter] to return", allow_empty=True)
@@ -2444,12 +2292,23 @@ class InteractiveMenu:
                 prompt_str("Press [Enter] to return", allow_empty=True)
                 return
 
-            for i, td in enumerate(track_dirs, start=1):
-                cnt = len(list((out_root / td).glob("*.*")))
-                print(f"  {i}. {td.upper():<16} ({cnt} generated artifacts)")
-            print("\n  0. Back to Main Menu\n")
+            def _render_outputs_menu() -> None:
+                clear_screen()
+                print_banner(season=get_active_season())
+                print_header("Inspect Saved Predictions & Reports")
+                for i, td in enumerate(track_dirs, start=1):
+                    cnt = len(list((out_root / td).glob("*.*")))
+                    print(f"  {i}. {td.upper():<16} ({cnt} generated artifacts)")
+                print("\n  0. Back to Main Menu\n")
 
-            c = prompt_choice("Select circuit folder", [str(i) for i in range(1, len(track_dirs) + 1)] + ["0"], default="1")
+            _render_outputs_menu()
+
+            c = prompt_choice(
+                "Select circuit folder",
+                [str(i) for i in range(1, len(track_dirs) + 1)] + ["0"],
+                default="1",
+                on_resize=lambda _sz: _render_outputs_menu(),
+            )
             if c == "0":
                 break
 
@@ -2460,18 +2319,28 @@ class InteractiveMenu:
         while True:
             clear_screen()
             print_header(f"Artifacts: {track_dir.name.upper()}", str(track_dir))
-            files = sorted(track_dir.glob("*.*"), key=lambda p: p.name)
+            files = sorted(track_dir.glob("*.*"), key=lambda p: (-p.stat().st_mtime, p.name))
             if not files:
                 print("  (Empty directory)\n")
                 prompt_str("Press [Enter] to return", allow_empty=True)
                 return
 
-            for i, f in enumerate(files, start=1):
-                sz = f"{f.stat().st_size / 1024:.1f} KB"
-                print(f"  {i:>2}. {f.name:<45} [{sz}]")
-            print("\n   0. Back\n")
+            def _render_track_files() -> None:
+                clear_screen()
+                print_header(f"Artifacts: {track_dir.name.upper()}", str(track_dir))
+                for i, f in enumerate(files, start=1):
+                    sz = f"{f.stat().st_size / 1024:.1f} KB"
+                    print(f"  {i:>2}. {f.name:<45} [{sz}]")
+                print("\n   0. Back\n")
 
-            c = prompt_choice("Select file to view", [str(i) for i in range(1, len(files) + 1)] + ["0"], default="1")
+            _render_track_files()
+
+            c = prompt_choice(
+                "Select file to view",
+                [str(i) for i in range(1, len(files) + 1)] + ["0"],
+                default="1",
+                on_resize=lambda _sz: _render_track_files(),
+            )
             if c == "0":
                 break
 
@@ -2504,7 +2373,7 @@ class InteractiveMenu:
     # =========================================================================
     def menu_evaluate_prediction(self) -> None:
         clear_screen()
-        print_banner(season=2026)
+        print_banner(season=get_active_season())
         print_header("Out-of-Sample Race Prediction Evaluation")
         print("Select a previously generated prediction CSV to evaluate against official race results.\n")
 
@@ -2647,7 +2516,7 @@ class InteractiveMenu:
     # =========================================================================
     def menu_system_health(self) -> None:
         clear_screen()
-        print_banner(season=2026)
+        print_banner(season=get_active_season())
         print_header("System Health & Data Readiness")
 
         # 1. Environment
@@ -2683,10 +2552,10 @@ class InteractiveMenu:
         cache_dir = get_cache_dir(self.root_dir)
         cache_status = self.data_manager.get_cache_status()
         storage_dirs = [
-            ("data/raw/season", self.root_dir / "data" / "raw" / "season"),
-            ("data/raw/tracks", self.root_dir / "data" / "raw" / "tracks"),
+            (str(self.data_manager.raw_data_dir / "season"), self.data_manager.raw_data_dir / "season"),
+            (str(self.data_manager.raw_data_dir / "tracks"), self.data_manager.raw_data_dir / "tracks"),
             (str(cache_dir), cache_dir),
-            ("outputs", self.root_dir / "outputs"),
+            (str(self.data_manager.outputs_dir), self.data_manager.outputs_dir),
         ]
         for d_name, d_path in storage_dirs:
             if d_path.exists():
@@ -2707,8 +2576,8 @@ class InteractiveMenu:
     # =========================================================================
     def menu_configuration(self) -> None:
         clear_screen()
-        print_banner(season=2026)
-        print_header("System Configuration & 2026 Circuit Registry")
+        print_banner(season=get_active_season())
+        print_header(f"System Configuration & {get_active_season()} Circuit Registry")
 
         print(f"{Colors.BOLD}Model Hyperparameters & Configuration:{Colors.RESET}")
         m_sel = self.model_cfg.get("model_selection", {})
@@ -2721,7 +2590,7 @@ class InteractiveMenu:
         else:
             print(f"  Ensemble Architecture : {m_sel.get('fixed_rf_weight', 0.6)*100:.0f}% Random Forest / {m_sel.get('fixed_xgb_weight', 0.4)*100:.0f}% XGBoost")
         print(f"  Blending Ratio        : {blend.get('ml_weight', 0.65)*100:.0f}% ML Prediction / {blend.get('grid_weight', 0.35)*100:.0f}% Starting Grid")
-        print(f"  Monte Carlo Sims      : {mc.get('default_simulations', 25000):,} draws per driver")
+        print(f"  Monte Carlo Sims      : {mc.get('default_simulations', 10000):,} draws per driver")
         print(f"  EWMA Form Half-Life   : alpha = {self.model_cfg.get('ewma_alpha', 0.3)}")
         print(f"  Expected Grid Size    : {self.model_cfg.get('expected_grid_size', 22)} drivers")
 
@@ -2758,44 +2627,53 @@ class InteractiveMenu:
             rows.append([r, name, c_type, km, sprint, k])
 
         print_table(["Round", "Grand Prix", "Type", "Length", "Sprint", "Key"], rows)
-        print(f"{Colors.DIM}Note: Configuration is read-only. Settings live in src/apexgrid/config/tracks.json and src/apexgrid/config/model_config.json.{Colors.RESET}\n")
+        tracks_cfg_path = resolve_config_file("tracks.json")
+        model_cfg_path = resolve_config_file("model_config.json")
+        print(f"{Colors.DIM}Note: Configuration is read-only. Settings live in {tracks_cfg_path} and {model_cfg_path}.{Colors.RESET}\n")
         prompt_str("Press [Enter] to return to Main Menu", allow_empty=True)
 
     # =========================================================================
     # OPTION 8: DATA MANAGEMENT & DELETION
     # =========================================================================
+    def _render_data_management_menu(self) -> None:
+        clear_screen()
+        print_banner(season=get_active_season(), status_text="Data Management")
+        console = get_console()
+        if HAS_RICH and console and _supports_color():
+            from rich.panel import Panel
+            from rich.text import Text
+            from rich.box import ROUNDED
+            warn_text = Text()
+            warn_text.append("HIGH-VISIBILITY DATA MANAGEMENT & DELETION\n", style="bold #FFB800")
+            warn_text.append("Safely manage and selectively delete project-generated data.\n", style="white")
+            warn_text.append("Source code, configurations, tests, docs, and audit logs are permanently protected.\n", style="dim")
+            warn_text.append("Fetch-only note: Historical Analytics queries provider endpoints dynamically in-memory;\nzero historical data is written to disk. Deletion affects local FastF1 cache & session CSVs only.", style="italic cyan")
+            console.print(Panel(warn_text, box=ROUNDED, border_style="#FFB800", padding=(0, 2)))
+            console.print()
+        else:
+            print(f"{Colors.BOLD}DATA MANAGEMENT & DELETION{Colors.RESET}")
+            print(f"{Colors.DIM}Safely manage and selectively delete project-generated data.{Colors.RESET}")
+            print(f"{Colors.DIM}Source code, configurations, tests, docs, and audit logs are permanently protected.{Colors.RESET}")
+            print(f"{Colors.CYAN}Fetch-only note: Historical Analytics (Option 5) queries endpoints dynamically in-memory and stores zero data on disk.{Colors.RESET}\n")
+
+        print("  1. Delete Cached Data (FastF1 cache, session cache, temporary files)")
+        print("  2. Delete Collected Datasets (Categorized: practice, qualifying, race, grids)")
+        print("  3. Delete Prediction Outputs (Generated reports, Monte Carlo CSVs, charts)")
+        print("  4. Delete Grand Prix Data (Isolate by season and circuit / round)")
+        print("  5. Delete All Project-Generated Data (Comprehensive cleanup with safety guards)")
+        print("  6. View Deletion Audit Log (Review past deletion operations)")
+        print("\n  0. Back to Main Menu\n")
+
     def menu_data_management(self) -> None:
         """Interactive controller for safe data management and selective deletion."""
         while True:
-            clear_screen()
-            print_banner(season=2026, status_text="Data Management")
-            console = get_console()
-            if HAS_RICH and console and _supports_color():
-                from rich.panel import Panel
-                from rich.text import Text
-                from rich.box import ROUNDED
-                warn_text = Text()
-                warn_text.append("HIGH-VISIBILITY DATA MANAGEMENT & DELETION\n", style="bold #FFB800")
-                warn_text.append("Safely manage and selectively delete project-generated data.\n", style="white")
-                warn_text.append("Source code, configurations, tests, docs, and audit logs are permanently protected.\n", style="dim")
-                warn_text.append("Fetch-only note: Historical Analytics queries provider endpoints dynamically in-memory;\nzero historical data is written to disk. Deletion affects local FastF1 cache & session CSVs only.", style="italic cyan")
-                console.print(Panel(warn_text, box=ROUNDED, border_style="#FFB800", padding=(0, 2)))
-                console.print()
-            else:
-                print(f"{Colors.BOLD}DATA MANAGEMENT & DELETION{Colors.RESET}")
-                print(f"{Colors.DIM}Safely manage and selectively delete project-generated data.{Colors.RESET}")
-                print(f"{Colors.DIM}Source code, configurations, tests, docs, and audit logs are permanently protected.{Colors.RESET}")
-                print(f"{Colors.CYAN}Fetch-only note: Historical Analytics (Option 5) queries endpoints dynamically in-memory and stores zero data on disk.{Colors.RESET}\n")
-
-            print("  1. Delete Cached Data (FastF1 cache, session cache, temporary files)")
-            print("  2. Delete Collected Datasets (Categorized: practice, qualifying, race, grids)")
-            print("  3. Delete Prediction Outputs (Generated reports, Monte Carlo CSVs, charts)")
-            print("  4. Delete Grand Prix Data (Isolate by season and circuit / round)")
-            print("  5. Delete All Project-Generated Data (Comprehensive cleanup with safety guards)")
-            print("  6. View Deletion Audit Log (Review past deletion operations)")
-            print("\n  0. Back to Main Menu\n")
-
-            choice = prompt_choice("Select an operation", ["1", "2", "3", "4", "5", "6", "0"], default="0")
+            self._render_data_management_menu()
+            choice = prompt_choice(
+                "Select an operation",
+                ["1", "2", "3", "4", "5", "6", "0"],
+                default="0",
+                on_resize=lambda _size: self._render_data_management_menu(),
+            )
 
             if choice == "0":
                 break
@@ -2842,7 +2720,7 @@ class InteractiveMenu:
 
         print(f"\n{Colors.GREEN}[PROTECTION GUARANTEE]{Colors.RESET} Source code, configs, tests, docs, .git, and audit logs are protected.")
         if not plan.get("historical_included", False):
-            print(f"{Colors.GREEN}[HISTORICAL SAFETY]{Colors.RESET} Historical training data (seasons prior to 2026) is preserved.\n")
+            print(f"{Colors.GREEN}[HISTORICAL SAFETY]{Colors.RESET} Historical training data (seasons prior to {get_active_season()}) is preserved.\n")
 
     def _render_deletion_summary(self, result: Dict[str, Any]) -> None:
         """Renders deletion result summary."""
@@ -2871,26 +2749,38 @@ class InteractiveMenu:
     def _handle_delete_cached_data(self) -> None:
         """Handles deletion of cached telemetry, session data, and temporary files."""
         clear_screen()
-        print_banner(season=2026, status_text="Cache Management")
+        print_banner(season=get_active_season(), status_text="Cache Management")
         print(f"{Colors.BOLD}Delete Cached Data{Colors.RESET}\n")
         print("  1. Delete all cached data across all seasons")
-        print("  2. Delete cached data for a specific season")
+        print("  2. Delete cached data for a specific season (grids & calendar)")
+        print("  3. Delete FastF1 telemetry HTTP cache only")
+        print("  4. Delete grids & calendar caches only (all seasons)")
         print("\n  0. Cancel / Back\n")
 
-        scope = prompt_choice("Select scope", ["1", "2", "0"], default="1")
+        scope = prompt_choice("Select scope", ["1", "2", "3", "4", "0"], default="1")
         if scope == "0":
             return
 
         year_filter = None
+        namespaces = None
+        scope_label = "All Seasons"
         if scope == "2":
-            default = datetime.now().year
+            default = get_active_season()
             year_filter = prompt_int("Enter season year to clean cache for", min_val=2015, max_val=default, default=default)
             if year_filter is None:
                 return
             print_info("Year-scoped cleanup targets calendar/grid caches; the shared FastF1 cache is all-or-nothing.")
+            namespaces = {"grids", "calendar"}
+            scope_label = str(year_filter)
+        elif scope == "3":
+            namespaces = {"fastf1"}
+            scope_label = "FastF1 Only"
+        elif scope == "4":
+            namespaces = {"grids", "calendar"}
+            scope_label = "Grids & Calendar"
 
-        cache_files = self.data_manager.discover_cache_data(year=year_filter)
-        op_label = f"Delete Cached Data ({year_filter if year_filter else 'All Seasons'})"
+        cache_files = self.data_manager.discover_cache_data(year=year_filter, namespaces=namespaces)
+        op_label = f"Delete Cached Data ({scope_label})"
         plan = self.data_manager.build_deletion_preview(cache_files, operation_name=op_label, operation_type="cache")
 
         self._render_deletion_preview(plan)
@@ -2909,7 +2799,7 @@ class InteractiveMenu:
     def _handle_delete_collected_datasets(self) -> None:
         """Handles deletion of collected session CSVs with category filtering and historical safety."""
         clear_screen()
-        print_banner(season=2026, status_text="Dataset Management")
+        print_banner(season=get_active_season(), status_text="Dataset Management")
         print(f"{Colors.BOLD}Delete Collected Datasets{Colors.RESET}\n")
         print("  1. All Collected Datasets")
         print("  2. Practice Sessions Only (FP1, FP2, FP3)")
@@ -2938,9 +2828,10 @@ class InteractiveMenu:
             "5": "Starting Grids",
         }
 
+        active_year = get_active_season()
         # Year filter
         while True:
-            year_str = prompt_str("Enter championship year to target [default: 2026, or 'all']: ", default="2026").strip()
+            year_str = prompt_str(f"Enter championship year to target [default: {active_year}, or 'all']: ", default=str(active_year)).strip()
             if year_str.lower() in ("all", "*", ""):
                 year_filter = None
                 break
@@ -2952,7 +2843,7 @@ class InteractiveMenu:
 
         # Historical protection opt-in
         include_historical = False
-        print(f"\n{Colors.DIM}Notice: Historical training datasets (prior to 2026) are protected by default.{Colors.RESET}")
+        print(f"\n{Colors.DIM}Notice: Historical training datasets (prior to {active_year}) are protected by default.{Colors.RESET}")
         include_historical = prompt_confirm("Include historical training data in deletion?", default=False)
 
         cat_dict = self.data_manager.discover_collected_datasets(
@@ -2993,7 +2884,7 @@ class InteractiveMenu:
     def _handle_delete_prediction_outputs(self) -> None:
         """Handles deletion of generated prediction outputs and simulation artifacts."""
         clear_screen()
-        print_banner(season=2026, status_text="Prediction Management")
+        print_banner(season=get_active_season(), status_text="Prediction Management")
         print(f"{Colors.BOLD}Delete Prediction Outputs{Colors.RESET}\n")
         print("  1. Delete all circuit prediction outputs")
         print("  2. Delete prediction outputs for a specific circuit")
@@ -3043,7 +2934,7 @@ class InteractiveMenu:
     def _handle_delete_grand_prix_data(self) -> None:
         """Handles targeted deletion of all data associated with a single Grand Prix event."""
         clear_screen()
-        print_banner(season=2026, status_text="Grand Prix Cleanup")
+        print_banner(season=get_active_season(), status_text="Grand Prix Cleanup")
         print(f"{Colors.BOLD}Delete Grand Prix Event Data{Colors.RESET}")
         print(f"{Colors.DIM}Isolates and removes cache, raw sessions, and outputs for a single Grand Prix.{Colors.RESET}\n")
 
@@ -3076,9 +2967,10 @@ class InteractiveMenu:
 
         sel_k, sel_name, sel_r = circuits[int(c) - 1]
 
+        active_year = get_active_season()
         include_historical = False
-        if year < 2026:
-            print(f"\n{Colors.YELLOW}[HISTORICAL NOTICE]{Colors.RESET} Year {year} is prior to current season (2026).")
+        if year < active_year:
+            print(f"\n{Colors.YELLOW}[HISTORICAL NOTICE]{Colors.RESET} Year {year} is prior to current season ({active_year}).")
             include_historical = prompt_confirm(f"Include historical event data for {sel_name} {year}?", default=False)
             if not include_historical:
                 print_info("Operation cancelled. Historical data was not opted-in.")
@@ -3116,13 +3008,13 @@ class InteractiveMenu:
     def _handle_delete_all_generated_data(self) -> None:
         """Handles comprehensive deletion of all project-generated data with typed phrase confirmation."""
         clear_screen()
-        print_banner(season=2026, status_text="DANGER ZONE")
+        print_banner(season=get_active_season(), status_text="DANGER ZONE")
         print(f"{Colors.RED}{Colors.BOLD}WARNING: DELETE ALL PROJECT-GENERATED DATA{Colors.RESET}")
         print(f"{Colors.DIM}This operation identifies all generated caches, collected datasets, and prediction outputs.{Colors.RESET}")
         print(f"{Colors.DIM}Source code, configurations, tests, docs, .git, and audit logs are PERMANENTLY PROTECTED.{Colors.RESET}\n")
 
         include_historical = prompt_confirm(
-            "Include historical training datasets (prior to 2026)?",
+            f"Include historical training datasets (prior to {get_active_season()})?",
             default=False
         )
 
@@ -3161,7 +3053,7 @@ class InteractiveMenu:
     def _view_deletion_audit_log(self) -> None:
         """Displays persistent deletion audit records from logs/deletion_audit.jsonl."""
         clear_screen()
-        print_banner(season=2026, status_text="Audit Trail")
+        print_banner(season=get_active_season(), status_text="Audit Trail")
         print(f"{Colors.BOLD}Deletion Audit Trail{Colors.RESET}")
         print(f"{Colors.DIM}Immutable record of data management operations (logs/deletion_audit.jsonl){Colors.RESET}\n")
 
@@ -3187,10 +3079,10 @@ class InteractiveMenu:
         prompt_str("\nPress [Enter] to return to Data Management Menu", allow_empty=True)
 
     # =========================================================================
-    # OPTION 5: HISTORICAL STATISTICS & ANALYTICS (1950–2026)
+    # OPTION 5: HISTORICAL STATISTICS & ANALYTICS (1950–Present)
     # =========================================================================
     def menu_historical_stats(self) -> None:
-        """Interactive controller for historical analytics and statistics (1950–2026)."""
+        """Interactive controller for historical analytics and statistics (1950–Present)."""
         from apexgrid.cli.historical_menu import HistoricalStatsMenu
         hist_menu = HistoricalStatsMenu()
         hist_menu.run()

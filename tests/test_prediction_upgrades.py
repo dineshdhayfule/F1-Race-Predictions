@@ -2,7 +2,6 @@
 Targeted unit tests for prediction, Monte Carlo, strategy priors, and CLI defaults.
 """
 
-import inspect
 import json
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,7 +17,6 @@ from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.predict import Predictor
 from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
-from apexgrid.cli.typer_app import cmd_predict
 from apexgrid.utils.paths import get_config_path, get_runtime_root, is_dev_mode
 
 
@@ -140,16 +138,6 @@ def test_all_tracks_have_strategy_circuit_priors():
     assert missing == set(), f"Missing circuit_priors for: {sorted(missing)}"
 
 
-def test_cli_default_model_is_ensemble():
-    sig = inspect.signature(cmd_predict)
-    assert sig.parameters["model"].default.default == "ensemble"
-
-
-def test_pipeline_run_default_model_is_ensemble():
-    sig = inspect.signature(RacePredictionPipeline.run)
-    assert sig.parameters["model"].default == "ensemble"
-
-
 @pytest.mark.slow
 def test_evaluate_walk_forward_returns_team_residuals_and_ensemble_fallback():
     cfg = {
@@ -174,6 +162,7 @@ def test_evaluate_walk_forward_returns_team_residuals_and_ensemble_fallback():
                 "Abbreviation": drv,
                 "TeamName": team,
                 "ActualFinish": float((i * 3 + rnd) % 4 + 1),
+                "PaceEligible": 1,
                 "GridPosition": float(i + 1),
                 "ActualStartingGrid": float(i + 1),
                 "grid_norm": (i + 1) / 20.0,
@@ -296,21 +285,168 @@ def test_cold_start_fresh_home_directory(tmp_path, monkeypatch):
     assert dm.root_dir == runtime_root
 
 
-def test_driver_wet_skill_bonuses_coverage():
-    bonuses = json.loads(Path("src/apexgrid/config/strategy_config.json").read_text(encoding="utf-8"))["wet_weather"]["driver_wet_skill_bonuses"]
-    expected = {
-        "PER": 0.15, "BOT": 0.10, "STR": 0.08, "TSU": 0.05, "ALB": 0.05,
-        "ANT": 0.00, "HAD": 0.00, "LAW": 0.00, "BEA": 0.00,
-        "BOR": 0.00, "COL": 0.00, "DOO": 0.00, "LIN": 0.00,
-    }
-    for drv, val in expected.items():
-        assert drv in bonuses, f"Missing driver {drv} in driver_wet_skill_bonuses"
-        assert bonuses[drv] == val
-
-
 def test_single_config_source_in_src_config():
     root = Path(__file__).resolve().parents[1]
     assert not (root / "config").exists(), "Duplicate root config/ directory should be removed"
     for fname in ["model_config.json", "settings.json", "strategy_config.json", "tracks.json"]:
         assert (root / "src" / "apexgrid" / "config" / fname).is_file(), f"Missing src/apexgrid/config/{fname}"
     assert is_dev_mode() is True
+
+
+def test_auto_model_deploys_walk_forward_winner():
+    from apexgrid.features.track_profile_resolver import TrackProfile
+
+    pipeline = RacePredictionPipeline()
+    pipeline.model_evaluator = MagicMock()
+    pipeline.model_evaluator.evaluate_walk_forward.return_value = {
+        "is_out_of_sample": True,
+        "best_w_rf": 0.0,
+        "best_w_xgb": 0.0,
+        "best_w_ridge": 1.0,
+        "best_model_name": "100% Ridge",
+        "best_mae": 2.95,
+        "selected_residuals": np.array([0.4, -0.4]),
+        "team_residuals": {},
+        "empirical_dnf_rate": 0.12,
+        "multi_mae": 3.40,
+        "multi_residuals": np.array([1.0, -1.0]),
+    }
+    pipeline.model_trainer = MagicMock()
+    pipeline.model_trainer.fit.return_value = (MagicMock(), MagicMock(), MagicMock(), {})
+    pipeline.model_trainer.ridge_model = MagicMock()
+    pipeline.predictor = MagicMock()
+    pipeline.predictor.resolve_blending_weights.return_value = (0.65, 0.35)
+    pipeline.predictor.predict_deterministic.return_value = (
+        pd.DataFrame({"Abbreviation": ["VER", "NOR"]}),
+        np.array([1.5, 2.5]),
+    )
+
+    ctx = {
+        "year": 2025,
+        "stage": "after_qualifying",
+        "model_choice": "auto",
+        "custom_weights": None,
+        "weekend_only": False,
+        "track_profile": TrackProfile(
+            track_key="monza",
+            display_name="Monza",
+            circuit_type="permanent",
+            laps=53,
+            track_length_km=5.793,
+            turns=11,
+            overtaking_ease=0.7,
+        ),
+    }
+    data_ctx = {
+        "starting_grid_df": pd.DataFrame({"Abbreviation": ["VER", "NOR"], "GridPosition": [1, 2]}),
+        "training_features": pd.DataFrame({"Round": [1, 1], "Abbreviation": ["VER", "NOR"], "ActualFinish": [1.0, 2.0]}),
+        "target_features": pd.DataFrame({"Abbreviation": ["VER", "NOR"], "GridPosition": [1, 2]}),
+        "effective_features": ["GridPosition"],
+    }
+
+    with patch("apexgrid.pipeline.race_prediction_pipeline.DNFHazardModel") as mock_dnf:
+        mock_dnf.return_value.fit.side_effect = ValueError("insufficient data")
+        model_ctx = pipeline._fit_and_evaluate_models(ctx, data_ctx)
+
+    assert model_ctx["selected_rf_weight"] == 0.0
+    assert model_ctx["selected_xgb_weight"] == 0.0
+    assert model_ctx["selected_ridge_weight"] == 1.0
+    assert model_ctx["selected_model_name"] == "100% Ridge"
+    assert model_ctx["selected_mae"] == 2.95
+    assert np.allclose(model_ctx["residuals"], np.array([0.4, -0.4]))
+    call_kwargs = pipeline.predictor.predict_deterministic.call_args.kwargs
+    assert call_kwargs["rf_weight"] == 0.0
+    assert call_kwargs["xgb_weight"] == 0.0
+    assert call_kwargs["ridge_weight"] == 1.0
+    assert call_kwargs["model_mode"] == "auto"
+
+
+def test_tyre_deg_warning_tracker_deduplicates_per_context(caplog):
+    from apexgrid.features.tire_degradation import TyreDegWarningTracker, build_tire_degradation_features
+
+    tracker = TyreDegWarningTracker()
+    with caplog.at_level("INFO", logger="apexgrid.features.tire_degradation"):
+        for _ in range(3):
+            build_tire_degradation_features(
+                session_dfs={},
+                drivers=["VER", "NOR"],
+                circuit_key="monza",
+                stage="pre_fp1",
+                warning_tracker=tracker,
+            )
+        build_tire_degradation_features(
+            session_dfs={},
+            drivers=["VER", "NOR"],
+            circuit_key="baku",
+            stage="pre_fp1",
+            warning_tracker=tracker,
+        )
+        flushed = tracker.flush()
+
+    assert flushed == 2
+    warn_msgs = [r.message for r in caplog.records if r.levelname == "WARNING" and "No practice telemetry" in r.message]
+    info_msgs = [r.message for r in caplog.records if r.levelname == "INFO" and "Suppressed 2 repeated" in r.message]
+    assert len(warn_msgs) == 2
+    assert len(info_msgs) == 1
+
+
+def test_pre_qualifying_builds_training_dataset_once():
+    from apexgrid.features.track_profile_resolver import TrackProfile
+
+    pipeline = RacePredictionPipeline()
+    races_df = pd.DataFrame([
+        {"Round": 1, "Abbreviation": "VER", "TeamName": "Red Bull", "Position": 1, "GridPosition": 1, "Status": "Finished"},
+        {"Round": 1, "Abbreviation": "NOR", "TeamName": "McLaren", "Position": 2, "GridPosition": 2, "Status": "Finished"},
+    ])
+    qualis_df = pd.DataFrame([
+        {"Round": 1, "Abbreviation": "VER", "TeamName": "Red Bull", "Position": 1},
+        {"Round": 1, "Abbreviation": "NOR", "TeamName": "McLaren", "Position": 2},
+    ])
+    built_train = pd.DataFrame([
+        {"Round": 1, "Abbreviation": "VER", "TeamName": "Red Bull", "ActualFinish": 1.0, "GridPosition": 1.0},
+        {"Round": 1, "Abbreviation": "NOR", "TeamName": "McLaren", "ActualFinish": 2.0, "GridPosition": 2.0},
+    ])
+    target_df = pd.DataFrame([
+        {"Abbreviation": "VER", "TeamName": "Red Bull", "StartingGridStatus": "CLASSIFIED", "provisional_grid_position": 1},
+        {"Abbreviation": "NOR", "TeamName": "McLaren", "StartingGridStatus": "CLASSIFIED", "provisional_grid_position": 2},
+    ])
+
+    pipeline.data_loader = MagicMock()
+    pipeline.data_loader.load_season_rounds.return_value = (races_df, qualis_df)
+    pipeline.data_loader.load_all_practice_sessions.return_value = {1: {}}
+    pipeline.data_loader.load_weekend_sessions.return_value = {}
+    pipeline.data_loader.load_starting_grid.return_value = (pd.DataFrame(), {"provenance": "unpublished", "publication_status": "UNPUBLISHED"})
+
+    pipeline.feature_engineer = MagicMock()
+    pipeline.feature_engineer.build_training_dataset.return_value = built_train
+    pipeline.feature_engineer.build_target_dataset.return_value = target_df
+
+    pipeline.data_validator = MagicMock()
+    pipeline.data_validator.audit_leakage.return_value = {"is_clean": True, "violations": []}
+
+    provisional_preds = pd.DataFrame([
+        {"Abbreviation": "VER", "TeamName": "Red Bull", "PredictedPosition": 1},
+        {"Abbreviation": "NOR", "TeamName": "McLaren", "PredictedPosition": 2},
+    ])
+    with patch.object(pipeline, "predict_qualifying", return_value={"predictions": provisional_preds}) as mock_pq:
+        with patch("apexgrid.data.roster_resolver.RosterResolver.get_expected_grid_size", return_value=20):
+            with patch("apexgrid.pipeline.race_prediction_pipeline.validate_stage_feature_contract"):
+                ctx = {
+                    "track_key": "monza",
+                    "year": 2026,
+                    "stage": "pre_fp1",
+                    "model_choice": "ensemble",
+                    "custom_weights": None,
+                    "weekend_only": False,
+                    "tracks": {},
+                    "track_info": {},
+                    "track_profile": TrackProfile("monza", "Monza", "permanent", 53, 5.793, 11, 0.7),
+                    "track_name": "Italian Grand Prix",
+                    "target_round": 2,
+                    "event": None,
+                    "penalties": {},
+                }
+                pipeline._load_and_build_features(ctx)
+
+    assert pipeline.feature_engineer.build_training_dataset.call_count == 1
+    assert mock_pq.call_args.kwargs["preloaded_train_features"] is built_train

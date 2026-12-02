@@ -23,6 +23,7 @@ import pandas as pd
 
 from apexgrid.utils.driver_mapping import NAME_TO_CODE, normalize_driver_series
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.timing import timedelta_to_seconds
 
 logger = get_logger("grid_features")
 
@@ -45,31 +46,8 @@ def _parse_laptime_to_seconds(val: Any) -> Optional[float]:
     """
     if val is None or pd.isna(val):
         return None
-    if isinstance(val, (int, float, np.integer, np.floating)):
-        return float(val) if float(val) > 0 else None
-    s = str(val).strip()
-    if not s or s.lower() in ["nan", "nat", "none", ""]:
-        return None
-    # 1. Try pd.to_timedelta (FastF1 string format)
-    try:
-        td = pd.to_timedelta(s)
-        secs = td.total_seconds()
-        if secs > 0:
-            return float(secs)
-    except (ValueError, TypeError, AttributeError) as exc:
-        logger.debug("Timedelta parse fallback for '%s': %s", s, exc)
-    # 2. Try colon format mm:ss.fff or hh:mm:ss.fff
-    try:
-        if ":" in s:
-            parts = s.split(":")
-            if len(parts) == 2:
-                return float(parts[0]) * 60.0 + float(parts[1])
-            elif len(parts) == 3:
-                return float(parts[0]) * 3600.0 + float(parts[1]) * 60.0 + float(parts[2])
-        return float(s)
-    except (ValueError, TypeError) as exc:
-        logger.debug("Laptime string parse failed for '%s': %s", s, exc)
-        return None
+    seconds = timedelta_to_seconds(val)
+    return float(seconds) if pd.notna(seconds) else None
 
 
 def _extract_best_session_laptime(row: Union[pd.Series, Dict[str, Any]]) -> float:
@@ -94,6 +72,34 @@ class StartingGridStatus(str, Enum):
     PIT_LANE = "PIT_LANE"
     DNS = "DNS"
     DSQ = "DSQ"
+
+
+def normalize_starting_grid_status(value: Any) -> StartingGridStatus:
+    """Resolve common source spellings to the canonical starting-grid status."""
+    if isinstance(value, StartingGridStatus):
+        return value
+    if value is None or pd.isna(value):
+        normalized = ""
+    else:
+        normalized = str(value).strip().upper().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "CLASSIFIED": StartingGridStatus.CLASSIFIED,
+        "STARTED": StartingGridStatus.CLASSIFIED,
+        "PENALIZED": StartingGridStatus.PENALIZED,
+        "PENALISED": StartingGridStatus.PENALIZED,
+        "PIT_LANE": StartingGridStatus.PIT_LANE,
+        "PITLANE": StartingGridStatus.PIT_LANE,
+        "PIT_LANE_START": StartingGridStatus.PIT_LANE,
+        "DNS": StartingGridStatus.DNS,
+        "DID_NOT_START": StartingGridStatus.DNS,
+        "WITHDRAWN": StartingGridStatus.DNS,
+        "DSQ": StartingGridStatus.DSQ,
+        "DISQUALIFIED": StartingGridStatus.DSQ,
+    }
+    try:
+        return aliases[normalized]
+    except KeyError as exc:
+        raise ValueError(f"Unknown starting-grid status {value!r}.") from exc
 
 
 class GridPublicationStatus(str, Enum):
@@ -282,6 +288,21 @@ def resolve_fia_starting_grid(
                 race_dsq_drivers.append(d)
         if bool(row.get("is_pit_lane", False)) or bool(row.get("is_pit_lane_start", False)):
             if d not in pit_lane_drivers:
+                pit_lane_drivers.append(d)
+
+        raw_grid_status = row.get("StartingGridStatus")
+        if raw_grid_status is not None and pd.notna(raw_grid_status):
+            grid_status = normalize_starting_grid_status(raw_grid_status)
+            if grid_status is StartingGridStatus.DNS:
+                if d not in dns_drivers:
+                    dns_drivers.append(d)
+            elif grid_status is StartingGridStatus.DSQ:
+                if bool(row.get("permitted_to_start", False)):
+                    if d not in quali_dsq_permitted_drivers:
+                        quali_dsq_permitted_drivers.append(d)
+                elif d not in race_dsq_drivers:
+                    race_dsq_drivers.append(d)
+            elif grid_status is StartingGridStatus.PIT_LANE and d not in pit_lane_drivers:
                 pit_lane_drivers.append(d)
 
     if penalties:

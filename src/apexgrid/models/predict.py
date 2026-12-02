@@ -71,7 +71,8 @@ class Predictor:
         circuit_type: Optional[str] = None,
         grid_weight: Optional[float] = None,
         ml_weight: Optional[float] = None,
-        model_mode: Optional[str] = None
+        model_mode: Optional[str] = None,
+        stage: Optional[str] = None,
     ) -> Tuple[pd.DataFrame, np.ndarray]:
         """
         Calculates deterministic finishing position expectations for each driver.
@@ -128,7 +129,7 @@ class Predictor:
             if ridge_pred is None:
                 raise ValueError("Requested model mode 'ridge' but ridge_model is None.")
             ml_pred = ridge_pred
-        elif mode in ("ensemble", "multi", "multi_model"):
+        elif mode in ("ensemble", "multi", "multi_model", "auto"):
             w_rf = float(self.rf_weight) if rf_weight is None else float(rf_weight)
             w_xgb = float(self.xgb_weight) if xgb_weight is None else float(xgb_weight)
             w_ridge = float(self.ridge_weight) if ridge_weight is None else float(ridge_weight)
@@ -234,6 +235,12 @@ class Predictor:
             else:
                 raise ValueError("No valid models available for deterministic prediction.")
 
+        ml_pred = np.asarray(ml_pred, dtype=float)
+        if ml_pred.ndim != 1 or len(ml_pred) != len(target_df) or not np.isfinite(ml_pred).all():
+            raise ValueError(
+                "Deterministic model prediction must contain one finite score per target driver."
+            )
+
         # Resolve circuit-type-aware blending weights
         eff_ml_w, eff_grid_w = self.resolve_blending_weights(
             circuit_type=circuit_type,
@@ -251,6 +258,7 @@ class Predictor:
         for col_cand in ["simulation_start_rank", "GridPosition", "provisional_grid_position"]:
             if col_cand in target_df.columns:
                 s = pd.to_numeric(target_df[col_cand], errors="coerce")
+                s = s.where(np.isfinite(s))
                 if s.notna().any():
                     grid_series = s
                     grid_source_kind = "provisional" if col_cand == "provisional_grid_position" else "actual"
@@ -262,7 +270,7 @@ class Predictor:
                 prov_discount = float(blend_cfg.get("provisional_grid_discount", 0.5))
                 eff_grid_w = eff_grid_w * prov_discount
                 eff_ml_w = 1.0 - eff_grid_w
-            median_pos = float(grid_series.median()) if not np.isnan(grid_series.median()) else 12.0
+            median_pos = float(grid_series.median())
             grid_positions = grid_series.fillna(median_pos).values
             blended = eff_ml_w * ml_pred + eff_grid_w * grid_positions
         else:
@@ -452,13 +460,14 @@ def calculate_analytical_weekend_score(
         # If provisional qualifying prediction exists in pre-qualifying stages
         if "provisional_grid_position" in target_df.columns:
             s = pd.to_numeric(target_df["provisional_grid_position"], errors="coerce")
+            s = s.where(np.isfinite(s))
             if s.notna().any():
                 grid_series = s
                 # Pre-qualifying provisional grid uses conservative weight
                 w_grid, w_pace = 0.25, 0.75
 
     if grid_series is not None and grid_series.notna().any():
-        med_grid = float(grid_series.median()) if not np.isnan(grid_series.median()) else 12.0
+        med_grid = float(grid_series.median())
         grid_positions = grid_series.fillna(med_grid)
         final_score = w_grid * grid_positions + w_pace * base_pace
     else:
@@ -466,9 +475,10 @@ def calculate_analytical_weekend_score(
 
     # 5. Sanitize and bound
     final_arr = pd.to_numeric(final_score, errors="coerce").to_numpy(dtype=float)
-    if np.isnan(final_arr).any():
-        nan_mask = np.isnan(final_arr)
-        final_arr[nan_mask] = 12.0
+    if final_arr.ndim != 1 or len(final_arr) != n or not np.isfinite(final_arr).all():
+        raise ValueError(
+            "Analytical weekend score contains missing or non-finite driver scores."
+        )
 
     # Ensure strictly bounded in [1.0, 22.0]
     final_arr = np.clip(final_arr, 1.0, max(22.0, float(n)))

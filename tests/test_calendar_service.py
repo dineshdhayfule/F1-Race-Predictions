@@ -1,5 +1,6 @@
 import pandas as pd
 import pytest
+from datetime import date
 
 from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 
@@ -69,6 +70,24 @@ def test_empty_refresh_does_not_replace_valid_cached_schedule(tmp_path, monkeypa
     refresh_service = CalendarService(root_dir=tmp_path)
     monkeypatch.setattr(refresh_service, "_fetch_schedule", lambda *_: pd.DataFrame())
     assert refresh_service.get_season_schedule(year, force_refresh=True) == cached_events
+
+
+def test_incomplete_cached_schedule_is_rejected(tmp_path, monkeypatch):
+    year = date.today().year
+    service = CalendarService(root_dir=tmp_path)
+    incomplete = pd.concat(
+        [_schedule(year), _schedule(year).assign(RoundNumber=3)],
+        ignore_index=True,
+    )
+    service._write_schedule_cache(year, service._normalize_schedule(year, incomplete))
+    monkeypatch.setattr(
+        service,
+        "_fetch_schedule",
+        lambda *_: (_ for _ in ()).throw(OSError("offline")),
+    )
+
+    with pytest.raises(CalendarUnavailableError):
+        service.get_season_schedule(year, force_refresh=True)
 
 
 @pytest.mark.parametrize(

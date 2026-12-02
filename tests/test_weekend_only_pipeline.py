@@ -150,6 +150,30 @@ def test_empty_dataframe_handling():
     assert len(scores) == 0
 
 
+def test_predictor_rejects_non_finite_model_scores():
+    class IdentityImputer:
+        def transform(self, values):
+            return values.to_numpy()
+
+    class InvalidModel:
+        def predict(self, values):
+            return np.array([np.nan, 2.0])
+
+    predictor = Predictor({
+        "features": ["f"],
+        "model_selection": {"mode": "rf"},
+    })
+    target = pd.DataFrame({"Abbreviation": ["VER", "NOR"], "f": [1.0, 2.0]})
+
+    with pytest.raises(ValueError, match="one finite score per target driver"):
+        predictor.predict_deterministic(
+            target_df=target,
+            imputer=IdentityImputer(),
+            rf_model=InvalidModel(),
+            model_mode="rf",
+        )
+
+
 def test_predictor_class_method_delegation(sample_target_df):
     """Predictor instance method delegates properly to calculate_analytical_weekend_score."""
     predictor = Predictor(config={})

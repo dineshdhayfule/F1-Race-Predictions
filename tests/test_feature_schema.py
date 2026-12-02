@@ -92,6 +92,22 @@ def test_training_and_target_builders_tolerate_disabled_empty_subsystems():
         assert np.isfinite(features[circuit_features].to_numpy(dtype=float)).all()
 
 
+def test_target_builder_rejects_roster_count_mismatch():
+    races = _race_data()
+    qualis = races[["Abbreviation", "TeamName", "Position"]].assign(Round=1)
+    engineer = FeatureEngineer(expected_grid_size=2)
+
+    with pytest.raises(ValueError, match=r"Target feature count is 2 \(expected 3\)"):
+        engineer.build_target_dataset(
+            target_round=2,
+            track_name="Test GP",
+            quali_df=qualis,
+            practice_sessions={},
+            season_races_df=races,
+            expected_grid_size=3,
+        )
+
+
 def test_weather_features_use_weekend_sessions_and_respect_pre_fp1_mask():
     races = _race_data()
     qualis = races[["Abbreviation", "TeamName", "Position"]].assign(Round=1)
