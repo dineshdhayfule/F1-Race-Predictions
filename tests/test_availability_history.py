@@ -95,10 +95,17 @@ def test_season_discovery_uses_configured_dataset_directories(tmp_path):
     assert discovery.get_season_status(2026)["completed_rounds"] == [1]
 
 
-def test_calendar_fallback_does_not_invent_sessions(tmp_path):
+def test_calendar_fallback_does_not_invent_sessions(tmp_path, monkeypatch):
     from apexgrid.cli.menu import InteractiveMenu
+    from apexgrid.data.calendar_service import CalendarUnavailableError
+
     menu = InteractiveMenu(root_dir=tmp_path)
-    fallback = getattr(menu, "_get_calendar_events_for_year", lambda _year: [])(2027)
+    monkeypatch.setattr(
+        menu.calendar_service,
+        "get_season_schedule",
+        lambda _year: (_ for _ in ()).throw(CalendarUnavailableError("offline")),
+    )
+    fallback = menu._get_calendar_events_for_year(2027)
     assert fallback == []
 
 

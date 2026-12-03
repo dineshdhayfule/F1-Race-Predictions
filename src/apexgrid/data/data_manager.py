@@ -385,26 +385,6 @@ class DataManager:
 
         return sorted(list(set(candidates)))
 
-    def check_fastf1_cache_metadata(self) -> Dict[str, Any]:
-        """Inspect fastf1_cache_meta.json and report version/schema compatibility."""
-        from apexgrid.utils.paths import get_fastf1_cache_metadata
-        import fastf1
-
-        current_ver = str(getattr(fastf1, "__version__", "unknown"))
-        meta = get_fastf1_cache_metadata(self.root_dir)
-        if meta is None:
-            return {"present": False, "is_compatible": False, "current_version": current_ver, "cached_version": None}
-        cached_ver = str(meta.get("fastf1_version", ""))
-        schema_ver = meta.get("schema_version")
-        compatible = (cached_ver == current_ver) and (schema_ver == 1)
-        return {
-            "present": True,
-            "is_compatible": compatible,
-            "current_version": current_ver,
-            "cached_version": cached_ver,
-            "schema_version": schema_ver,
-        }
-
     def discover_collected_datasets(
         self,
         categories: Optional[List[str]] = None,

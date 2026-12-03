@@ -17,6 +17,7 @@ import json
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Tuple, Union
+from urllib.error import HTTPError, URLError
 import numpy as np
 import pandas as pd
 
@@ -40,11 +41,27 @@ GRID_CACHE_SCHEMA_VERSION = 1
 class StartingGridRetriever:
     """Authoritative multi-source retrieval and validation engine for F1 starting grids."""
 
+    @staticmethod
+    def _resolve_raw_data_dir(root_dir: Path) -> Path:
+        from apexgrid.utils.paths import resolve_config_file
+
+        settings_path = resolve_config_file("settings.json", root_dir)
+        configured_dir = "data/raw"
+        if settings_path.exists():
+            try:
+                paths = json.loads(settings_path.read_text(encoding="utf-8")).get("paths", {})
+                configured_dir = paths.get("raw_data_dir") or configured_dir
+            except (OSError, ValueError, TypeError):
+                pass
+        raw_path = Path(configured_dir).expanduser()
+        return raw_path.resolve() if raw_path.is_absolute() else (root_dir / raw_path).resolve()
+
     def __init__(self, root_dir: Optional[Union[str, Path]] = None):
         from apexgrid.utils.paths import get_cache_dir, get_runtime_root
         self.root_dir = Path(root_dir) if root_dir else get_runtime_root()
+        self.raw_data_dir = self._resolve_raw_data_dir(self.root_dir)
         self.grids_dir = self.root_dir / "data" / "grids"
-        self.raw_grids_dir = self.root_dir / "data" / "raw" / "grids"
+        self.raw_grids_dir = self.raw_data_dir / "grids"
         self.cache_dir = get_cache_dir(self.root_dir)
         self.grid_cache_dir = self.cache_dir / "grids"
 
@@ -59,10 +76,11 @@ class StartingGridRetriever:
         round_num: int,
         track_key: str,
         stage: str,
+        root_dir: Optional[Union[str, Path]] = None,
     ) -> Dict[str, Any]:
         from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
-        circuit = resolve_circuit_key(track_key) or str(track_key).strip().lower()
+        circuit = resolve_circuit_key(track_key, root_dir=root_dir) or str(track_key).strip().lower()
         if not re.fullmatch(r"[a-z0-9_-]+", circuit):
             raise ValueError(f"Invalid circuit identifier for grid cache: {track_key!r}")
         stage_key = re.sub(r"[^a-z0-9_-]+", "_", str(stage or "after_qualifying").lower().strip()).strip("_")
@@ -143,8 +161,8 @@ class StartingGridRetriever:
         if payload_circuit != str(track_key).strip().lower():
             from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
-            payload_key = resolve_circuit_key(payload_circuit)
-            requested_key = resolve_circuit_key(track_key)
+            payload_key = resolve_circuit_key(payload_circuit, root_dir=self.root_dir)
+            requested_key = resolve_circuit_key(track_key, root_dir=self.root_dir)
             if not payload_key or payload_key != requested_key:
                 return False
         return True
@@ -248,7 +266,11 @@ class StartingGridRetriever:
             if grid_pos is None:
                 grid_pos = entry.get("ActualStartingGrid")
             sim_rank = entry.get("simulation_start_rank")
-            is_pit = int(entry.get("is_pit_lane_start", 0))
+            raw_is_pit = entry.get("is_pit_lane_start", 0)
+            try:
+                is_pit = int(raw_is_pit) if raw_is_pit is not None and pd.notna(raw_is_pit) else 0
+            except (TypeError, ValueError):
+                is_pit = 0
 
             if is_pit == 1:
                 n_pit += 1
@@ -645,12 +667,12 @@ class StartingGridRetriever:
     def _resolve_f1_website_slugs(self, track_key: str) -> List[str]:
         """Resolve candidate formula1.com URL slugs from tracks.json and circuit_mapping."""
         from apexgrid.utils.circuit_mapping import resolve_circuit_key
-        from apexgrid.utils.paths import get_config_path
+        from apexgrid.utils.paths import resolve_config_file
 
         raw_key = str(track_key or "").lower().strip()
-        canon_key = resolve_circuit_key(raw_key) or raw_key
+        canon_key = resolve_circuit_key(raw_key, root_dir=self.root_dir) or raw_key
         candidates: List[str] = []
-        tracks_path = get_config_path("tracks.json")
+        tracks_path = resolve_config_file("tracks.json", self.root_dir)
         if tracks_path.exists():
             try:
                 tracks = json.loads(tracks_path.read_text(encoding="utf-8")).get("tracks", {})
@@ -783,7 +805,12 @@ class StartingGridRetriever:
                     except (ValueError, TypeError):
                         pass
                 if number_col is not None and pd.notna(qr.get(number_col)) and d_code:
-                    quali_number_lookup[str(qr[number_col]).strip()] = d_code
+                    raw_num = qr[number_col]
+                    try:
+                        num_norm = str(int(float(raw_num)))
+                    except (ValueError, TypeError):
+                        num_norm = str(raw_num).strip()
+                    quali_number_lookup[num_norm] = d_code
 
         raw_parsed = []
         for r in rows[1:]:
@@ -1026,7 +1053,7 @@ class StartingGridRetriever:
             nfkd = unicodedata.normalize("NFKD", str(s or ""))
             return "".join(c for c in nfkd if not unicodedata.combining(c)).lower().strip()
 
-        canon_key = resolve_circuit_key(track_key)
+        canon_key = resolve_circuit_key(track_key, root_dir=self.root_dir) or str(track_key or "").strip().lower()
         tk_clean = _norm_txt(canon_key.replace("_", " "))
 
         synonyms = {
@@ -1403,11 +1430,12 @@ class StartingGridRetriever:
             return None, {}
 
         tk = track_key.lower().strip()
+        raw_root = self.raw_data_dir
         race_candidates = [
-            self.root_dir / "data" / "raw" / "season" / str(year) / f"{year}_round_{round_num}_race.csv",
-            self.root_dir / "data" / "raw" / "tracks" / tk / str(year) / f"{year}_{tk}_race.csv",
-            self.root_dir / "data" / "raw" / "tracks" / tk / str(year) / "race.csv",
-            self.root_dir / "data" / "raw" / "tracks" / tk / "history" / f"{tk}_{year}_race.csv",
+            raw_root / "season" / str(year) / f"{year}_round_{round_num}_race.csv",
+            raw_root / "tracks" / tk / str(year) / f"{year}_{tk}_race.csv",
+            raw_root / "tracks" / tk / str(year) / "race.csv",
+            raw_root / "tracks" / tk / "history" / f"{tk}_{year}_race.csv",
         ]
 
         race_df = None
@@ -1617,17 +1645,28 @@ class StartingGridRetriever:
             sim_rank = int(r["simulation_start_rank"]) if pd.notna(r.get("simulation_start_rank")) else None
             q_pos = int(r["QualifyingPosition"]) if pd.notna(r.get("QualifyingPosition")) else None
 
+            raw_pit = r.get("is_pit_lane_start", 0)
+            is_pit_val = int(raw_pit) if raw_pit is not None and pd.notna(raw_pit) else 0
+            raw_pen = r.get("grid_penalty_places")
+            if raw_pen is None or pd.isna(raw_pen):
+                raw_pen = r.get("GridPenalty", 0)
+            pen_val = int(raw_pen) if raw_pen is not None and pd.notna(raw_pen) else 0
+            raw_delta = r.get("grid_vs_quali_delta", 0)
+            delta_val = int(raw_delta) if raw_delta is not None and pd.notna(raw_delta) else 0
+            raw_norm = r.get("grid_norm", 0.0)
+            norm_val = float(raw_norm) if raw_norm is not None and pd.notna(raw_norm) and np.isfinite(float(raw_norm)) else 0.0
+
             entry = {
                 "driver": str(r["Abbreviation"]),
                 "team": str(r.get("TeamName", "Unknown")),
                 "qualifying_pos": q_pos,
                 "grid_pos": grid_pos,
                 "simulation_start_rank": sim_rank,
-                "is_pit_lane_start": int(r.get("is_pit_lane_start", 0)),
+                "is_pit_lane_start": is_pit_val,
                 "status": str(r.get("StartingGridStatus", "CLASSIFIED")),
-                "grid_penalty_places": int(r.get("grid_penalty_places", r.get("GridPenalty", 0))),
-                "grid_vs_quali_delta": int(r.get("grid_vs_quali_delta", 0)),
-                "grid_norm": float(r.get("grid_norm", 0.0)),
+                "grid_penalty_places": pen_val,
+                "grid_vs_quali_delta": delta_val,
+                "grid_norm": norm_val,
             }
             grid_list.append(entry)
 

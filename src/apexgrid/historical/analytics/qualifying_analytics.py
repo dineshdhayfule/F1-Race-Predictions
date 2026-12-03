@@ -134,15 +134,14 @@ class QualifyingAnalyticsService:
             driver_name = driver_q.driver_name
             formats_set.add(driver_q.session_format)
             pos = driver_q.position
-            q_positions.append(pos)
 
             if pos <= 0:
                 continue
+            q_positions.append(pos)
             if pos == 1:
                 poles += 1
                 pos_distribution["P1"] += 1
             elif pos == 2:
-                front_rows += 1
                 pos_distribution["P2"] += 1
             elif pos <= 10:
                 top_10s += 1
@@ -151,7 +150,7 @@ class QualifyingAnalyticsService:
                 pos_distribution[f"P{pos}"] += 1
 
             if pos in (1, 2):
-                front_rows += 1 if pos == 1 else 0  # avoid double counting if P1 already counted above
+                front_rows += 1
 
             # Check starting grid to compute qualifying-to-grid difference (e.g. penalties)
             # Only when both positions are valid > 0
@@ -183,8 +182,8 @@ class QualifyingAnalyticsService:
             season=season,
             total_sessions=total_sessions,
             pole_positions=poles,
-            front_row_starts=poles + (front_rows - poles),
-            top_10_starts=poles + (front_rows - poles) + top_10s,
+            front_row_starts=front_rows,
+            top_10_starts=front_rows + top_10s,
             avg_qualifying_position=round(avg_q, 2) if avg_q is not None else None,
             formats_encountered=sorted(list(formats_set)),
             position_distribution=dict(sorted(pos_distribution.items())),

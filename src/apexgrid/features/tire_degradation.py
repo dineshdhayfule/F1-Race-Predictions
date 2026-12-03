@@ -68,6 +68,8 @@ def estimate_stint_degradation_slope(
     if valid.sum() < 3:
         return 0.05, 0.0
     x, y = x[valid], y[valid]
+    if np.ptp(x) <= 0:
+        return 0.05, 0.0
 
     # Robust regression: clip extreme outlier residuals
     with warnings.catch_warnings():
@@ -316,8 +318,10 @@ class TireDegradationModel:
                 0.20 * comp_rates["SOFT"] + 0.50 * comp_rates["MEDIUM"] + 0.30 * comp_rates["HARD"]
             )
 
-            # Measured compound pace delta between Soft and Medium
-            pace_delta = round(float(comp_rates["SOFT"] - comp_rates["MEDIUM"] + 0.65), 3)
+            # Configured compound pace delta between Soft and Medium
+            soft_pace = float(self.compounds_cfg.get("SOFT", {}).get("pace_delta_sec", -0.65))
+            med_pace = float(self.compounds_cfg.get("MEDIUM", {}).get("pace_delta_sec", 0.0))
+            pace_delta = round(float(med_pace - soft_pace), 3)
 
             results.append({
                 "Abbreviation": drv,
@@ -386,9 +390,10 @@ def build_tire_degradation_features(
     Unified entry point for tyre degradation feature calculation.
     """
     model = TireDegradationModel()
+    sessions = session_dfs or {}
     all_laps_list = []
     for s_name in ("fp2", "fp1", "fp3"):
-        df = session_dfs.get(s_name)
+        df = sessions.get(s_name)
         if df is not None and not df.empty and ("LapTime" in df.columns or "LapTimeSeconds" in df.columns):
             tagged = df.copy()
             if "Session" not in tagged.columns:

@@ -99,9 +99,12 @@ def get_cache_dir(root_dir: Optional[Path] = None) -> Path:
     settings_path = resolve_config_file("settings.json", root if root_dir is not None else None)
     configured_dir = "data/cache"
     if settings_path.exists():
-        with settings_path.open("r", encoding="utf-8") as settings_file:
-            paths = json.load(settings_file).get("paths", {})
-        configured_dir = paths.get("cache_dir") or configured_dir
+        try:
+            with settings_path.open("r", encoding="utf-8") as settings_file:
+                paths = json.load(settings_file).get("paths", {})
+            configured_dir = paths.get("cache_dir") or configured_dir
+        except (OSError, ValueError, TypeError):
+            pass
 
     cache_dir = Path(configured_dir).expanduser()
     return cache_dir.resolve() if cache_dir.is_absolute() else (root / cache_dir).resolve()

@@ -10,7 +10,6 @@ Computes:
 """
 
 from typing import Optional, List, Dict, Any
-from collections import defaultdict
 
 class DominanceAnalyticsService:
     """Computes constructor dominance metrics across 1950–2026."""

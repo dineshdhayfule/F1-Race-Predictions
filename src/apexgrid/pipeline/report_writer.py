@@ -98,21 +98,22 @@ class PredictionReportWriter:
             "|:---:|:------:|:-----|:----:|:-----------:|:------:|:-----:|:--------:|:-------:|:--------:|:------------:|",
         ])
 
-        for _, row in sim_results.iterrows():
-            raw_pos = row.get("PredictedPosition")
-            pos = str(int(raw_pos)) if pd.notna(raw_pos) else str(row.get("StartingGridStatus", "-"))
-            drv = row["Abbreviation"]
-            team = row["TeamName"]
-            grid = _format_grid_cell(row)
-            exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
-            med = str(int(row["MedianFinish"])) if pd.notna(row.get("MedianFinish")) else "-"
-            win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
-            pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
-            top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
-            pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
+        if sim_results is not None and not sim_results.empty:
+            for _, row in sim_results.iterrows():
+                raw_pos = row.get("PredictedPosition")
+                pos = str(int(raw_pos)) if pd.notna(raw_pos) else str(row.get("StartingGridStatus", "-"))
+                drv = row["Abbreviation"]
+                team = row["TeamName"]
+                grid = _format_grid_cell(row)
+                exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
+                med = str(int(row["MedianFinish"])) if pd.notna(row.get("MedianFinish")) else "-"
+                win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
+                pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
+                top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
+                pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
+                rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
 
-            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {med} | {win} | {pod} | {top5} | {pts} | {rng} |")
+                lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {med} | {win} | {pod} | {top5} | {pts} | {rng} |")
 
         if sim_meta.get("validation_status") in {"WEEKEND_ONLY_ANALYTICAL", "WEEKEND_ONLY_ML"}:
             lines.extend([
@@ -212,6 +213,7 @@ class PredictionReportWriter:
         sigma: float,
         spearman: Optional[float],
         n_simulations: int = 10000,
+        selected_model_name: str = "Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)",
     ) -> None:
         """Generates a dedicated markdown report displaying exclusively the Top 3 for Race Qualifying."""
         top3_df = res_df.iloc[:3]
@@ -224,7 +226,7 @@ class PredictionReportWriter:
         lines = [
             f"# F1 {year} {title_name} — Race Qualifying Top 3 Prediction",
             f"**Round**: {target_round} | **Stage**: `{stage}` | **Simulations**: {n_simulations:,}",
-            "**Selected Model**: **Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)**",
+            f"**Selected Model**: **{selected_model_name}**",
             f"**Validation**: {val_label} | "
             f"**MAE**: {format_optional_metric(mae, 4)} | "
             f"**Spearman**: {format_optional_metric(spearman, 4)}",
@@ -372,7 +374,7 @@ class PredictionReportWriter:
         act = actual_race_df.copy()
         pos_col = "Position" if "Position" in act.columns else "ActualFinish"
         act["NumericFinish"] = pd.to_numeric(act[pos_col], errors="coerce")
-        act["RawPosition"] = act[pos_col].astype(str)
+        act["RawPosition"] = act[pos_col].where(act[pos_col].notna()).astype(object)
         merged = pd.merge(
             sim_results,
             act[["Abbreviation", "NumericFinish", "RawPosition"] + [c for c in ["Status", "Points"] if c in act.columns]],
@@ -440,7 +442,8 @@ class PredictionReportWriter:
                     delta_str = "N/A"
                 act_str = str(act_p)
             else:
-                act_str = r.get("RawPosition", "DNF")
+                raw_pos = r.get("RawPosition")
+                act_str = str(raw_pos) if pd.notna(raw_pos) else "DNF"
                 delta_str = "N/A"
 
             lines.append(f"| {act_str} | **{drv}** | {team} | {grid} | {pred_str} | {exp_f} | {win_p} | {pod_p} | {pts_p} | {dnf_p} | {delta_str} | {status} | {pts} |")

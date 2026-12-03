@@ -168,8 +168,8 @@ class Predictor:
             if rf_pred is None or xgb_pred is None:
                 missing = "rf_model" if rf_pred is None else "xgb_model"
                 raise ValueError(f"Requested model mode 'hybrid' but {missing} is None.")
-            w_rf = float(sel_cfg.get("fixed_rf_weight", 0.60))
-            w_xgb = float(sel_cfg.get("fixed_xgb_weight", 0.40))
+            w_rf = float(sel_cfg.get("fixed_rf_weight", 0.60)) if rf_weight is None else float(rf_weight)
+            w_xgb = float(sel_cfg.get("fixed_xgb_weight", 0.40)) if xgb_weight is None else float(xgb_weight)
             w_rf = w_rf if np.isfinite(w_rf) and w_rf > 0 else 0.0
             w_xgb = w_xgb if np.isfinite(w_xgb) and w_xgb > 0 else 0.0
             total_w = w_rf + w_xgb

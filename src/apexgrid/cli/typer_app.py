@@ -153,16 +153,28 @@ def cmd_predict_quali(
     table.add_column("Range", justify="center")
 
     for _, row in df.iterrows():
-        pos = int(row["PredictedPosition"])
+        raw_pos = row.get("PredictedPosition")
+        pos_display = f"P{int(raw_pos)}" if pd.notna(raw_pos) else "-"
+        p5_raw = row.get("P5")
+        p95_raw = row.get("P95")
+        rng_str = f"P{int(p5_raw)}-P{int(p95_raw)}" if pd.notna(p5_raw) and pd.notna(p95_raw) else "-"
+        exp_q = row.get("ExpectedQualifyingPosition")
+        exp_q_str = f"{exp_q:.2f}" if pd.notna(exp_q) else "-"
+        pole_p = row.get("PoleProbability")
+        pole_str = f"{pole_p:.1f}%" if pd.notna(pole_p) else "-"
+        top3_p = row.get("Top3Probability")
+        top3_str = f"{top3_p:.1f}%" if pd.notna(top3_p) else "-"
+        top5_p = row.get("Top5Probability")
+        top5_str = f"{top5_p:.1f}%" if pd.notna(top5_p) else "-"
         table.add_row(
-            f"P{pos}",
+            pos_display,
             str(row["Abbreviation"]),
             str(row["TeamName"]),
-            f"{row['ExpectedQualifyingPosition']:.2f}",
-            f"{row['PoleProbability']:.1f}%",
-            f"{row['Top3Probability']:.1f}%",
-            f"{row['Top5Probability']:.1f}%",
-            f"P{int(row['P5'])}-P{int(row['P95'])}",
+            exp_q_str,
+            pole_str,
+            top3_str,
+            top5_str,
+            rng_str,
         )
 
     console.print(table)
@@ -389,7 +401,6 @@ def cmd_evaluate(
 
     pipeline = RacePredictionPipeline(root_dir=PROJECT_ROOT)
     track_key = resolve_circuit_key(track) or track.lower().strip()
-    tracks = pipeline.tracks_config.get("tracks", {})
     calendar = CalendarService(root_dir=PROJECT_ROOT)
     try:
         event = (

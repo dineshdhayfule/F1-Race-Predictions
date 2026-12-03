@@ -66,7 +66,12 @@ def get_event_by_track_id(
     tracks_config: Optional[dict] = None,
     root_dir: Optional[Path] = None,
 ):
-    track_key = resolve_circuit_key(track_id) or str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
+    track_key = resolve_circuit_key(track_id, root_dir=root_dir)
+    if not track_key and isinstance(tracks_config, dict):
+        raw_id = str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
+        if raw_id in tracks_config:
+            track_key = raw_id
+    track_key = track_key or str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
     from apexgrid.data.calendar_service import CalendarService
 
     event = CalendarService(root_dir=root_dir).get_event_by_circuit(year, track_key)
@@ -125,7 +130,13 @@ def save_practice_laps(session, target_path: Path, force: bool = False):
         available = [c for c in keep if c in laps.columns]
         practice_data = laps[available].copy()
         event_date = getattr(session.event, "EventDate", None)
-        event_year = int(event_date.year) if pd.notna(event_date) else datetime.now(timezone.utc).year
+        if pd.notna(event_date):
+            try:
+                event_year = int(pd.Timestamp(event_date).year)
+            except (ValueError, TypeError):
+                event_year = datetime.now(timezone.utc).year
+        else:
+            event_year = datetime.now(timezone.utc).year
         practice_data["Year"] = event_year
         practice_data["Race"] = session.event.EventName
         practice_data["Session"] = session.name
@@ -234,8 +245,17 @@ def collect_historical_track_data(
         years = configured_years
 
     # Target directory setup
-    hist_dir = output_dir or (root / "data" / "raw" / "tracks" / t_key / "history")
-    from apexgrid.utils.paths import enable_fastf1_cache
+    from apexgrid.utils.paths import enable_fastf1_cache, resolve_config_file
+    raw_dir_rel = "data/raw"
+    settings_path = resolve_config_file("settings.json", root)
+    if settings_path.exists():
+        try:
+            raw_dir_rel = json.loads(settings_path.read_text(encoding="utf-8")).get("paths", {}).get("raw_data_dir") or raw_dir_rel
+        except (OSError, ValueError, TypeError):
+            pass
+    raw_base = Path(raw_dir_rel).expanduser()
+    raw_root = raw_base.resolve() if raw_base.is_absolute() else (root / raw_base).resolve()
+    hist_dir = output_dir or (raw_root / "tracks" / t_key / "history")
     hist_dir.mkdir(parents=True, exist_ok=True)
 
     enable_fastf1_cache(root)
@@ -275,6 +295,10 @@ def collect_historical_track_data(
                     r_sess.load(telemetry=False, weather=False, messages=False)
                 res = r_sess.results.copy()
                 if not res.empty and "Position" in res.columns and res["Position"].dropna().shape[0] > 0:
+                    from apexgrid.utils.driver_mapping import filter_competing_drivers, normalize_driver_series
+                    if "Abbreviation" in res.columns:
+                        res["Abbreviation"] = normalize_driver_series(res["Abbreviation"])
+                    res = filter_competing_drivers(res)
                     res["Year"] = y
                     res["Race"] = event_name
                     res["Session"] = "Race"
@@ -311,6 +335,10 @@ def collect_historical_track_data(
                     q_sess.load(telemetry=False, weather=False, messages=False)
                 res = q_sess.results.copy()
                 if not res.empty and "Position" in res.columns and res["Position"].dropna().shape[0] > 0:
+                    from apexgrid.utils.driver_mapping import filter_competing_drivers, normalize_driver_series
+                    if "Abbreviation" in res.columns:
+                        res["Abbreviation"] = normalize_driver_series(res["Abbreviation"])
+                    res = filter_competing_drivers(res)
                     res["Year"] = y
                     res["Race"] = event_name
                     res["Session"] = "Qualifying"

@@ -122,18 +122,6 @@ class TeammateAnalyticsService:
             d1_points += e1.points
             d2_points += e2.points
 
-            # Wins
-            if e1.position == 1:
-                d1_wins += 1
-            if e2.position == 1:
-                d2_wins += 1
-
-            # Podiums
-            if e1.position in (1, 2, 3):
-                d1_podiums += 1
-            if e2.position in (1, 2, 3):
-                d2_podiums += 1
-
             # DNF check
             e1_status_lower = str(e1.status or "").strip().lower()
             e2_status_lower = str(e2.status or "").strip().lower()
@@ -158,6 +146,16 @@ class TeammateAnalyticsService:
                 e2_running
                 or e2_position_text.isdigit() or (e2.position is not None and e2.position > 0)
             )
+            if e1_classified:
+                if e1.position == 1:
+                    d1_wins += 1
+                if e1.position in (1, 2, 3):
+                    d1_podiums += 1
+            if e2_classified:
+                if e2.position == 1:
+                    d2_wins += 1
+                if e2.position in (1, 2, 3):
+                    d2_podiums += 1
             e1_retired = not e1_running and not e1_non_starter and not e1_disqualified
             e2_retired = not e2_running and not e2_non_starter and not e2_disqualified
             if e1_retired:

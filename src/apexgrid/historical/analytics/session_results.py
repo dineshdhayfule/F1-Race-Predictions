@@ -14,7 +14,12 @@ import pandas as pd
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
-from apexgrid.historical.models import RaceResultEntry, QualifyingResultEntry, SprintResultEntry
+from apexgrid.historical.models import (
+    RaceResultEntry,
+    QualifyingResultEntry,
+    SprintResultEntry,
+    calculate_positions_gained,
+)
 from apexgrid.data.data_loader import DataLoader
 from apexgrid.utils.logging_utils import get_logger
 
@@ -214,6 +219,8 @@ class SessionResultsService:
                     laps = _optional_csv_int(item.get("laps")) or 0
                     try:
                         points = float(item.get("points", 0.0) or 0.0)
+                        if not math.isfinite(points):
+                            points = 0.0
                     except (ValueError, TypeError, OverflowError):
                         points = 0.0
 
@@ -332,6 +339,8 @@ class SessionResultsService:
             valid_laps["sec"] = valid_laps[time_col]
 
         valid_laps = valid_laps.dropna(subset=["sec"])
+        if not valid_laps.empty:
+            valid_laps = valid_laps[valid_laps["sec"].apply(lambda v: math.isfinite(float(v)))]
         if valid_laps.empty:
             return []
 
@@ -419,11 +428,13 @@ class SessionResultsService:
                 c_id = (team_id or c_name or "unknown").lower()
                 grid = _optional_csv_int(row.get("GridPosition"))
                 raw_grid = str(grid) if grid is not None else ""
-                gained = (grid - pos) if (grid is not None and pos is not None) else None
+                gained = calculate_positions_gained(grid, pos)
                 t_str = _clean_csv_text(row.get("Time"))
                 laps = _optional_csv_int(row.get("Laps")) or 0
                 try:
                     pts = float(row.get("Points")) if pd.notna(row.get("Points")) else 0.0
+                    if not math.isfinite(pts):
+                        pts = 0.0
                 except (ValueError, TypeError, OverflowError):
                     pts = 0.0
                 status = _clean_csv_text(row.get("Status"), "Finished")
@@ -470,6 +481,8 @@ class SessionResultsService:
                 laps = _optional_csv_int(row.get("Laps")) or 0
                 try:
                     pts = float(row.get("Points")) if pd.notna(row.get("Points")) else 0.0
+                    if not math.isfinite(pts):
+                        pts = 0.0
                 except (ValueError, TypeError, OverflowError):
                     pts = 0.0
                 status = _clean_csv_text(row.get("Status"), "Finished")

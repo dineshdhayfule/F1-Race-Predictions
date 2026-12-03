@@ -115,7 +115,7 @@ class ModelTrainer:
         X = training_df[self.feature_cols].copy()
         y = pd.to_numeric(training_df["ActualFinish"], errors="coerce").values
 
-        valid_idx = ~np.isnan(y)
+        valid_idx = np.isfinite(y)
         X = X[valid_idx]
         y = y[valid_idx]
         if X.empty:

@@ -383,9 +383,22 @@ class ModelEvaluator:
         ridge_residuals = []
         multi_residuals = []
 
+        promoted = self.config.get("model_selection", {}).get("promoted_ensemble", {})
+        p_rf = float(promoted.get("rf_weight", 0.40))
+        p_xgb = float(promoted.get("xgb_weight", 0.30))
+        p_ridge = float(promoted.get("ridge_weight", 0.30))
+        p_tot = p_rf + p_xgb + p_ridge
+        if p_tot > 0:
+            p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
+        else:
+            p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
+        multi_label = (
+            f"Validated Multi-Model ({p_rf * 100:.0f}% RF / {p_xgb * 100:.0f}% XGB / {p_ridge * 100:.0f}% Ridge)"
+        )
+
         round_predictions = {name: [] for _, _, name in tested_weights}
         round_predictions["100% Ridge"] = []
-        round_predictions["Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)"] = []
+        round_predictions[multi_label] = []
         round_actuals = []
         round_grids = []
         round_teams = []
@@ -472,15 +485,6 @@ class ModelEvaluator:
             ridge_pipe.fit(X_train, y_train)
             ridge_pred = ridge_pipe.predict(X_test)
 
-            promoted = self.config.get("model_selection", {}).get("promoted_ensemble", {})
-            p_rf = float(promoted.get("rf_weight", 0.40))
-            p_xgb = float(promoted.get("xgb_weight", 0.30))
-            p_ridge = float(promoted.get("ridge_weight", 0.30))
-            p_tot = p_rf + p_xgb + p_ridge
-            if p_tot > 0:
-                p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
-            else:
-                p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
             multi_pred = p_rf * rf_pred + p_xgb * xgb_pred + p_ridge * ridge_pred
 
             grid_col = "ActualStartingGrid" if "ActualStartingGrid" in test.columns else "GridPosition"
@@ -535,7 +539,7 @@ class ModelEvaluator:
                 round_predictions[name].extend(final_blended)
 
             round_predictions["100% Ridge"].extend(blended_ridge)
-            round_predictions["Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)"].extend(blended_multi)
+            round_predictions[multi_label].extend(blended_multi)
             round_circuit_keys.extend([c_key] * len(y_test))
             round_circuit_types.extend([c_type] * len(y_test))
             fold_metadata.append({
@@ -586,20 +590,20 @@ class ModelEvaluator:
                         "spearman": None,
                     },
                     {
-                        "model_name": "Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)",
-                        "rf_weight": 0.40,
-                        "xgb_weight": 0.30,
-                        "ridge_weight": 0.30,
+                        "model_name": multi_label,
+                        "rf_weight": p_rf,
+                        "xgb_weight": p_xgb,
+                        "ridge_weight": p_ridge,
                         "mae": None,
                         "medae": None,
                         "rmse": None,
                         "spearman": None,
                     },
                 ],
-                "best_w_rf": 0.40,
-                "best_w_xgb": 0.30,
-                "best_w_ridge": 0.30,
-                "best_model_name": "Fallback Baseline (40% RF / 30% XGB / 30% Ridge)",
+                "best_w_rf": p_rf,
+                "best_w_xgb": p_xgb,
+                "best_w_ridge": p_ridge,
+                "best_model_name": f"Fallback Baseline ({p_rf * 100:.0f}% RF / {p_xgb * 100:.0f}% XGB / {p_ridge * 100:.0f}% Ridge)",
                 "best_mae": None,
                 "team_residuals": {},
                 "selected_residuals": np.array([]),
@@ -662,7 +666,7 @@ class ModelEvaluator:
             "pairwise_accuracy": round(ridge_pairwise, 4) if np.isfinite(ridge_pairwise) else None,
         })
 
-        multi_preds = np.array(round_predictions["Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)"])
+        multi_preds = np.array(round_predictions[multi_label])
         multi_mae = float(mean_absolute_error(actuals, multi_preds))
         multi_medae = float(median_absolute_error(actuals, multi_preds))
         multi_rmse = float(np.sqrt(mean_squared_error(actuals, multi_preds)))
@@ -670,10 +674,10 @@ class ModelEvaluator:
         multi_pairwise = compute_pairwise_ordering_accuracy(actuals, multi_preds)
 
         ensemble_results.append({
-            "model_name": "Validated Multi-Model (40% RF / 30% XGB / 30% Ridge)",
-            "rf_weight": 0.40,
-            "xgb_weight": 0.30,
-            "ridge_weight": 0.30,
+            "model_name": multi_label,
+            "rf_weight": p_rf,
+            "xgb_weight": p_xgb,
+            "ridge_weight": p_ridge,
             "mae": round(multi_mae, 4),
             "medae": round(multi_medae, 4),
             "rmse": round(multi_rmse, 4),

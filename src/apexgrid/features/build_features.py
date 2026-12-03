@@ -410,7 +410,17 @@ class FeatureEngineer:
         self.enable_race_pace = caps.get("race_pace_intelligence", True)
         self.enable_tire_degradation = caps.get("tire_degradation_modeling", False)
         self.enable_pit_strategy = caps.get("pit_strategy_simulator", False)
+        self.enable_race_control = caps.get("race_control_model", True)
         self.enable_weather = caps.get("weather_aware_prediction", False)
+
+    @staticmethod
+    def _is_truthy(val: Any) -> bool:
+        """Safely evaluate boolean flags without treating NaN/NA as True."""
+        if val is None or pd.isna(val):
+            return False
+        if isinstance(val, str):
+            return val.strip().lower() in {"1", "true", "yes", "y"}
+        return bool(val)
 
     @staticmethod
     def _extract_weather_dataframes(
@@ -505,7 +515,7 @@ class FeatureEngineer:
                 weekend_sessions = raw_weekend_sessions
             practice = build_practice_features(weekend_sessions, drivers)
 
-            round_quali = qualis_df[qualis_df["Round"] == r].copy() if not qualis_df.empty else None
+            round_quali = qualis_df[qualis_df["Round"] == r].copy() if (qualis_df is not None and not qualis_df.empty) else None
             quali = build_qualifying_features(round_quali, drivers)
 
             # Sprint features (if sprint sessions were held and available prior to cutoff)
@@ -578,11 +588,15 @@ class FeatureEngineer:
             )
 
             # Capability 4: Race Control Probabilities
-            rc_feats = build_race_control_features(
-                circuit_key=circuit_key,
-                drivers=drivers,
-                circuit_type=track_profile.circuit_type,
-                track_profile=track_profile,
+            rc_feats = (
+                build_race_control_features(
+                    circuit_key=circuit_key,
+                    drivers=drivers,
+                    circuit_type=track_profile.circuit_type,
+                    track_profile=track_profile,
+                )
+                if self.enable_race_control
+                else pd.DataFrame(columns=["Abbreviation"])
             )
 
             # Capability 5: Weather Features
@@ -633,7 +647,13 @@ class FeatureEngineer:
                 w_dict = w_row.iloc[0].to_dict() if not w_row.empty else {}
 
                 raw_grid = pd.to_numeric(rr.get("GridPosition"), errors="coerce")
-                is_pit = 1.0 if (pd.notna(raw_grid) and raw_grid <= 0) or bool(rr.get("is_pit_lane", False)) or bool(rr.get("is_pit_lane_start", False)) else 0.0
+                is_pit = (
+                    1.0
+                    if (pd.notna(raw_grid) and raw_grid <= 0)
+                    or self._is_truthy(rr.get("is_pit_lane"))
+                    or self._is_truthy(rr.get("is_pit_lane_start"))
+                    else 0.0
+                )
 
                 if is_pit == 1.0:
                     actual_grid = np.nan
@@ -889,6 +909,15 @@ class FeatureEngineer:
         effective_expected_size = expected_grid_size if (expected_grid_size is not None and expected_grid_size > 0) else self.expected_grid_size
         logger.info(f"Building target features for {track_name} (Round {target_round}, Stage: {stage})...")
 
+        stage_clean = str(stage).lower().strip() if stage else None
+        allowed_sessions = _STAGE_ALLOWED_WEEKEND_SESSIONS.get(stage_clean) if stage_clean else None
+        is_pre_qualifying = stage_clean in _PRE_QUALIFYING_STAGES if stage_clean else False
+        filtered_sessions = (
+            {k: v for k, v in practice_sessions.items() if k in allowed_sessions}
+            if (allowed_sessions is not None and practice_sessions)
+            else practice_sessions
+        )
+
         has_actual_qualifying = (quali_df is not None and not quali_df.empty)
         if has_actual_qualifying:
             q_sess = quali_df.copy()
@@ -900,10 +929,10 @@ class FeatureEngineer:
             if "Abbreviation" not in q_sess.columns and "Driver" in q_sess.columns:
                 q_sess["Abbreviation"] = q_sess["Driver"]
             q_sess["Abbreviation"] = normalize_driver_series(q_sess["Abbreviation"])
-        elif weekend_only and practice_sessions:
-            # Build provisional lineup from weekend practice sessions when qualifying is unpublished
+        elif weekend_only and filtered_sessions:
+            # Build provisional lineup from stage-filtered weekend practice sessions when qualifying is unpublished
             driver_best: Dict[str, Tuple[float, str]] = {}
-            for s_df in practice_sessions.values():
+            for s_df in (filtered_sessions or {}).values():
                 if s_df is None or s_df.empty:
                     continue
                 s_copy = s_df.copy()
@@ -1003,15 +1032,7 @@ class FeatureEngineer:
         else:
             team_map = {}
 
-        stage_clean = str(stage).lower().strip() if stage else None
-        allowed_sessions = _STAGE_ALLOWED_WEEKEND_SESSIONS.get(stage_clean) if stage_clean else None
-        is_pre_qualifying = stage_clean in _PRE_QUALIFYING_STAGES if stage_clean else False
         td_warning_tracker = TyreDegWarningTracker()
-        filtered_sessions = (
-            {k: v for k, v in practice_sessions.items() if k in allowed_sessions}
-            if (allowed_sessions is not None and practice_sessions)
-            else practice_sessions
-        )
 
         practice = build_practice_features(filtered_sessions, drivers)
         # If qualifying occurred, compute actual qualifying features; otherwise return neutral features
@@ -1097,11 +1118,15 @@ class FeatureEngineer:
         )
 
         # Capability 4: Race Control Probabilities
-        rc_feats = build_race_control_features(
-            circuit_key=canonical_key,
-            drivers=drivers,
-            circuit_type=resolved_profile.circuit_type,
-            track_profile=resolved_profile,
+        rc_feats = (
+            build_race_control_features(
+                circuit_key=canonical_key,
+                drivers=drivers,
+                circuit_type=resolved_profile.circuit_type,
+                track_profile=resolved_profile,
+            )
+            if self.enable_race_control
+            else pd.DataFrame(columns=["Abbreviation"])
         )
 
         # Capability 5: Weather Features

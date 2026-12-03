@@ -802,9 +802,18 @@ def collect_season_data(
     elif include_practice is False and session_mode == "full":
         session_mode = "prediction_only"
 
-    from apexgrid.utils.paths import enable_fastf1_cache, get_runtime_root
+    from apexgrid.utils.paths import enable_fastf1_cache, get_runtime_root, resolve_config_file
     root = get_runtime_root()
-    out_dir = output_dir or (root / "data" / "raw" / "season" / str(year))
+    raw_dir_rel = "data/raw"
+    settings_path = resolve_config_file("settings.json", root)
+    if settings_path.exists():
+        try:
+            raw_dir_rel = json.loads(settings_path.read_text(encoding="utf-8")).get("paths", {}).get("raw_data_dir") or raw_dir_rel
+        except (OSError, ValueError, TypeError):
+            pass
+    raw_base = Path(raw_dir_rel).expanduser()
+    raw_root = raw_base.resolve() if raw_base.is_absolute() else (root / raw_base).resolve()
+    out_dir = output_dir or (raw_root / "season" / str(year))
     out_dir.mkdir(parents=True, exist_ok=True)
     enable_fastf1_cache(root)
 
@@ -873,6 +882,23 @@ def collect_season_data(
     round_summaries = []
     standard_count = 0
     sprint_count = 0
+
+    if schedule.empty or "RoundNumber" not in schedule.columns:
+        warn_msg = f"Season schedule for {year} is empty or missing RoundNumber column."
+        logger.warning(warn_msg)
+        if verbose:
+            print(f"[WARNING] {warn_msg}\n")
+        return {
+            "year": year,
+            "rounds_discovered": [],
+            "standard_count": 0,
+            "sprint_count": 0,
+            "successes": [],
+            "skips": [],
+            "failures": [warn_msg],
+            "unavailable": [],
+            "round_summaries": [],
+        }
 
     for r in rounds:
         match = schedule[schedule["RoundNumber"] == r]
@@ -998,8 +1024,22 @@ def collect_grand_prix(
     event_name = event_row["EventName"]
     circuit_loc = event_row.get("Location", "")
 
-    s_dir = season_output_dir or (root / "data" / "raw" / "season" / str(year))
-    t_dir = output_dir or (root / "data" / "raw" / "tracks" / track_id.lower().strip() / str(year))
+    from apexgrid.utils.circuit_mapping import resolve_circuit_key
+    from apexgrid.utils.paths import resolve_config_file
+
+    track_key = resolve_circuit_key(track_id, root_dir=root) or str(track_id).lower().strip().replace("-", "_").replace(" ", "_")
+    raw_dir_rel = "data/raw"
+    settings_path = resolve_config_file("settings.json", root)
+    if settings_path.exists():
+        try:
+            raw_dir_rel = json.loads(settings_path.read_text(encoding="utf-8")).get("paths", {}).get("raw_data_dir") or raw_dir_rel
+        except (OSError, ValueError, TypeError):
+            pass
+    raw_base = Path(raw_dir_rel).expanduser()
+    raw_root = raw_base.resolve() if raw_base.is_absolute() else (root / raw_base).resolve()
+
+    s_dir = season_output_dir or (raw_root / "season" / str(year))
+    t_dir = output_dir or (raw_root / "tracks" / track_key / str(year))
     s_dir.mkdir(parents=True, exist_ok=True)
     t_dir.mkdir(parents=True, exist_ok=True)
     format_info = detect_event_format_and_sessions(

@@ -94,26 +94,27 @@ class DataValidator:
                     )
 
         # 2. Training dataset cannot contain target round or future rounds
-        if "Round" in training_df.columns:
-            training_rounds = training_df["Round"].dropna().unique()
-            if target_round in training_rounds:
-                violations.append(f"LEAKAGE: Target Round {target_round} found in training dataset.")
-            future_rounds = [r for r in training_rounds if r > target_round]
-            if future_rounds:
-                violations.append(f"LEAKAGE: Future rounds {future_rounds} found in training dataset.")
+        if training_df is not None and not training_df.empty:
+            if "Round" in training_df.columns:
+                training_rounds = training_df["Round"].dropna().unique()
+                if target_round in training_rounds:
+                    violations.append(f"LEAKAGE: Target Round {target_round} found in training dataset.")
+                future_rounds = [r for r in training_rounds if r > target_round]
+                if future_rounds:
+                    violations.append(f"LEAKAGE: Future rounds {future_rounds} found in training dataset.")
 
-        # 3. Rolling history cannot exceed prior rounds
-        if "Round" in training_df.columns and "races_completed" in training_df.columns:
-            invalid = training_df[training_df["races_completed"] > training_df["Round"] - 1]
-            if not invalid.empty:
-                violations.append(
-                    f"LEAKAGE: {len(invalid)} rows have races_completed exceeding prior completed rounds."
-                )
+            # 3. Rolling history cannot exceed prior rounds
+            if "Round" in training_df.columns and "races_completed" in training_df.columns:
+                invalid = training_df[training_df["races_completed"] > training_df["Round"] - 1]
+                if not invalid.empty:
+                    violations.append(
+                        f"LEAKAGE: {len(invalid)} rows have races_completed exceeding prior completed rounds."
+                    )
 
         return {
             "is_clean": len(violations) == 0,
             "violations": violations,
-            "training_samples": len(training_df),
+            "training_samples": len(training_df) if training_df is not None else 0,
             "target_drivers": len(target_df),
         }
 

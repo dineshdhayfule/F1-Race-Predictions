@@ -845,6 +845,8 @@ class DataLoader:
 
         if round_num is None:
             round_num = self._resolve_round_number(track_id, year)
+        if round_num is None:
+            raise ValueError(f"Could not resolve round number for track '{track_id}' in {year}.")
 
         if expected_grid_size is None or expected_grid_size <= 0:
             expected_grid_size = RosterResolver.get_expected_grid_size(year, round_num)

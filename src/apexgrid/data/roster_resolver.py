@@ -425,7 +425,10 @@ class RosterResolver:
         all_prior = filter_competing_drivers(all_prior)
         all_prior = _ensure_team_name(all_prior)
 
-        active_teams = [t for t in all_prior["TeamName"].dropna().unique() if t not in ["Unknown", "nan", ""]]
+        if all_prior.empty or "TeamName" not in all_prior.columns:
+            active_teams = []
+        else:
+            active_teams = [t for t in all_prior["TeamName"].dropna().unique() if t not in ["Unknown", "nan", ""]]
 
         # For each team, ensure exactly 2 drivers are resolved
         team_slots: Dict[str, List[str]] = {t: [] for t in active_teams}
@@ -449,8 +452,11 @@ class RosterResolver:
                     break
 
                 # Check qualifying first (preserves drivers who suffered race DNS like Hirakawa in Round 19)
-                if not prior_qualis.empty and "Round" in prior_qualis.columns:
-                    q_round = prior_qualis[(prior_qualis["Round"] == r) & (prior_qualis["TeamName"] == team)]
+                if not prior_qualis.empty:
+                    if "Round" in prior_qualis.columns:
+                        q_round = prior_qualis[(prior_qualis["Round"] == r) & (prior_qualis["TeamName"] == team)]
+                    else:
+                        q_round = prior_qualis[prior_qualis["TeamName"] == team]
                     for _, qrow in q_round.iterrows():
                         abbr = normalize_driver_code(str(qrow.get("Abbreviation", qrow.get("Driver", ""))))
                         if abbr and not is_course_vehicle(abbr) and abbr not in team_slots[team]:
@@ -470,8 +476,11 @@ class RosterResolver:
                                 break
 
                 # Then check race
-                if len(team_slots[team]) < 2 and not prior_races.empty and "Round" in prior_races.columns:
-                    r_round = prior_races[(prior_races["Round"] == r) & (prior_races["TeamName"] == team)]
+                if len(team_slots[team]) < 2 and not prior_races.empty:
+                    if "Round" in prior_races.columns:
+                        r_round = prior_races[(prior_races["Round"] == r) & (prior_races["TeamName"] == team)]
+                    else:
+                        r_round = prior_races[prior_races["TeamName"] == team]
                     for _, rrow in r_round.iterrows():
                         abbr = normalize_driver_code(str(rrow.get("Abbreviation", rrow.get("Driver", ""))))
                         if abbr and not is_course_vehicle(abbr) and abbr not in team_slots[team]:

@@ -13,6 +13,7 @@ Enforces:
 - In-memory processing with zero filesystem persistence.
 """
 
+import math
 from typing import Optional, List, Dict, Any
 
 from apexgrid.historical.api_client import HistoricalAPIClient
@@ -208,6 +209,8 @@ class HistoricalClassificationService:
             # Points (preserve float precision for 8.14, 1.5, 0.5)
             try:
                 points_val = float(item.get("points", 0.0))
+                if not math.isfinite(points_val):
+                    points_val = 0.0
             except (ValueError, TypeError):
                 points_val = 0.0
 

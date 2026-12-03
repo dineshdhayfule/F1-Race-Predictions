@@ -63,7 +63,12 @@ class PostRaceEvaluator:
             mae_exp = np.nan
 
         if not classified.empty:
-            mae_pred = float(np.mean(np.abs(classified["PredictedPosition"] - classified["NumericFinish"])))
+            pred_pos_vals = pd.to_numeric(classified["PredictedPosition"], errors="coerce")
+            valid_pred = classified[np.isfinite(pred_pos_vals)].copy()
+            if not valid_pred.empty:
+                mae_pred = float(np.mean(np.abs(pred_pos_vals.loc[valid_pred.index] - valid_pred["NumericFinish"])))
+            else:
+                mae_pred = np.nan
             if (
                 len(valid_expected) >= 2
                 and valid_expected["ExpectedFinish"].nunique() >= 2

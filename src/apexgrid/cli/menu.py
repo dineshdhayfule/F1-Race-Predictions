@@ -187,11 +187,6 @@ class InteractiveMenu:
     # =========================================================================
     # OPTION 1: PREDICT A RACE (Guided Workflow)
     # =========================================================================
-    def _get_supported_seasons(self, workflow: str = "prediction") -> List[int]:
-        """Discovers verified and available championship seasons from disk."""
-        discovery = SeasonDiscovery(root_dir=self.root_dir)
-        return discovery.discover_seasons(workflow=workflow)
-
     def _get_default_circuit_for_season(self, year: int) -> Tuple[Optional[str], Optional[int]]:
         """
         Calculates the dynamic default circuit for a season:
@@ -1423,12 +1418,6 @@ class InteractiveMenu:
                 return int(round(float(num)))
             return None
 
-        def _fmt_delta(pred_v: Optional[int], act_v: Optional[int]) -> str:
-            if pred_v is None or act_v is None:
-                return "-"
-            diff = act_v - pred_v
-            return "0" if diff == 0 else f"{diff:+d}"
-
         track_name = results.get("track_name", results.get("track_key", ""))
         year = results.get("year", "")
         stage = str(results.get("stage", "")).upper()
@@ -1873,6 +1862,10 @@ class InteractiveMenu:
         track_info = self.tracks_cfg.get(t_key, {})
         pipeline = self._get_pipeline()
         r_num = event.round_number
+        if r_num <= 1:
+            print_warning(f"Data integrity audit requires at least 1 prior completed round (target is Round {r_num}).")
+            prompt_str("Press [Enter] to return", allow_empty=True)
+            return
         train_rounds = list(range(1, r_num))
 
         races_df, qualis_df = pipeline.data_loader.load_season_rounds(active_year, train_rounds)
@@ -1880,11 +1873,11 @@ class InteractiveMenu:
         weekend_sessions = pipeline.data_loader.load_weekend_sessions(
             t_key, active_year, stage="after_qualifying", round_num=r_num
         )
-        target_q = pipeline.data_loader.load_target_qualifying(t_key, active_year)
+        target_q = pipeline.data_loader.load_target_qualifying(t_key, active_year, round_num=r_num)
 
         if target_q is None:
             print_warning(f"Qualifying data for {t_key.title()} not found. Generating provisional...")
-            meta = pipeline.predict_qualifying(t_key, active_year)
+            meta = pipeline.predict_qualifying(t_key, active_year, stage="after_fp3", round_num=r_num)
             target_q = meta["predictions"][["Abbreviation", "TeamName", "PredictedPosition"]].copy()
             target_q.rename(columns={"PredictedPosition": "Position"}, inplace=True)
 
@@ -2627,8 +2620,8 @@ class InteractiveMenu:
             rows.append([r, name, c_type, km, sprint, k])
 
         print_table(["Round", "Grand Prix", "Type", "Length", "Sprint", "Key"], rows)
-        tracks_cfg_path = resolve_config_file("tracks.json")
-        model_cfg_path = resolve_config_file("model_config.json")
+        tracks_cfg_path = resolve_config_file("tracks.json", self.root_dir)
+        model_cfg_path = resolve_config_file("model_config.json", self.root_dir)
         print(f"{Colors.DIM}Note: Configuration is read-only. Settings live in {tracks_cfg_path} and {model_cfg_path}.{Colors.RESET}\n")
         prompt_str("Press [Enter] to return to Main Menu", allow_empty=True)
 
@@ -2842,7 +2835,6 @@ class InteractiveMenu:
                 print_error(f"Invalid year '{year_str}'. Enter a 4-digit year or 'all'.")
 
         # Historical protection opt-in
-        include_historical = False
         print(f"\n{Colors.DIM}Notice: Historical training datasets (prior to {active_year}) are protected by default.{Colors.RESET}")
         include_historical = prompt_confirm("Include historical training data in deletion?", default=False)
 

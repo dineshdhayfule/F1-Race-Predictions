@@ -168,11 +168,11 @@ class SeasonDiscovery:
                     "valid_files": len(valid_files),
                     "error_reason": f"Season {year} is prior to FastF1 detailed coverage ({FASTF1_MIN_YEAR}). Results-only data is not usable for telemetry-based prediction.",
                 }
-            usable = len(verified_rounds) >= 1
-            error_reason = None if usable else "Prediction workflow with historical form requires at least 1 completed round; active weekend telemetry mode remains usable."
+            usable = True
+            error_reason = None
         else:
-            usable = len(verified_rounds) >= 1
-            error_reason = None if usable else "At least 1 completed round is required."
+            usable = True
+            error_reason = None
 
         return {
             "year": year,

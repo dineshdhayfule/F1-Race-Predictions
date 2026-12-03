@@ -93,6 +93,11 @@ def test_explicit_hybrid_mode_normalizes_configured_weights_and_requires_models(
     )
     assert scores.tolist() == [17.5]
 
+    _, custom_scores = predictor.predict_deterministic(
+        target, imputer, rf, xgb_model, rf_weight=0.70, xgb_weight=0.30, model_mode="hybrid"
+    )
+    assert np.allclose(custom_scores, [13.0])
+
     with pytest.raises(ValueError, match="rf_model is None"):
         predictor.predict_deterministic(
             target, imputer, None, xgb_model, model_mode="rf"

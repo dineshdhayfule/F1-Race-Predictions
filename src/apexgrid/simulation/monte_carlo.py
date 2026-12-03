@@ -249,9 +249,26 @@ class MonteCarloSimulator:
             active_result = pd.DataFrame()
         else:
             # Extract circuit event probabilities for race control
-            p_sc = float(active_df["p_safety_car"].iloc[0]) if "p_safety_car" in active_df.columns and pd.notna(active_df["p_safety_car"].iloc[0]) else 0.50
-            p_vsc = float(active_df["p_vsc"].iloc[0]) if "p_vsc" in active_df.columns and pd.notna(active_df["p_vsc"].iloc[0]) else 0.40
-            p_rf = float(active_df["p_red_flag"].iloc[0]) if "p_red_flag" in active_df.columns and pd.notna(active_df["p_red_flag"].iloc[0]) else 0.15
+            rc_defaults = (
+                self.race_control_model.get_circuit_event_probabilities(circuit_key)
+                if circuit_key
+                else {}
+            )
+            p_sc = (
+                float(active_df["p_safety_car"].iloc[0])
+                if "p_safety_car" in active_df.columns and pd.notna(active_df["p_safety_car"].iloc[0])
+                else float(rc_defaults.get("p_safety_car", 0.50))
+            )
+            p_vsc = (
+                float(active_df["p_vsc"].iloc[0])
+                if "p_vsc" in active_df.columns and pd.notna(active_df["p_vsc"].iloc[0])
+                else float(rc_defaults.get("p_vsc", 0.40))
+            )
+            p_rf = (
+                float(active_df["p_red_flag"].iloc[0])
+                if "p_red_flag" in active_df.columns and pd.notna(active_df["p_red_flag"].iloc[0])
+                else float(rc_defaults.get("p_red_flag", 0.15))
+            )
 
             # Extract rain probability
             rain_prob = float(active_df["rain_probability"].iloc[0]) if "rain_probability" in active_df.columns and pd.notna(active_df["rain_probability"].iloc[0]) else 0.15
@@ -371,8 +388,8 @@ class MonteCarloSimulator:
                 "MedianFinish": int(np.median(finishes)),
                 "WinProbability": round(float(np.mean((finishes == 1) & (~dnf_matrix[:, idx])) * 100), 2),
                 "Top3Probability": round(float(np.mean((finishes <= 3) & (~dnf_matrix[:, idx])) * 100), 2),
-                "Top5Probability": round(float(np.mean(finishes <= 5) * 100), 2),
-                "PointsProbability": round(float(np.mean(finishes <= 10) * 100), 2),
+                "Top5Probability": round(float(np.mean((finishes <= 5) & (~dnf_matrix[:, idx])) * 100), 2),
+                "PointsProbability": round(float(np.mean((finishes <= 10) & (~dnf_matrix[:, idx])) * 100), 2),
                 "DNFProbability": round(float(dnf_counts[idx] / num_sims * 100), 2),
 
                 "P5": int(np.percentile(finishes, 5)),

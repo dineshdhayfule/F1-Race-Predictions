@@ -134,6 +134,8 @@ class CircuitAnalyticsService:
         completed_races_count = 0
 
         for race in races_raw:
+            if not isinstance(race, dict):
+                continue
             try:
                 y = int(race.get("season", 0))
                 rnd = int(race.get("round", 0))

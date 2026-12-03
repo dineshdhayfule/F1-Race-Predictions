@@ -104,7 +104,7 @@ class HistoricalStatsMenu:
                     console.print("  [bold white]8.[/] Constructor & Engine Dominance Analytics")
                     console.print("  [bold white]9.[/] All-Time Records, Streaks & Milestones")
                     console.print(" [bold white]10.[/] Historical Reliability & Retirement Stats")
-                    console.print(" [bold white]11.[/] F1 Eras & Regulation Comparison (1950–{get_active_season()})")
+                    console.print(f" [bold white]11.[/] F1 Eras & Regulation Comparison (1950–{get_active_season()})")
                     console.print("\n  [bold red]0.[/] Return to Main Menu\n")
                 else:
                     print(f"{Colors.BOLD}{title_str}{Colors.RESET}\n")
@@ -121,7 +121,7 @@ class HistoricalStatsMenu:
                     print("  8. Constructor & Engine Dominance Analytics")
                     print("  9. All-Time Records, Streaks & Milestones")
                     print(" 10. Historical Reliability & Retirement Stats")
-                    print(" 11. F1 Eras & Regulation Comparison (1950–{get_active_season()})")
+                    print(f" 11. F1 Eras & Regulation Comparison (1950–{get_active_season()})")
                     print(f"\n  {Colors.RED}0.{Colors.RESET} Return to Main Menu\n")
 
                 choice = prompt_choice(
@@ -826,7 +826,7 @@ class HistoricalStatsMenu:
     def view_constructor_dominance(self) -> None:
         """Guided workflow for constructor and engine dominance analytics."""
         while True:
-            print_header("Constructor & Engine Dominance", "All-Time Constructor Supremacy & Win Rates (1950–{get_active_season()})")
+            print_header("Constructor & Engine Dominance", f"All-Time Constructor Supremacy & Win Rates (1950–{get_active_season()})")
             print("  1. All-Time Constructor Leaderboard (Championships, Wins, Poles, 1-2s)")
             print("  2. Highest Win-Rate Seasons in F1 History (Dominant Cars & Seasons)")
             print("  3. All-Time 1-2 Finish Rankings")
@@ -900,7 +900,7 @@ class HistoricalStatsMenu:
     def view_all_time_records(self) -> None:
         """Guided workflow for all-time driver records, streaks, and milestones."""
         while True:
-            print_header("All-Time Records & Milestones", "Poles, Wins, Podiums, Streaks & Age Records (1950–{get_active_season()})")
+            print_header("All-Time Records & Milestones", f"Poles, Wins, Podiums, Streaks & Age Records (1950–{get_active_season()})")
             print("  1. All-Time Grand Prix Wins (Top 20)")
             print("  2. All-Time Pole Positions (Top 20)")
             print("  3. All-Time Podiums (Top 15)")
@@ -1032,7 +1032,7 @@ class HistoricalStatsMenu:
     # =========================================================================
     def view_era_comparisons(self) -> None:
         """Guided workflow for regulatory and technical era comparisons."""
-        print_header("F1 Eras & Regulation Comparisons (1950–{get_active_season()})", "Technical Architecture & Macro-Metrics Across 8 Eras")
+        print_header(f"F1 Eras & Regulation Comparisons (1950–{get_active_season()})", "Technical Architecture & Macro-Metrics Across 8 Eras")
         eras = self.era_service.get_era_overview()
 
         headers = ["Era", "Period", "Avg Races/Yr", "Avg Grid", "Finish Rate %", "Winners/Yr", "Teams/Yr"]

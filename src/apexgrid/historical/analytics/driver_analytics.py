@@ -6,6 +6,7 @@ Fetch-only: Computations are performed in memory; zero disk persistence.
 Strictly relies on provider-supplied data; never invents missing finishes or pole positions.
 """
 
+import math
 from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
 
@@ -185,7 +186,9 @@ class DriverAnalyticsService:
 
                 # Points (preserving float precision for 8.14, 1.5, 0.5)
                 try:
-                    total_points += float(res.get("points", 0.0))
+                    pts = float(res.get("points", 0.0))
+                    if math.isfinite(pts):
+                        total_points += pts
                 except (ValueError, TypeError):
                     pass
 
@@ -245,7 +248,8 @@ class DriverAnalyticsService:
             s_constructor = "Unknown"
 
             for r in s_results:
-                c_info = r.get("Constructor", {})
+                c_info = r.get("Constructor")
+                c_info = c_info if isinstance(c_info, dict) else {}
                 if c_info.get("name"):
                     s_constructor = c_info["name"]
 
@@ -301,7 +305,9 @@ class DriverAnalyticsService:
                         s_dnfs += 1
 
                 try:
-                    s_points += float(r.get("points", 0.0))
+                    pts = float(r.get("points", 0.0))
+                    if math.isfinite(pts):
+                        s_points += pts
                 except (ValueError, TypeError):
                     pass
 

@@ -202,7 +202,7 @@ def test_cancelled_year_prompts_stop_collectors_and_deletions(tmp_path, monkeypa
         lambda *args, **kwargs: pytest.fail("cancelled year must not run full season collector"),
     )
     monkeypatch.setattr(
-        "apexgrid.data.collect_track.collect_track_data",
+        "apexgrid.data.collect_season.collect_grand_prix",
         lambda *args, **kwargs: pytest.fail("cancelled year must not run track collector"),
     )
     monkeypatch.setattr(
@@ -497,7 +497,7 @@ def test_evaluate_accepts_circuit_alias():
         patch("apexgrid.data.data_loader.DataLoader.load_season_rounds", side_effect=RuntimeError("STOP_AFTER_LOOKUP")),
     ):
         result = runner.invoke(app, ["evaluate", "-t", "cota", "-y", "2026", "-r", "5"])
-        assert "Track 'cota' not found" not in result.output
+        assert "is not present in the" not in result.output
         assert "STOP_AFTER_LOOKUP" in result.output
 
 

@@ -349,17 +349,42 @@ class QualifyingPredictor:
             else:
                 oof_teams.extend([""] * len(te))
 
-        w_rf, w_xgb, w_ridge = 0.40, 0.30, 0.30
-        selected_model_name = "Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)"
+        promoted = self.model_config.get("model_selection", {}).get("promoted_ensemble", {})
+        p_rf = float(promoted.get("rf_weight", 0.40))
+        p_xgb = float(promoted.get("xgb_weight", 0.30))
+        p_ridge = float(promoted.get("ridge_weight", 0.30))
+        p_tot = p_rf + p_xgb + p_ridge
+        if p_tot > 0:
+            p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
+        else:
+            p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
+        default_ens_label = (
+            f"Validated Multi-Model Qualifying Ensemble ({p_rf * 100:.0f}% RF / {p_xgb * 100:.0f}% XGB / {p_ridge * 100:.0f}% Ridge)"
+        )
+
+        mode_clean = str(model or "ensemble").lower().strip()
+        if mode_clean == "rf":
+            w_rf, w_xgb, w_ridge = 1.0, 0.0, 0.0
+            selected_model_name = "100% RF"
+        elif mode_clean == "xgb":
+            w_rf, w_xgb, w_ridge = 0.0, 1.0, 0.0
+            selected_model_name = "100% XGB"
+        elif mode_clean == "ridge":
+            w_rf, w_xgb, w_ridge = 0.0, 0.0, 1.0
+            selected_model_name = "100% Ridge"
+        else:
+            w_rf, w_xgb, w_ridge = p_rf, p_xgb, p_ridge
+            selected_model_name = default_ens_label
+
         team_residuals: Dict[str, np.ndarray] = {}
         if valid_folds > 0 and len(actuals) > 0:
             actuals_arr = np.array(actuals)
             rf_arr = np.array(rf_res)
             xgb_arr = np.array(xgb_res)
             ridge_arr = np.array(ridge_res)
-            if str(model or "ensemble").lower().strip() == "auto":
+            if mode_clean == "auto":
                 candidates = [
-                    ("Validated Multi-Model Qualifying Ensemble (40% RF / 30% XGB / 30% Ridge)", 0.40, 0.30, 0.30),
+                    (default_ens_label, p_rf, p_xgb, p_ridge),
                     ("100% RF", 1.0, 0.0, 0.0),
                     ("100% XGB", 0.0, 1.0, 0.0),
                     ("100% Ridge", 0.0, 0.0, 1.0),
@@ -488,6 +513,7 @@ class QualifyingPredictor:
             sigma=sigma,
             spearman=corr,
             n_simulations=n_sims,
+            selected_model_name=selected_model_name,
         )
         logger.info(f"Saved Top 3 qualifying report to: {top3_report}")
 

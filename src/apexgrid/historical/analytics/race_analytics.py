@@ -9,6 +9,7 @@ Enforces:
 - Fetch-only: In-memory calculations; zero disk persistence.
 """
 
+import math
 from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
 import re
@@ -157,9 +158,10 @@ class RacePerformanceAnalyticsService:
                 # Points
                 try:
                     pts = float(item.get("points", 0.0))
-                    total_points += pts
-                    if pts > 0.0:
-                        points_finishes += 1
+                    if math.isfinite(pts):
+                        total_points += pts
+                        if pts > 0.0:
+                            points_finishes += 1
                 except (ValueError, TypeError):
                     pass
 

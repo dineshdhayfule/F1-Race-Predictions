@@ -189,6 +189,15 @@ class CanonicalGridRecord:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+def _is_truthy(val: Any) -> bool:
+    """Safely evaluate boolean flags without treating NaN/NA as True."""
+    if val is None or pd.isna(val):
+        return False
+    if isinstance(val, str):
+        return val.strip().lower() in {"1", "true", "yes", "y"}
+    return bool(val)
+
+
 def resolve_fia_starting_grid(
     df: pd.DataFrame,
     penalties: Optional[Union[Dict[str, Union[int, dict]], List[PenaltyRecord]]] = None,
@@ -282,11 +291,11 @@ def resolve_fia_starting_grid(
             dns_drivers.append(d)
         elif st in ["DSQ", "DISQUALIFIED"]:
             # If explicit permitted flag not set, treat as race DSQ
-            if bool(row.get("permitted_to_start", False)):
+            if _is_truthy(row.get("permitted_to_start")):
                 quali_dsq_permitted_drivers.append(d)
             else:
                 race_dsq_drivers.append(d)
-        if bool(row.get("is_pit_lane", False)) or bool(row.get("is_pit_lane_start", False)):
+        if _is_truthy(row.get("is_pit_lane")) or _is_truthy(row.get("is_pit_lane_start")):
             if d not in pit_lane_drivers:
                 pit_lane_drivers.append(d)
 
@@ -297,7 +306,7 @@ def resolve_fia_starting_grid(
                 if d not in dns_drivers:
                     dns_drivers.append(d)
             elif grid_status is StartingGridStatus.DSQ:
-                if bool(row.get("permitted_to_start", False)):
+                if _is_truthy(row.get("permitted_to_start")):
                     if d not in quali_dsq_permitted_drivers:
                         quali_dsq_permitted_drivers.append(d)
                 elif d not in race_dsq_drivers:

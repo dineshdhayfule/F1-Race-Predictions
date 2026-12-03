@@ -85,7 +85,7 @@ def is_course_vehicle(item) -> bool:
         abbr = str(item.get("Abbreviation", "")).strip().upper()
         bcast = str(item.get("BroadcastName", "")).strip().upper()
         full = str(item.get("FullName", "")).strip().upper()
-        team = item.get("TeamName")
+        team = item.get("TeamName") if "TeamName" in item else item.get("Team")
         num = item.get("DriverNumber")
 
         if is_course_vehicle(abbr):

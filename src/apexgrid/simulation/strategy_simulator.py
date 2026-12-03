@@ -175,30 +175,32 @@ class PitStrategySimulator:
             inter_deg = self.compounds.get("INTERMEDIATE", {}).get("base_deg_rate_sec_per_lap", 0.055)
             # 1-Stop Intermediate -> Intermediate
             split_ii = int(round(total_laps * 0.50))
-            t1 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", split_ii, 1, total_laps, inter_deg)
-            t2 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", total_laps - split_ii, split_ii + 1, total_laps, inter_deg)
-            candidates.append({
-                "strategy_name": f"1-Stop (Inter-Inter, Lap {split_ii})",
-                "stop_count": 1,
-                "pit_laps": [split_ii],
-                "compounds": ["INTERMEDIATE", "INTERMEDIATE"],
-                "total_time_seconds": round(t1 + t2 + pit_loss, 2),
-                "is_valid_regulation": True,
-            })
+            if split_ii > 0 and (total_laps - split_ii) > 0:
+                t1 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", split_ii, 1, total_laps, inter_deg)
+                t2 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", total_laps - split_ii, split_ii + 1, total_laps, inter_deg)
+                candidates.append({
+                    "strategy_name": f"1-Stop (Inter-Inter, Lap {split_ii})",
+                    "stop_count": 1,
+                    "pit_laps": [split_ii],
+                    "compounds": ["INTERMEDIATE", "INTERMEDIATE"],
+                    "total_time_seconds": round(t1 + t2 + pit_loss, 2),
+                    "is_valid_regulation": True,
+                })
             # 2-Stop Intermediate -> Intermediate -> Intermediate
             p1 = int(round(total_laps * 0.33))
             p2 = int(round(total_laps * 0.67))
-            t1 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", p1, 1, total_laps, inter_deg)
-            t2 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", p2 - p1, p1 + 1, total_laps, inter_deg)
-            t3 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", total_laps - p2, p2 + 1, total_laps, inter_deg)
-            candidates.append({
-                "strategy_name": f"2-Stop (Inter-Inter-Inter, Laps {p1}, {p2})",
-                "stop_count": 2,
-                "pit_laps": [p1, p2],
-                "compounds": ["INTERMEDIATE", "INTERMEDIATE", "INTERMEDIATE"],
-                "total_time_seconds": round(t1 + t2 + t3 + 2 * pit_loss, 2),
-                "is_valid_regulation": True,
-            })
+            if p1 > 0 and (p2 - p1) > 0 and (total_laps - p2) > 0:
+                t1 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", p1, 1, total_laps, inter_deg)
+                t2 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", p2 - p1, p1 + 1, total_laps, inter_deg)
+                t3 = self.calculate_stint_time(base_lap_pace, "INTERMEDIATE", total_laps - p2, p2 + 1, total_laps, inter_deg)
+                candidates.append({
+                    "strategy_name": f"2-Stop (Inter-Inter-Inter, Laps {p1}, {p2})",
+                    "stop_count": 2,
+                    "pit_laps": [p1, p2],
+                    "compounds": ["INTERMEDIATE", "INTERMEDIATE", "INTERMEDIATE"],
+                    "total_time_seconds": round(t1 + t2 + t3 + 2 * pit_loss, 2),
+                    "is_valid_regulation": True,
+                })
             candidates.sort(key=lambda x: x["total_time_seconds"])
             return candidates
 
