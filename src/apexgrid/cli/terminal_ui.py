@@ -646,8 +646,11 @@ def paginate_text(text: str, page_size: Optional[int] = None) -> None:
     print()
 
 
+_PROB_SUB_BLOCKS = ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
+
+
 def render_probability_bar(pct: float, width: int = 10) -> str:
-    """Renders a visual probability bar string e.g. [██████░░░░] 60.0%."""
+    """Renders a sub-block precision probability bar e.g. █▊░░░░░░░░  17.0%."""
     if pct < 0.0:
         pct = 0.0
     if pct > 100.0:
@@ -660,9 +663,16 @@ def render_probability_bar(pct: float, width: int = 10) -> str:
         elif tw < 75:
             width = 6
 
-    filled = int(round((pct / 100.0) * width))
-    empty = max(0, width - filled)
-    bar = "█" * filled + "░" * empty
+    total_eighths = int(round((pct / 100.0) * width * 8))
+    if pct > 0.0 and total_eighths == 0:
+        total_eighths = 1
+    total_eighths = min(width * 8, max(0, total_eighths))
+
+    full_cells = total_eighths // 8
+    rem_eighths = total_eighths % 8
+    partial = _PROB_SUB_BLOCKS[rem_eighths] if rem_eighths > 0 and full_cells < width else ""
+    empty_cells = max(0, width - full_cells - (1 if partial else 0))
+    bar = ("█" * full_cells) + partial + ("░" * empty_cells)
 
     if HAS_RICH and _supports_color():
         if pct >= 50.0:

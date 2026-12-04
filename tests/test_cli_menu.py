@@ -556,3 +556,64 @@ def test_post_prediction_actions_shows_model_comparison_when_csv_exists(tmp_path
     }
     menu._handle_post_prediction_actions(results)
     menu._show_model_comparison.assert_called_once()
+
+
+def test_validate_command_unmocked_multi_round_integration(tmp_path, monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
+
+    season_dir = tmp_path / "data" / "raw" / "season" / "2025"
+    season_dir.mkdir(parents=True, exist_ok=True)
+    drivers = [(f"D{i:02d}", f"Team_{i // 2}") for i in range(1, 21)]
+    for rnd in (1, 2):
+        pd.DataFrame([
+            {
+                "Round": rnd,
+                "Year": 2025,
+                "Abbreviation": drv,
+                "TeamName": team,
+                "Position": idx,
+                "GridPosition": idx,
+                "Status": "Finished",
+                "Points": 26 - idx * 4,
+                "Race": "Bahrain Grand Prix",
+            }
+            for idx, (drv, team) in enumerate(drivers, start=1)
+        ]).to_csv(season_dir / f"2025_round_{rnd}_race.csv", index=False)
+        pd.DataFrame([
+            {"Round": rnd, "Abbreviation": drv, "TeamName": team, "Position": idx, "Q1": f"1:30.{idx}00"}
+            for idx, (drv, team) in enumerate(drivers, start=1)
+        ]).to_csv(season_dir / f"2025_round_{rnd}_qualifying.csv", index=False)
+        pd.DataFrame([
+            {"Abbreviation": drv, "TeamName": team, "LapNumber": 5, "LapTimeSeconds": 82.0 + idx * 0.2}
+            for idx, (drv, team) in enumerate(drivers, start=1)
+        ]).to_csv(season_dir / f"2025_round_{rnd}_fp1.csv", index=False)
+
+    pd.DataFrame([
+        {"Abbreviation": drv, "TeamName": team, "Position": idx, "Q1": f"1:30.{idx}00"}
+        for idx, (drv, team) in enumerate(drivers, start=1)
+    ]).to_csv(season_dir / "2025_round_3_qualifying.csv", index=False)
+
+    real_pipeline = RacePredictionPipeline(root_dir=tmp_path)
+    monkeypatch.setattr(
+        "apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline",
+        lambda root_dir: real_pipeline,
+    )
+    events = [
+        SimpleNamespace(round_number=1, circuit_key="bahrain", event_name="Bahrain Grand Prix", is_sprint=False),
+        SimpleNamespace(round_number=2, circuit_key="bahrain", event_name="Bahrain Grand Prix", is_sprint=False),
+        SimpleNamespace(round_number=3, circuit_key="bahrain", event_name="Bahrain Grand Prix", is_sprint=False),
+    ]
+    monkeypatch.setattr(
+        "apexgrid.data.calendar_service.CalendarService",
+        lambda root_dir: SimpleNamespace(
+            get_event_by_circuit=lambda year, key: events[2],
+            get_event_by_round=lambda year, round_number: events[round_number - 1] if 1 <= round_number <= 3 else None,
+            get_season_schedule=lambda year: events,
+        ),
+    )
+
+    result = runner.invoke(app, ["validate", "--track", "bahrain", "--year", "2025", "--stage", "after_qualifying"])
+    assert result.exit_code == 0, result.output
+    assert "PASSED" in result.output

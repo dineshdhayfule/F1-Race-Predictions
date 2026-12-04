@@ -62,13 +62,11 @@ def print_error(message: str, exc: Optional[Exception] = None, debug: bool = Fal
 
 
 def render_probability_bar(prob_pct: float, width: int = 10) -> str:
-    """Renders visual horizontal ASCII probability bar."""
+    """Renders visual horizontal probability bar with sub-block precision."""
     if pd.isna(prob_pct):
         return "N/A"
-    pct = max(0.0, min(100.0, float(prob_pct or 0.0)))
-    filled = int(round((pct / 100.0) * width))
-    bar = "█" * filled + "░" * (width - filled)
-    return f"{bar} {pct:4.1f}%"
+    from apexgrid.cli.terminal_ui import render_probability_bar as _render_ui_bar
+    return _render_ui_bar(float(prob_pct or 0.0), width=width)
 
 
 # ==============================================================================
@@ -296,16 +294,22 @@ def cmd_predict(
     console.print(Panel(meta_text, title=f"[bold {APEX_RED}]PREDICTION RESULTS[/]", border_style=APEX_RED))
 
     # Results Table
-    table = Table(title=f"Grand Prix Predicted Classification (Top {top})", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
+    table = Table(
+        title=f"Grand Prix Predicted Classification (Top {top})",
+        caption="Ordered by ExpFinish (ties: Win% -> Podium%) | ClsFin = Classified ExpFinish | Range = P10-P90",
+        border_style="dim",
+        header_style=f"bold {TITANIUM_WHITE}",
+    )
     table.add_column("Pos", justify="right", style="bold")
     table.add_column("Driver", style="bold")
     table.add_column("Team", style=MUTED_GREY)
     table.add_column("Grid", justify="right")
     table.add_column("ExpFinish", justify="right", style=TELEMETRY_CYAN)
+    table.add_column("ClsFin", justify="right", style=MUTED_GREY)
     table.add_column("Win %", justify="right")
     table.add_column("Podium %", justify="right")
     table.add_column("Points %", justify="right")
-    table.add_column("90% Range", justify="center", style=MUTED_GREY)
+    table.add_column("80% Range", justify="center", style=MUTED_GREY)
 
     for _, r in top_df.iterrows():
         raw_pos = r.get("PredictedPosition")
@@ -334,14 +338,18 @@ def cmd_predict(
 
         exp_raw = r.get("ExpectedFinish")
         exp_str = f"{exp_raw:.2f}" if pd.notna(exp_raw) else "-"
+        cls_raw = r.get("ExpFinishClassified")
+        cls_str = f"{float(cls_raw):.2f}" if pd.notna(cls_raw) else "-"
         win_val = r.get('WinProbability')
         pod_val = r.get('Top3Probability')
         pts_val = r.get('PointsProbability')
         win_str = render_probability_bar(win_val, width=6) if pd.notna(win_val) else "N/A"
         pod_str = f"{float(pod_val):.1f}%" if pd.notna(pod_val) else "N/A"
         pts_str = f"{float(pts_val):.1f}%" if pd.notna(pts_val) else "N/A"
-        p5_raw, p95_raw = r.get("P5"), r.get("P95")
-        rng_str = f"P{int(p5_raw)}-P{int(p95_raw)}" if (pd.notna(p5_raw) and pd.notna(p95_raw)) else "-"
+        p_low, p_high = r.get("P10"), r.get("P90")
+        if pd.isna(p_low) or pd.isna(p_high):
+            p_low, p_high = r.get("P5"), r.get("P95")
+        rng_str = f"P{int(p_low)}-P{int(p_high)}" if (pd.notna(p_low) and pd.notna(p_high)) else "-"
 
         table.add_row(
             f"[{pos_style}]{pos_display}[/]",
@@ -349,6 +357,7 @@ def cmd_predict(
             str(r.get("TeamName", ""))[:20],
             grid_str,
             exp_str,
+            cls_str,
             win_str,
             pod_str,
             pts_str,
@@ -426,6 +435,9 @@ def cmd_evaluate(
 
     with console.status(f"[bold {TELEMETRY_CYAN}]Evaluating models across completed {year} rounds {train_rounds}...[/]"):
         try:
+            from apexgrid.data.roster_resolver import RosterResolver
+            expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
+            pipeline.feature_engineer.expected_grid_size = expected_grid_size
             races_df, qualis_df = pipeline.data_loader.load_season_rounds(year, train_rounds)
             sessions_by_round = pipeline.data_loader.load_all_practice_sessions(year, train_rounds)
             training_features = pipeline.feature_engineer.build_training_dataset(
@@ -527,18 +539,21 @@ def cmd_validate(
 
     with console.status(f"[bold {TELEMETRY_CYAN}]Auditing anti-leakage constraints for {track.title()} {year} [{stage}]...[/]"):
         try:
+            from apexgrid.data.roster_resolver import RosterResolver
+            expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
+            pipeline.feature_engineer.expected_grid_size = expected_grid_size
             train_rounds = list(range(1, target_round))
             races_df, qualis_df = pipeline.data_loader.load_season_rounds(year, train_rounds)
             sessions_by_round = pipeline.data_loader.load_all_practice_sessions(year, train_rounds)
             weekend_sessions = pipeline.data_loader.load_weekend_sessions(
                 track_key, year, stage=stage, round_num=target_round
             )
-            quali_df = pipeline.data_loader.load_target_qualifying(track_key, year, round_num=target_round)
-            if quali_df is None or quali_df.empty:
+            target_quali_df = pipeline.data_loader.load_target_qualifying(track_key, year, round_num=target_round)
+            if target_quali_df is None or target_quali_df.empty:
                 provisional_meta = pipeline.predict_qualifying(track_key=track_key, year=year, stage=stage, round_num=target_round)
-                quali_df = provisional_meta["predictions"][["Abbreviation", "TeamName", "PredictedPosition"]].copy()
-                quali_df.rename(columns={"PredictedPosition": "Position"}, inplace=True)
-                quali_df["QualifyingPosition"] = quali_df["Position"]
+                target_quali_df = provisional_meta["predictions"][["Abbreviation", "TeamName", "PredictedPosition"]].copy()
+                target_quali_df.rename(columns={"PredictedPosition": "Position"}, inplace=True)
+                target_quali_df["QualifyingPosition"] = target_quali_df["Position"]
 
             train_feats = pipeline.feature_engineer.build_training_dataset(
                 races_df=races_df, qualis_df=qualis_df, practice_sessions_by_round=sessions_by_round, train_rounds=train_rounds, stage=stage
@@ -546,11 +561,12 @@ def cmd_validate(
             target_feats = pipeline.feature_engineer.build_target_dataset(
                 target_round=target_round,
                 track_name=track_info.get("display_name", track_key.title()),
-                quali_df=quali_df,
+                quali_df=target_quali_df,
                 practice_sessions=weekend_sessions,
                 season_races_df=races_df,
                 season_qualis_df=qualis_df,
                 stage=stage,
+                expected_grid_size=expected_grid_size,
                 track_key=track_key,
             )
             report = pipeline.data_validator.audit_leakage(

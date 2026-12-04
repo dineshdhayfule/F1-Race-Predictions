@@ -157,8 +157,10 @@ class DataLoader:
             self.processed_data_dir = provided / "processed"
         else:
             self.root_dir = provided
-            self.raw_data_dir = self.root_dir / raw_rel
-            self.processed_data_dir = self.root_dir / proc_rel
+            raw_path = Path(raw_rel).expanduser()
+            proc_path = Path(proc_rel).expanduser()
+            self.raw_data_dir = raw_path if raw_path.is_absolute() else (self.root_dir / raw_path)
+            self.processed_data_dir = proc_path if proc_path.is_absolute() else (self.root_dir / proc_path)
         self.cache_dir = get_cache_dir(self.root_dir)
         self.tracks_config = self._load_tracks_config()
 

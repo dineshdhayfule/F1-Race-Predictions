@@ -32,7 +32,9 @@ GRID_BUCKETS = {
 def get_grid_bucket(grid_pos: float) -> str:
     """Classifies starting grid into standard competitive tiers."""
     pos = int(round(float(grid_pos)))
-    if pos <= 2:
+    if pos <= 0:
+        return "backmarkers"
+    elif pos <= 2:
         return "front_row"
     elif pos <= 5:
         return "top_5"
@@ -116,6 +118,12 @@ def compute_grid_conversion_map(
     df["GridPosition"] = pd.to_numeric(df["GridPosition"], errors="coerce")
     df["Position"] = pd.to_numeric(df["Position"], errors="coerce")
     valid_df = df.dropna(subset=["GridPosition", "Position"]).copy()
+    if "Round" in valid_df.columns:
+        round_sizes = valid_df.groupby("Round")["GridPosition"].transform("count").astype(float)
+        pit_mask = valid_df["GridPosition"] <= 0
+        valid_df.loc[pit_mask, "GridPosition"] = round_sizes.loc[pit_mask]
+    else:
+        valid_df.loc[valid_df["GridPosition"] <= 0, "GridPosition"] = float(expected_grid_size)
 
     # Precompute bucket metrics
     bucket_stats: Dict[str, Dict[str, float]] = {}

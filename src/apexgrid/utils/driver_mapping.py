@@ -7,6 +7,7 @@ from typing import Optional
 import pandas as pd
 
 
+# Active-era and historical driver catalog (numbers are active-era defaults and may collide across eras)
 DRIVER_CATALOG = {
     "VER": {"full_name": "Max Verstappen", "number": 3, "default_team": "Red Bull Racing"},
     "HAM": {"full_name": "Lewis Hamilton", "number": 44, "default_team": "Ferrari"},

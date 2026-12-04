@@ -6,6 +6,7 @@ Zero forward leakage: target round race data is never included in form statistic
 """
 
 from typing import Dict, Any, Tuple, Optional
+import re
 import numpy as np
 import pandas as pd
 
@@ -30,7 +31,7 @@ def classify_race_status(status: Any) -> str:
     t_lower = text.lower()
 
     # Finished / running statuses (e.g. 'Finished', '+1 Lap', '+2 Laps', 'Lapped')
-    if t_lower == "finished" or "lap" in t_lower:
+    if t_lower == "finished" or t_lower == "lapped" or bool(re.fullmatch(r"\+\d+\s*laps?", t_lower)):
         return "FINISHED"
 
     # DNS / Withdrew
@@ -203,7 +204,9 @@ def compute_season_driver_stats(
                 finishes.append(float(pos_val))
             elif has_status and classify_race_status(row.get("Status")) in {"RETIRED", "NC", "DSQ"}:
                 finishes.append(float(default_pos * 1.5))
-        grids = pd.to_numeric(grp["GridPosition"], errors="coerce").dropna().tolist()
+        grid_series = pd.to_numeric(grp["GridPosition"], errors="coerce")
+        grid_series = grid_series.where(grid_series.isna() | (grid_series > 0), float(default_pos * 1.5))
+        grids = grid_series.dropna().tolist()
         points = (
             pd.to_numeric(grp["Points"], errors="coerce").fillna(0).tolist()
             if "Points" in grp.columns
@@ -344,7 +347,7 @@ def build_season_form(
                     "team_avg_finish": float(np.mean(finishes)) if finishes else default_pos,
                     "team_finish_ewma": float(ewma(round_means, alpha=alpha)) if round_means else default_pos,
                     "team_points": float(sum(points)),
-                    "team_points_rate": float(sum(points) / max(rounds * 2, 1)),
+                    "team_points_rate": float(sum(points) / max(len(grp), 1)),
                 }
 
     return driver_stats, team_stats

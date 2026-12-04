@@ -495,9 +495,11 @@ def validate_and_format_practice_laps(
         "Stint", "Compound", "TyreLife", "Team", "Deleted"
     ]
     available = [c for c in keep_cols if c in laps.columns]
+    from apexgrid.utils.driver_mapping import normalize_driver
     practice_df = laps[available].copy()
     if "Driver" in practice_df.columns and "Abbreviation" not in practice_df.columns:
         practice_df["Abbreviation"] = practice_df["Driver"]
+    practice_df = normalize_driver(practice_df)
     if "LapTimeSeconds" not in practice_df.columns:
         practice_df["LapTimeSeconds"] = np.nan
 

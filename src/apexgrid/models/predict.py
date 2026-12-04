@@ -16,6 +16,16 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("model_predict")
 
 
+STAGE_GRID_DISCOUNTS: Dict[str, float] = {
+    "pre_fp1": 0.40,
+    "after_fp1": 0.45,
+    "after_fp2": 0.50,
+    "after_fp3": 0.60,
+    "after_sprint_qualifying": 0.55,
+    "after_sprint_race": 0.65,
+}
+
+
 class Predictor:
     """Generates deterministic finishing predictions for target race."""
 
@@ -41,7 +51,10 @@ class Predictor:
         self,
         circuit_type: Optional[str] = None,
         custom_grid_weight: Optional[float] = None,
-        custom_ml_weight: Optional[float] = None
+        custom_ml_weight: Optional[float] = None,
+        stage: Optional[str] = None,
+        overtaking_ease: Optional[float] = None,
+        is_provisional: bool = False,
     ) -> Tuple[float, float]:
         """
         Resolves ML and starting-grid blending weights.
@@ -50,13 +63,29 @@ class Predictor:
         if custom_grid_weight is not None and custom_ml_weight is not None:
             return float(custom_ml_weight), float(custom_grid_weight)
 
+        base_ml_w, base_grid_w = float(self.ml_weight), float(self.grid_weight)
         if self.circuit_aware and circuit_type:
             c_key = str(circuit_type).lower().strip()
             if c_key in self.circuit_weights:
                 cw = self.circuit_weights[c_key]
-                return float(cw.get("ml_weight", self.ml_weight)), float(cw.get("grid_weight", self.grid_weight))
+                base_ml_w = float(cw.get("ml_weight", self.ml_weight))
+                base_grid_w = float(cw.get("grid_weight", self.grid_weight))
 
-        return float(self.ml_weight), float(self.grid_weight)
+        if is_provisional:
+            stage_clean = str(stage).lower().strip() if stage is not None else None
+            if stage_clean and stage_clean in STAGE_GRID_DISCOUNTS:
+                discount = STAGE_GRID_DISCOUNTS[stage_clean]
+            else:
+                discount = float(self.config.get("blending", {}).get("provisional_grid_discount", 0.5))
+            grid_w = base_grid_w * discount
+            return 1.0 - grid_w, grid_w
+
+        if overtaking_ease is not None and np.isfinite(float(overtaking_ease)):
+            ot_delta = (0.50 - float(overtaking_ease)) * 0.15
+            grid_w = float(np.clip(base_grid_w + ot_delta, 0.20, 0.55))
+            return 1.0 - grid_w, grid_w
+
+        return base_ml_w, base_grid_w
 
     def predict_deterministic(
         self,
@@ -120,9 +149,14 @@ class Predictor:
         X = target_df[self.feature_cols].copy()
         X_imputed = imputer.transform(X)
 
+        max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(target_df), 1))
         rf_pred = rf_model.predict(X_imputed) if rf_model is not None else None
         xgb_pred = xgb_model.predict(X_imputed) if xgb_model is not None else None
-        ridge_pred = ridge_model.predict(X_imputed) if ridge_model is not None else None
+        ridge_pred = (
+            np.clip(ridge_model.predict(X_imputed), 1.0, max_grid)
+            if ridge_model is not None
+            else None
+        )
 
         # Determine ML prediction based on mode and weights
         if mode == "ridge" or (ridge_weight is not None and ridge_weight >= 0.99):
@@ -235,24 +269,12 @@ class Predictor:
             else:
                 raise ValueError("No valid models available for deterministic prediction.")
 
-        ml_pred = np.asarray(ml_pred, dtype=float)
+        ml_pred = np.clip(np.asarray(ml_pred, dtype=float), 1.0, max_grid)
         if ml_pred.ndim != 1 or len(ml_pred) != len(target_df) or not np.isfinite(ml_pred).all():
             raise ValueError(
                 "Deterministic model prediction must contain one finite score per target driver."
             )
 
-        # Resolve circuit-type-aware blending weights
-        eff_ml_w, eff_grid_w = self.resolve_blending_weights(
-            circuit_type=circuit_type,
-            custom_grid_weight=grid_weight,
-            custom_ml_weight=ml_weight
-        )
-
-        # Blended deterministic baseline: eff_ml_w * ML + eff_grid_w * GridPosition
-        # Prioritize confirmed simulation_start_rank (handles pit-lane starts), then GridPosition,
-        # then legitimate pre-qualifying provisional predictions (provisional_grid_position).
-        # If no legitimate starting grid exists (e.g. pre-qualifying without provisional grid),
-        # disable grid blending (eff_ml_w = 1.0, eff_grid_w = 0.0) rather than forcing all drivers to P12.
         grid_series = None
         grid_source_kind = "none"
         for col_cand in ["simulation_start_rank", "GridPosition", "provisional_grid_position"]:
@@ -264,19 +286,30 @@ class Predictor:
                     grid_source_kind = "provisional" if col_cand == "provisional_grid_position" else "actual"
                     break
 
+        eff_ot_ease: Optional[float] = None
+        if "circuit_overtaking_ease" in target_df.columns and not target_df.empty:
+            ot_val = pd.to_numeric(target_df["circuit_overtaking_ease"].iloc[0], errors="coerce")
+            if pd.notna(ot_val) and np.isfinite(float(ot_val)):
+                eff_ot_ease = float(ot_val)
+
+        # Resolve circuit-type, stage, and overtaking-ease aware blending weights
+        eff_ml_w, eff_grid_w = self.resolve_blending_weights(
+            circuit_type=circuit_type,
+            custom_grid_weight=grid_weight,
+            custom_ml_weight=ml_weight,
+            stage=stage,
+            overtaking_ease=eff_ot_ease,
+            is_provisional=(grid_source_kind == "provisional"),
+        )
+
         if grid_series is not None and grid_series.notna().any():
-            if grid_source_kind == "provisional" and grid_weight is None and ml_weight is None:
-                blend_cfg = self.config.get("blending", {})
-                prov_discount = float(blend_cfg.get("provisional_grid_discount", 0.5))
-                eff_grid_w = eff_grid_w * prov_discount
-                eff_ml_w = 1.0 - eff_grid_w
             median_pos = float(grid_series.median())
             grid_positions = grid_series.fillna(median_pos).values
-            blended = eff_ml_w * ml_pred + eff_grid_w * grid_positions
+            blended = np.clip(eff_ml_w * ml_pred + eff_grid_w * grid_positions, 1.0, max_grid)
         else:
             eff_ml_w, eff_grid_w = 1.0, 0.0
             grid_positions = np.full(len(target_df), np.nan)
-            blended = ml_pred
+            blended = np.clip(ml_pred, 1.0, max_grid)
 
         logger.info(
             f"Grid blending: {eff_grid_w:.2f} Grid / {eff_ml_w:.2f} ML (source={grid_source_kind})"

@@ -215,7 +215,9 @@ class MonteCarloSimulator:
                     t_arr = t_arr[np.isfinite(t_arr)]
                     if len(t_arr) >= 8:
                         team_sigma = float(median_abs_deviation(t_arr) * 1.4826)
-                        shrunk = float(np.clip(0.70 * team_sigma + 0.30 * global_sigma, 1.20, 1.5 * global_sigma))
+                        n_t = len(t_arr)
+                        w_team = n_t / (n_t + 10.0)
+                        shrunk = float(np.clip(w_team * team_sigma + (1.0 - w_team) * global_sigma, 1.20, 1.60 * global_sigma))
                         driver_sigmas[idx] = shrunk
                         shrunk_team_sigmas[team_name] = round(shrunk, 4)
         if shrunk_team_sigmas:
@@ -319,10 +321,12 @@ class MonteCarloSimulator:
 
             # Race control disruption sampling (Safety Car / VSC / Red Flag) for running cars only
             if self.enable_race_control:
+                sc_wet_mult = float(self.weather_model.wet_cfg.get("sc_probability_wet_multiplier", 1.40))
+                p_sc_mat = np.where(is_wet, np.clip(p_sc * sc_wet_mult, 0.0, 0.98), p_sc)
                 sim_scores = self.race_control_model.simulate_race_control_disruptions_batch(
                     base_scores=sim_scores,
                     running_mask=~dnf_matrix,
-                    p_sc=p_sc,
+                    p_sc=p_sc_mat,
                     p_vsc=p_vsc,
                     p_red_flag=p_rf,
                     rng=rng,
@@ -331,6 +335,8 @@ class MonteCarloSimulator:
 
             # Apply deterministic massive DNF penalty so retired cars never rank ahead of finishers
             sim_scores = np.where(dnf_matrix, sim_scores + 1000.0, sim_scores)
+            # Micro-jitter breaks exact score ties without systematic row-order bias
+            sim_scores = sim_scores + rng.uniform(-1e-9, 1e-9, size=sim_scores.shape)
 
             # Convert scores to finishing ranks (1 to n)
             sim_finishes = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
@@ -393,9 +399,11 @@ class MonteCarloSimulator:
                 "DNFProbability": round(float(dnf_counts[idx] / num_sims * 100), 2),
 
                 "P5": int(np.percentile(finishes, 5)),
+                "P10": int(np.percentile(finishes, 10)),
                 "P25": int(np.percentile(finishes, 25)),
                 "P50": int(np.percentile(finishes, 50)),
                 "P75": int(np.percentile(finishes, 75)),
+                "P90": int(np.percentile(finishes, 90)),
                 "P95": int(np.percentile(finishes, 95)),
 
                 "MLExpectedFinish": round(float(active_scores[idx]), 2),
@@ -415,7 +423,11 @@ class MonteCarloSimulator:
         if rows:
             active_result = (
                 pd.DataFrame(rows)
-                .sort_values("ExpectedFinish")
+                .sort_values(
+                    by=["ExpectedFinish", "WinProbability", "Top3Probability", "Abbreviation"],
+                    ascending=[True, False, False, True],
+                    kind="mergesort",
+                )
                 .reset_index(drop=True)
             )
             active_result["PredictedPosition"] = np.arange(1, len(active_result) + 1)
@@ -426,8 +438,8 @@ class MonteCarloSimulator:
                 "provisional_grid_position", "simulation_start_rank", "is_pit_lane_start",
                 "StartingGridStatus", "ExpectedFinish", "ExpFinishClassified", "MedianFinish",
                 "WinProbability", "Top3Probability", "Top5Probability", "PointsProbability",
-                "DNFProbability", "P5", "P25", "P50", "P75", "P95", "MLExpectedFinish",
-                "PredictedPosition",
+                "DNFProbability", "P5", "P10", "P25", "P50", "P75", "P90", "P95",
+                "MLExpectedFinish", "PredictedPosition",
             ])
 
         excluded_rows = []
@@ -479,9 +491,11 @@ class MonteCarloSimulator:
                     "DNFProbability": np.nan,
 
                     "P5": np.nan,
+                    "P10": np.nan,
                     "P25": np.nan,
                     "P50": np.nan,
                     "P75": np.nan,
+                    "P90": np.nan,
                     "P95": np.nan,
 
                     "MLExpectedFinish": np.nan,

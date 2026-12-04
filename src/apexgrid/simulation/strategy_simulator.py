@@ -316,10 +316,8 @@ class PitStrategySimulator:
             }
             conf = float(row.get("tyre_deg_confidence", 0.50)) if pd.notna(row.get("tyre_deg_confidence")) else 0.50
 
-            # Slightly adjust base pace by qualifying rank (fastest qualifier has lower base lap time)
-            raw_q = row.get("QualifyingPosition") if allow_quali_pos else None
-            q_pos = float(raw_q) if pd.notna(raw_q) else 12.0
-            drv_base_pace = base_nominal_pace + (q_pos - 1.0) * 0.08
+            # Decouple strategy evaluation from qualifying position so lower qualifiers are not penalized twice
+            drv_base_pace = base_nominal_pace
 
             strategies = self.evaluate_strategy_candidates(
                 base_lap_pace=drv_base_pace,

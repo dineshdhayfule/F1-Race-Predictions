@@ -34,6 +34,16 @@ def _format_grid_cell(row: pd.Series) -> str:
     return "-"
 
 
+def _format_outcome_range(row: pd.Series) -> str:
+    """Formats the 80% outcome range (P10-P90), falling back to P5-P95 if unavailable."""
+    p_low, p_high = row.get("P10"), row.get("P90")
+    if pd.isna(p_low) or pd.isna(p_high):
+        p_low, p_high = row.get("P5"), row.get("P95")
+    if pd.notna(p_low) and pd.notna(p_high):
+        return f"P{int(p_low)}-P{int(p_high)}"
+    return "-"
+
+
 class PredictionReportWriter:
     """Writes structured Markdown reports for ApexGrid predictions and evaluations."""
 
@@ -94,8 +104,8 @@ class PredictionReportWriter:
             "",
             "## Predicted Finishing Order & Probabilities",
             "",
-            "| Pos | Driver | Team | Grid | Exp. Finish | Median | Win % | Podium % | Top 5 % | Points % | P5-P95 Range |",
-            "|:---:|:------:|:-----|:----:|:-----------:|:------:|:-----:|:--------:|:-------:|:--------:|:------------:|",
+            "| Pos | Driver | Team | Grid | Exp. Finish | Cls. Finish | Median | Win % | Podium % | Top 5 % | Points % | P10-P90 Range |",
+            "|:---:|:------:|:-----|:----:|:-----------:|:-----------:|:------:|:-----:|:--------:|:-------:|:--------:|:-------------:|",
         ])
 
         if sim_results is not None and not sim_results.empty:
@@ -106,14 +116,15 @@ class PredictionReportWriter:
                 team = row["TeamName"]
                 grid = _format_grid_cell(row)
                 exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
+                cls_exp = f"{row['ExpFinishClassified']:.2f}" if pd.notna(row.get("ExpFinishClassified")) else "-"
                 med = str(int(row["MedianFinish"])) if pd.notna(row.get("MedianFinish")) else "-"
                 win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
                 pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
                 top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
                 pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
-                rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
+                rng = _format_outcome_range(row)
 
-                lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {med} | {win} | {pod} | {top5} | {pts} | {rng} |")
+                lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {cls_exp} | {med} | {win} | {pod} | {top5} | {pts} | {rng} |")
 
         if sim_meta.get("validation_status") in {"WEEKEND_ONLY_ANALYTICAL", "WEEKEND_ONLY_ML"}:
             lines.extend([
@@ -282,8 +293,8 @@ class PredictionReportWriter:
             "",
             "## Grand Prix Race — Predicted Top 3",
             "",
-            "| Pos | Driver | Team | Grid | Exp. Finish | Win % | Podium % | Points % | Range (P5-P95) |",
-            "|:---:|:------:|:-----|:----:|:-----------:|:-----:|:--------:|:--------:|:--------------:|",
+            "| Pos | Driver | Team | Grid | Exp. Finish | Cls. Finish | Win % | Podium % | Points % | Range (P10-P90) |",
+            "|:---:|:------:|:-----|:----:|:-----------:|:-----------:|:-----:|:--------:|:--------:|:---------------:|",
         ]
         for _, row in top3_df.iterrows():
             raw_pos = row.get("PredictedPosition")
@@ -292,11 +303,12 @@ class PredictionReportWriter:
             team = row["TeamName"]
             grid = _format_grid_cell(row)
             exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
+            cls_exp = f"{row['ExpFinishClassified']:.2f}" if pd.notna(row.get("ExpFinishClassified")) else "-"
             win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
             pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
             pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
-            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {win} | {pod} | {pts} | {rng} |")
+            rng = _format_outcome_range(row)
+            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {cls_exp} | {win} | {pod} | {pts} | {rng} |")
 
         lines.extend([
             "",
@@ -332,8 +344,8 @@ class PredictionReportWriter:
             "",
             "## Grand Prix Race — Predicted Top 10 Points Finishers",
             "",
-            "| Pos | Driver | Team | Grid | Exp. Finish | Win % | Podium % | Top 5 % | Points % | Range (P5-P95) |",
-            "|:---:|:------:|:-----|:----:|:-----------:|:-----:|:--------:|:-------:|:--------:|:--------------:|",
+            "| Pos | Driver | Team | Grid | Exp. Finish | Cls. Finish | Win % | Podium % | Top 5 % | Points % | Range (P10-P90) |",
+            "|:---:|:------:|:-----|:----:|:-----------:|:-----------:|:-----:|:--------:|:-------:|:--------:|:---------------:|",
         ]
         for _, row in top10_df.iterrows():
             raw_pos = row.get("PredictedPosition")
@@ -342,12 +354,13 @@ class PredictionReportWriter:
             team = row["TeamName"]
             grid = _format_grid_cell(row)
             exp = f"{row['ExpectedFinish']:.2f}" if pd.notna(row.get("ExpectedFinish")) else "-"
+            cls_exp = f"{row['ExpFinishClassified']:.2f}" if pd.notna(row.get("ExpFinishClassified")) else "-"
             win = f"{row['WinProbability']:.1f}%" if pd.notna(row.get("WinProbability")) else "N/A"
             pod = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
             top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
             pts = f"{row['PointsProbability']:.1f}%" if pd.notna(row.get("PointsProbability")) else "N/A"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}" if (pd.notna(row.get("P5")) and pd.notna(row.get("P95"))) else "-"
-            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {win} | {pod} | {top5} | {pts} | {rng} |")
+            rng = _format_outcome_range(row)
+            lines.append(f"| {pos} | **{drv}** | {team} | {grid} | {exp} | {cls_exp} | {win} | {pod} | {top5} | {pts} | {rng} |")
 
         lines.extend([
             "",

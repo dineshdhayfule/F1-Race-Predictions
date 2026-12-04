@@ -125,7 +125,7 @@ def save_practice_laps(session, target_path: Path, force: bool = False):
         # Filter keep columns
         keep = [
             "Driver", "DriverNumber", "LapTime", "LapTimeSeconds", "LapNumber",
-            "Stint", "Compound", "TyreLife", "Team", "Deleted"
+            "Stint", "Compound", "TyreLife", "Team", "Deleted", "PitInTime", "PitOutTime"
         ]
         available = [c for c in keep if c in laps.columns]
         practice_data = laps[available].copy()

@@ -143,8 +143,8 @@ class StartingGridRetriever:
             logger.warning("Could not read legacy grid cache %s: %s", path, exc)
             return None
 
-    @staticmethod
     def _grid_payload_matches(
+        self,
         data: Dict[str, Any],
         year: int,
         round_num: int,
@@ -339,9 +339,9 @@ class StartingGridRetriever:
         if errors:
             return False, errors
 
-        # Expected grid size validation
-        if expected_grid_size is not None and expected_grid_size > 0 and len(df) != expected_grid_size:
-            errors.append(f"Grid size {len(df)} does not match expected {expected_grid_size}.")
+        # Expected grid size validation (allow <= expected_grid_size for DNS/withdrawals)
+        if expected_grid_size is not None and expected_grid_size > 0 and len(df) > expected_grid_size:
+            errors.append(f"Grid size {len(df)} exceeds expected {expected_grid_size}.")
 
         # Unique drivers
         if df["Abbreviation"].duplicated().any():
@@ -363,7 +363,9 @@ class StartingGridRetriever:
         try:
             sorted_phys = sorted([int(p) for p in phys_positions])
             expected_phys = list(range(1, len(phys_positions) + 1))
-            if sorted_phys != expected_phys:
+            if any(p < 1 for p in sorted_phys):
+                errors.append(f"Physical grid positions must be >= 1: {sorted_phys}")
+            elif (expected_grid_size is None or expected_grid_size <= 0 or len(df) == expected_grid_size) and sorted_phys != expected_phys:
                 errors.append(f"Physical grid positions are not contiguous 1..{len(phys_positions)}: {sorted_phys}")
         except (ValueError, TypeError) as e:
             errors.append(f"Non-integer physical grid positions detected: {e}")
@@ -1251,13 +1253,20 @@ class StartingGridRetriever:
                 if n_int not in num_to_team and team:
                     num_to_team[n_int] = str(team).strip()
 
-        # 3. Populate from DRIVER_CATALOG fallback
-        for code, cat_info in DRIVER_CATALOG.items():
-            cat_num = cat_info.get("number")
-            if cat_num and cat_num not in num_to_code:
-                num_to_code[cat_num] = code
-            if cat_num and cat_num not in num_to_team and cat_info.get("default_team"):
-                num_to_team[cat_num] = cat_info["default_team"]
+        # 3. Populate from DRIVER_CATALOG fallback (active-era unique numbers only)
+        if expected_grid_size >= 22:
+            num_counts: Dict[int, int] = {}
+            for cat_info in DRIVER_CATALOG.values():
+                cat_num = cat_info.get("number")
+                if cat_num is not None:
+                    num_counts[cat_num] = num_counts.get(cat_num, 0) + 1
+            for code, cat_info in DRIVER_CATALOG.items():
+                cat_num = cat_info.get("number")
+                if cat_num and num_counts.get(cat_num, 0) == 1:
+                    if cat_num not in num_to_code:
+                        num_to_code[cat_num] = code
+                    if cat_num not in num_to_team and cat_info.get("default_team"):
+                        num_to_team[cat_num] = cat_info["default_team"]
 
         quali_map = {}
         if quali_df is not None and not quali_df.empty:
@@ -1274,30 +1283,45 @@ class StartingGridRetriever:
                         logger.debug(f"Skipping non-numeric qualifying position '{p_val}' for {d_abbr}")
 
         total_entrants = len(records)
-        assigned_ranks = {int(r["position"]) for r in records if r.get("position") is not None}
-        next_pit_rank = max(assigned_ranks, default=0) + 1
-        rows = []
+        parsed_entries = []
         for r in records:
             num = r.get("driver_number")
             try:
                 num_key = int(num) if num is not None else None
             except (ValueError, TypeError):
                 num_key = None
-            pos = r.get("position")
+            raw_pos = r.get("position")
+            try:
+                pos_val = float(raw_pos) if raw_pos is not None else np.nan
+            except (TypeError, ValueError):
+                pos_val = np.nan
+            if not np.isfinite(pos_val) or pos_val <= 0:
+                pos_val = np.nan
+
             code = num_to_code.get(num_key, f"D{num}")
             team = num_to_team.get(num_key, "Unknown")
-            q_pos = quali_map.get(code, float(pos) if pos is not None else np.nan)
+            q_pos = quali_map.get(code, pos_val if pd.notna(pos_val) else np.nan)
 
-            is_pit = 1 if (pos is None or r.get("is_pit_lane_start") == 1) else 0
-            grid_pos = float(pos) if (pos is not None and is_pit == 0) else np.nan
-            if pos is not None:
-                sim_rank = float(pos)
-            else:
-                while next_pit_rank in assigned_ranks:
-                    next_pit_rank += 1
-                sim_rank = float(next_pit_rank)
-                assigned_ranks.add(next_pit_rank)
-                next_pit_rank += 1
+            is_pit = 1 if (pd.isna(pos_val) or r.get("is_pit_lane_start") == 1) else 0
+            grid_pos = pos_val if (pd.notna(pos_val) and is_pit == 0) else np.nan
+            parsed_entries.append({
+                "code": code,
+                "team": team,
+                "q_pos": q_pos,
+                "grid_pos": grid_pos,
+                "is_pit": is_pit,
+            })
+
+        # Assign contiguous simulation_start_rank 1..N (physical starters ordered by grid_pos, then pit-lane)
+        parsed_entries.sort(key=lambda e: (e["is_pit"], e["grid_pos"] if pd.notna(e["grid_pos"]) else float("inf"), e["code"]))
+        rows = []
+        for rank_idx, entry in enumerate(parsed_entries, start=1):
+            sim_rank = float(rank_idx)
+            code = entry["code"]
+            team = entry["team"]
+            q_pos = entry["q_pos"]
+            grid_pos = entry["grid_pos"]
+            is_pit = entry["is_pit"]
 
             ref_pos = grid_pos if pd.notna(grid_pos) else sim_rank
             delta = int(ref_pos - q_pos) if (pd.notna(ref_pos) and pd.notna(q_pos)) else 0
@@ -1307,7 +1331,7 @@ class StartingGridRetriever:
                 StartingGridStatus.PENALIZED.value if (pd.notna(grid_pos) and pd.notna(q_pos) and grid_pos > q_pos) else StartingGridStatus.CLASSIFIED.value
             )
 
-            grid_norm = (sim_rank - 1.0) / float(max(total_entrants - 1, 1)) if pd.notna(sim_rank) else np.nan
+            grid_norm = (sim_rank - 1.0) / float(max(total_entrants - 1, 1))
 
             rows.append({
                 "Abbreviation": code,
@@ -1351,14 +1375,19 @@ class StartingGridRetriever:
             if grid_pos is None:
                 grid_pos = e.get("ActualStartingGrid")
             grid_pos = float(grid_pos) if (grid_pos is not None and not pd.isna(grid_pos)) else np.nan
+            if pd.notna(grid_pos) and grid_pos <= 0:
+                grid_pos = np.nan
+
+            raw_is_pit = e.get("is_pit_lane_start")
+            is_pit = int(raw_is_pit if raw_is_pit is not None else (1 if pd.isna(grid_pos) else 0))
+            if is_pit == 1:
+                grid_pos = np.nan
 
             sim_rank = e.get("simulation_start_rank")
             if sim_rank is None:
                 sim_rank = grid_pos if pd.notna(grid_pos) else float(total_entrants)
             sim_rank = float(sim_rank) if sim_rank is not None else np.nan
 
-            raw_is_pit = e.get("is_pit_lane_start")
-            is_pit = int(raw_is_pit if raw_is_pit is not None else (1 if pd.isna(grid_pos) else 0))
             status = e.get("status") or (
                 StartingGridStatus.PIT_LANE.value if is_pit == 1 else StartingGridStatus.CLASSIFIED.value
             )
@@ -1368,9 +1397,11 @@ class StartingGridRetriever:
                 raw_pen = e.get("GridPenalty")
             pen_places = int(raw_pen if raw_pen is not None else 0)
             raw_delta = e.get("grid_vs_quali_delta")
-            delta = int(raw_delta if raw_delta is not None else 0)
-            if delta == 0 and pd.notna(grid_pos) and pd.notna(q_pos):
-                delta = int(grid_pos - q_pos)
+            if raw_delta is not None:
+                delta = int(raw_delta)
+            else:
+                ref_pos = grid_pos if pd.notna(grid_pos) else sim_rank
+                delta = int(ref_pos - q_pos) if (pd.notna(ref_pos) and pd.notna(q_pos)) else 0
 
             grid_norm = e.get("grid_norm")
             if grid_norm is None:
@@ -1599,7 +1630,11 @@ class StartingGridRetriever:
                 })
 
         grid_df = pd.DataFrame(physical_entries)
-        grid_df = grid_df.sort_values("simulation_start_rank").reset_index(drop=True)
+        grid_df["_sort_pit"] = grid_df["is_pit_lane_start"].astype(int)
+        grid_df["_sort_pos"] = grid_df["ActualStartingGrid"].fillna(float("inf"))
+        grid_df = grid_df.sort_values(["_sort_pit", "_sort_pos"]).drop(columns=["_sort_pit", "_sort_pos"]).reset_index(drop=True)
+        grid_df["simulation_start_rank"] = np.arange(1, len(grid_df) + 1, dtype=float)
+        grid_df["grid_norm"] = (grid_df["simulation_start_rank"] - 1.0) / float(max(len(grid_df) - 1, 1))
 
         # Store driver participation records in DataFrame attrs for downstream consumers
         grid_df.attrs["driver_participations"] = driver_participations

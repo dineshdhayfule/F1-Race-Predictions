@@ -250,6 +250,8 @@ class TireDegradationModel:
         }
 
         if not df.empty and "Stint" in df.columns and "Compound" in df.columns:
+            df["Stint"] = df["Stint"].fillna(1)
+            df["Compound"] = df["Compound"].fillna("UNKNOWN")
             group_cols = ["Abbreviation", "Session", "Stint", "Compound"] if "Session" in df.columns else ["Abbreviation", "Stint", "Compound"]
             for group_key, group in df.groupby(group_cols):
                 if "Session" in df.columns:

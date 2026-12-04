@@ -111,8 +111,12 @@ def select_probability_podium(df: pd.DataFrame) -> List[Dict[str, Any]]:
         sort_cols.append("_sort_exp")
         ascending_flags.append(True)
 
+    if "Abbreviation" in working_df.columns:
+        sort_cols.append("Abbreviation")
+        ascending_flags.append(True)
+
     if sort_cols:
-        sorted_df = working_df.sort_values(by=sort_cols, ascending=ascending_flags)
+        sorted_df = working_df.sort_values(by=sort_cols, ascending=ascending_flags, kind="mergesort")
     else:
         sorted_df = working_df
 

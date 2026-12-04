@@ -322,14 +322,18 @@ def resolve_fia_starting_grid(
                 for s_item in specs:
                     if isinstance(s_item, (int, float, np.integer)):
                         places = int(s_item)
+                        if places < 0:
+                            raise ValueError(f"Negative grid penalty ({places}) for {drv_clean} is invalid.")
                         pen_dict[drv_clean] = pen_dict.get(drv_clean, 0) + places
                         if pen_dict[drv_clean] >= 15 and drv_clean not in back_of_grid_drivers:
                             back_of_grid_drivers.append(drv_clean)
                     elif isinstance(s_item, dict):
                         p_type = str(s_item.get("penalty_type", s_item.get("type", "GRID_DROP"))).upper()
                         places = int(s_item.get("places", 0))
+                        if places < 0:
+                            raise ValueError(f"Negative grid penalty ({places}) for {drv_clean} is invalid.")
                         pen_dict[drv_clean] = pen_dict.get(drv_clean, 0) + places
-                        if p_type == PenaltyType.PIT_LANE.value or places < 0:
+                        if p_type == PenaltyType.PIT_LANE.value:
                             if drv_clean not in pit_lane_drivers:
                                 pit_lane_drivers.append(drv_clean)
                         elif p_type == PenaltyType.BACK_OF_GRID.value or pen_dict[drv_clean] >= 15:
@@ -363,8 +367,10 @@ def resolve_fia_starting_grid(
                     article = getattr(prec, "article", "")
                     is_permitted = "permitted" in reason.lower() or "art 39.4" in article.lower()
 
+                if places < 0:
+                    raise ValueError(f"Negative grid penalty ({places}) for {drv_clean} is invalid.")
                 pen_dict[drv_clean] = pen_dict.get(drv_clean, 0) + places
-                if p_type_val == PenaltyType.PIT_LANE.value or places < 0:
+                if p_type_val == PenaltyType.PIT_LANE.value:
                     if drv_clean not in pit_lane_drivers:
                         pit_lane_drivers.append(drv_clean)
                 elif p_type_val == PenaltyType.BACK_OF_GRID.value or pen_dict[drv_clean] >= 15:
@@ -617,14 +623,22 @@ def apply_grid_penalties(
         expected_grid_size=expected_grid_size,
     )
 
+    if "StartingGridStatus" in resolved.columns:
+        excluded_mask = resolved["StartingGridStatus"].isin([StartingGridStatus.DNS.value, StartingGridStatus.DSQ.value])
+        active_resolved = resolved[~excluded_mask].copy()
+        excluded_count = int(excluded_mask.sum())
+    else:
+        active_resolved = resolved.copy()
+        excluded_count = 0
+
     # Legacy expectation: return physical grid ordered by ActualStartingGrid 1..N
     # If pit-lane starters are present, order by simulation_start_rank
-    if "ActualStartingGrid" in resolved.columns and resolved["ActualStartingGrid"].notna().all():
-        ordered = resolved.sort_values("ActualStartingGrid").reset_index(drop=True)
+    if "ActualStartingGrid" in active_resolved.columns and active_resolved["ActualStartingGrid"].notna().all():
+        ordered = active_resolved.sort_values("ActualStartingGrid").reset_index(drop=True)
     else:
-        ordered = resolved.sort_values("simulation_start_rank").reset_index(drop=True)
+        ordered = active_resolved.sort_values("simulation_start_rank").reset_index(drop=True)
 
-    if expected_grid_size is not None and len(ordered) != expected_grid_size:
+    if expected_grid_size is not None and excluded_count == 0 and len(ordered) != expected_grid_size:
         raise ValueError(
             f"Grid penalty calculation produced {len(ordered)} drivers; expected {expected_grid_size}."
         )

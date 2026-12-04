@@ -965,7 +965,7 @@ class InteractiveMenu:
                     )
                     if finish_column:
                         validation_df["ActualFinish"] = validation_df[finish_column]
-                validation_grid_size = max(expected_grid_size, 22)
+                validation_grid_size = expected_grid_size
                 valid, errors = self.validator.validate_training_dataset(
                     validation_df, validation_grid_size
                 )
@@ -1193,11 +1193,11 @@ class InteractiveMenu:
             p2_dict = podium_drivers[1] if len(podium_drivers) > 1 else df.iloc[1].to_dict()
             p3_dict = podium_drivers[2] if len(podium_drivers) > 2 else df.iloc[2].to_dict()
             print(f" {Colors.BOLD}{Colors.YELLOW}★ MOST LIKELY PODIUM (Probability-Based){Colors.RESET}")
-            print(f" {Colors.DIM}Banner: Top 3 by Win% & Podium% | Table below: Ordered by Expected Finish{Colors.RESET}\n")
+            print(f" {Colors.DIM}Banner: Top 3 by Win% -> Podium% | Table: Ordered by ExpFinish (ties: Win% -> Podium%){Colors.RESET}\n")
             print_podium(p1_dict, p2_dict, p3_dict, title="")
 
         sub_df = df.iloc[:top_n]
-        headers = ["Pos", "Driver", "Team", "Grid", "ExpFinish", "Win%", "Podium%", "Points%", "Range"]
+        headers = ["Pos", "Driver", "Team", "Grid", "ExpFinish", "ClsFin", "Win%", "Podium%", "Points%", "80% Range"]
         rows = []
         for _, r in sub_df.iterrows():
             raw_pos = r.get("PredictedPosition")
@@ -1210,6 +1210,8 @@ class InteractiveMenu:
             raw_pit = r.get("is_pit_lane_start", 0)
             grid = format_grid_display(grid_raw, prov_raw, raw_pit)
             exp = f"{r['ExpectedFinish']:.2f}" if pd.notna(r.get("ExpectedFinish")) else "-"
+            cls_val = r.get("ExpFinishClassified")
+            cls_fin = f"{float(cls_val):.2f}" if pd.notna(cls_val) else "-"
             win_val = r['WinProbability']
             pod_val = r['Top3Probability']
             pts_val = r['PointsProbability']
@@ -1219,11 +1221,13 @@ class InteractiveMenu:
                 win = "N/A"
             pod = f"{float(pod_val):.1f}%" if pd.notna(pod_val) else "N/A"
             pts = f"{float(pts_val):.1f}%" if pd.notna(pts_val) else "N/A"
-            p5_raw, p95_raw = r.get("P5"), r.get("P95")
-            rng = f"P{int(p5_raw)}-P{int(p95_raw)}" if (pd.notna(p5_raw) and pd.notna(p95_raw)) else "-"
-            rows.append([pos, drv, team, grid, exp, win, pod, pts, rng])
+            p_low, p_high = r.get("P10"), r.get("P90")
+            if pd.isna(p_low) or pd.isna(p_high):
+                p_low, p_high = r.get("P5"), r.get("P95")
+            rng = f"P{int(p_low)}-P{int(p_high)}" if (pd.notna(p_low) and pd.notna(p_high)) else "-"
+            rows.append([pos, drv, team, grid, exp, cls_fin, win, pod, pts, rng])
 
-        align_right = [True, False, False, True, True, True, True, True, False]
+        align_right = [True, False, False, True, True, True, True, True, True, False]
         print_table(headers, rows, align_right=align_right)
 
         if "RecommendedStrategy" in df.columns:

@@ -223,3 +223,132 @@ def test_monte_carlo_preserves_provisional_grid():
     active_preds = results.dropna(subset=["ExpectedFinish"])
     assert active_preds["ExpectedFinish"].is_monotonic_increasing
     assert active_preds["PredictedPosition"].tolist() == list(range(1, len(active_preds) + 1))
+    assert {"P10", "P90", "ExpFinishClassified"}.issubset(active_preds.columns)
+
+
+def test_monte_carlo_tie_breaking_and_outcome_percentiles(monkeypatch):
+    """Equal ExpectedFinish ties must break deterministically by Win% desc, Podium% desc, Abbreviation asc."""
+    cfg = {
+        "random_seed": 42,
+        "monte_carlo": {
+            "default_simulations": 4,
+            "fallback_sigma": 2.0,
+            "fallback_dnf_prob": 0.0,
+        },
+    }
+    mc = MonteCarloSimulator(cfg)
+    target_df = pd.DataFrame([
+        {"Abbreviation": "AAA", "TeamName": "T1", "simulation_start_rank": 1, "StartingGridStatus": "CLASSIFIED", "is_pit_lane_start": 0},
+        {"Abbreviation": "BBB", "TeamName": "T2", "simulation_start_rank": 2, "StartingGridStatus": "CLASSIFIED", "is_pit_lane_start": 0},
+    ])
+    # Craft deterministic sim_scores where AAA finishes [2, 2, 2, 2] (mean=2.0, Win=0%)
+    # and BBB finishes [1, 3, 1, 3] (mean=2.0, Win=50%)
+    # Wait: with 2 cars [1, 3] isn't possible, so use 3 cars where AAA=[2,2,2,2] (mean=2.0, Win=0%),
+    # BBB=[1,3,1,3] (mean=2.0, Win=50%), CCC=[3,1,3,1]... wait CCC=[3,1,3,1] also has Win=50%,
+    # so use 4 cars: AAA=[2,2,3,3] (mean=2.5, Win=0%), BBB=[1,4,1,4] (mean=2.5, Win=50%)
+    target_df = pd.DataFrame([
+        {"Abbreviation": "AAA", "TeamName": "T1", "simulation_start_rank": 1, "StartingGridStatus": "CLASSIFIED", "is_pit_lane_start": 0},
+        {"Abbreviation": "BBB", "TeamName": "T2", "simulation_start_rank": 2, "StartingGridStatus": "CLASSIFIED", "is_pit_lane_start": 0},
+        {"Abbreviation": "CCC", "TeamName": "T3", "simulation_start_rank": 3, "StartingGridStatus": "CLASSIFIED", "is_pit_lane_start": 0},
+        {"Abbreviation": "DDD", "TeamName": "T4", "simulation_start_rank": 4, "StartingGridStatus": "CLASSIFIED", "is_pit_lane_start": 0},
+    ])
+    # Scores where lower = better:
+    # Sim 0: BBB=1, AAA=2, CCC=3, DDD=4
+    # Sim 1: CCC=1, AAA=2, DDD=3, BBB=4
+    # Sim 2: BBB=1, DDD=2, AAA=3, CCC=4
+    # Sim 3: DDD=1, CCC=2, AAA=3, BBB=4
+    # Means: AAA=(2+2+3+3)/4=2.5 (Win=0%, Pod=100%), BBB=(1+4+1+4)/4=2.5 (Win=50%, Pod=50%)
+    custom_scores = np.array([
+        [2.0, 1.0, 3.0, 4.0],
+        [2.0, 4.0, 1.0, 3.0],
+        [3.0, 1.0, 4.0, 2.0],
+        [3.0, 4.0, 2.0, 1.0],
+    ])
+
+    class _FakeRNG:
+        def random(self, shape):
+            return np.ones(shape, dtype=float)
+
+        def normal(self, loc, scale, size=None):
+            return custom_scores.copy()
+
+        def uniform(self, low, high, size=None):
+            return np.zeros(size, dtype=float)
+
+    mc.enable_race_control = False
+    mc.enable_pit_strategy = False
+    monkeypatch.setattr(np.random, "default_rng", lambda seed=None: _FakeRNG())
+    results, _ = mc.simulate(
+        target_df=target_df,
+        deterministic_scores=np.zeros(4),
+        n_simulations=4,
+        circuit_key="bahrain",
+    )
+    # BBB and AAA both have ExpectedFinish == 2.5, but BBB has 50% Win vs AAA 0% Win
+    bbb_pos = int(results.loc[results["Abbreviation"] == "BBB", "PredictedPosition"].iloc[0])
+    aaa_pos = int(results.loc[results["Abbreviation"] == "AAA", "PredictedPosition"].iloc[0])
+    assert bbb_pos < aaa_pos
+    assert {"P10", "P90", "ExpFinishClassified"}.issubset(results.columns)
+
+
+def test_render_probability_bar_subblock_precision_and_alignment():
+    from apexgrid.cli.terminal_ui import render_probability_bar, strip_ansi
+    import re
+
+    def _strip_rich(s: str) -> str:
+        return re.sub(r"\[/?[^\]]+\]", "", strip_ansi(s))
+
+    bar_149 = _strip_rich(render_probability_bar(14.9, width=10))
+    bar_170 = _strip_rich(render_probability_bar(17.0, width=10))
+    bar_49 = _strip_rich(render_probability_bar(4.9, width=10))
+    bar_52 = _strip_rich(render_probability_bar(5.2, width=10))
+
+    # Exact fixed total width (10 bar chars + 1 space + 6 pct chars = 17)
+    assert len(bar_149) == len(bar_170) == len(bar_49) == len(bar_52) == 17
+    # 14.9% and 17.0% must be visually distinct via sub-block precision
+    assert bar_149[:10] != bar_170[:10]
+    # 4.9% must not collapse to all-empty when > 0
+    assert bar_49[0] != "░"
+
+
+def test_report_writer_includes_classified_finish_and_p10_p90_range(tmp_path):
+    from apexgrid.pipeline.report_writer import PredictionReportWriter
+
+    writer = PredictionReportWriter(model_config={})
+    report_path = tmp_path / "race_report.md"
+    sim_df = pd.DataFrame([
+        {
+            "PredictedPosition": 1,
+            "Abbreviation": "VER",
+            "TeamName": "Red Bull",
+            "ActualStartingGrid": 1,
+            "is_pit_lane_start": 0,
+            "ExpectedFinish": 2.40,
+            "ExpFinishClassified": 1.35,
+            "MedianFinish": 1,
+            "WinProbability": 62.0,
+            "Top3Probability": 85.0,
+            "Top5Probability": 90.0,
+            "PointsProbability": 92.0,
+            "P5": 1,
+            "P10": 1,
+            "P90": 4,
+            "P95": 19,
+        }
+    ])
+    writer.write_markdown_report(
+        report_path=report_path,
+        track_name="Bahrain",
+        year=2026,
+        stage="after_qualifying",
+        target_round=1,
+        penalties={},
+        sim_results=sim_df,
+        comp_df=pd.DataFrame(),
+        sim_meta={"selected_model": "Ridge", "is_out_of_sample": True, "selected_mae": 1.2},
+    )
+    content = report_path.read_text(encoding="utf-8")
+    assert "Cls. Finish" in content
+    assert "1.35" in content
+    assert "P10-P90 Range" in content
+    assert "P1-P4" in content

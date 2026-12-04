@@ -279,3 +279,21 @@ def test_qualifying_service_pagination_and_three_part_timestamp():
     assert len(res[1]) == 2
     assert api.get_json.call_count == 2
     assert svc._calculate_gap("1:00:00.000", "1:00:01.250") == "+1.250"
+
+
+def test_post_race_evaluator_excludes_dnf_with_numeric_position():
+    evaluator = PostRaceEvaluator()
+    sim_results = pd.DataFrame([
+        {"Abbreviation": "VER", "PredictedPosition": 1, "ExpectedFinish": 1.0, "Top3Probability": 90.0},
+        {"Abbreviation": "NOR", "PredictedPosition": 2, "ExpectedFinish": 2.0, "Top3Probability": 80.0},
+        {"Abbreviation": "LEC", "PredictedPosition": 3, "ExpectedFinish": 3.0, "Top3Probability": 70.0},
+    ])
+    actual_race = pd.DataFrame([
+        {"Abbreviation": "VER", "Position": 1, "Status": "Finished"},
+        {"Abbreviation": "NOR", "Position": 2, "Status": "+1 Lap"},
+        {"Abbreviation": "LEC", "Position": 3, "Status": "Engine"},
+    ])
+    metrics = evaluator.evaluate(sim_results, actual_race)
+    assert metrics["classified_count"] == 2
+    assert metrics["retirements_count"] == 1
+    assert metrics["mae_expected"] == 0.0

@@ -26,6 +26,14 @@ COMPOUND_PACE_DELTAS: Dict[str, float] = {
     "UNKNOWN": 0.0,
 }
 
+# Twilight/representativeness session weights (FP2/Sprint Race match race dusk conditions)
+SESSION_WEIGHTS: Dict[str, float] = {
+    "sprint_race": 1.0,
+    "fp2": 1.0,
+    "fp3": 0.60,
+    "fp1": 0.45,
+}
+
 
 def extract_stints_from_laps(
     laps_df: pd.DataFrame,
@@ -90,12 +98,16 @@ def extract_stints_from_laps(
         deleted = df["Deleted"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
         df = df.loc[~deleted]
 
-    # Stint grouping column
+    # Stint grouping column (fill NaNs inside existing columns so laps are not dropped by groupby)
     if "Stint" not in df.columns:
         df["Stint"] = 1
+    else:
+        df["Stint"] = df["Stint"].fillna(1)
 
     if "Compound" not in df.columns:
         df["Compound"] = "UNKNOWN"
+    else:
+        df["Compound"] = df["Compound"].fillna("UNKNOWN")
 
     stints = []
 
@@ -104,8 +116,10 @@ def extract_stints_from_laps(
     for group_key, group in df.groupby(group_cols):
         if "Session" in df.columns:
             drv, _sess, stint_no, compound = group_key
+            sess_name = str(_sess).lower().strip()
         else:
             drv, stint_no, compound = group_key
+            sess_name = ""
         # Sort chronologically by lap number
         lap_col = "LapNumber" if "LapNumber" in group.columns else None
         if lap_col:
@@ -134,10 +148,10 @@ def extract_stints_from_laps(
         raw_times = valid_laps["LapTimeSeconds"].values
         n_laps = len(raw_times)
 
-        # Estimated fuel-load correction: pace improves by ~0.035s per lap as fuel burns
-        # Measured pace is uncorrected; fuel-adjusted pace normalizes across stint progression
+        # Estimated fuel-load correction: later laps are lighter/faster, so add fuel burn back
+        # to normalize all laps in the stint to the start-of-stint fuel load
         lap_indices = np.arange(n_laps)
-        fuel_adj_times = raw_times - (fuel_correction_per_lap * lap_indices)
+        fuel_adj_times = raw_times + (fuel_correction_per_lap * lap_indices)
 
         # Robust linear degradation slope (seconds per lap increase)
         if n_laps >= 4:
@@ -148,6 +162,7 @@ def extract_stints_from_laps(
 
         stint_info = {
             "driver": drv,
+            "session": sess_name,
             "stint_number": int(stint_no) if pd.notna(stint_no) else 1,
             "compound": str(compound).upper(),
             "lap_count": n_laps,
@@ -218,10 +233,29 @@ def compute_driver_race_pace(
             s["compound_pace_delta"] = c_delta
             s["normalized_mean_lap"] = s["fuel_adj_mean_lap"] - c_delta
 
-        # Sort stints by lap count descending, then normalized mean lap time ascending
-        # Prioritize stints on race-relevant compounds with longest valid runs
-        d_stints.sort(key=lambda x: (-x["lap_count"], x.get("normalized_mean_lap", x["fuel_adj_mean_lap"])))
-        best_stint = d_stints[0]
+        # Prioritize dry race-relevant stints when available; weight by session twilight relevance and lap count
+        dry_stints = [s for s in d_stints if str(s.get("compound", "")).upper() not in {"INTERMEDIATE", "WET"}]
+        rep_stints = dry_stints if dry_stints else d_stints
+
+        for s in rep_stints:
+            raw_sess = s.get("session")
+            if raw_sess is None or str(raw_sess).strip() == "":
+                sess_w = 1.0
+            else:
+                sess_w = SESSION_WEIGHTS.get(str(raw_sess).lower().strip(), 0.5)
+            s["_eff_weight"] = float(sess_w) * float(s["lap_count"])
+
+        rep_stints.sort(key=lambda x: (-x["_eff_weight"], x.get("normalized_mean_lap", x["fuel_adj_mean_lap"])))
+        best_stint = rep_stints[0]
+
+        total_weight = sum(s["_eff_weight"] for s in rep_stints)
+        if total_weight > 0.0:
+            weighted_norm_pace = sum(
+                s["_eff_weight"] * s.get("normalized_mean_lap", s["fuel_adj_mean_lap"])
+                for s in rep_stints
+            ) / total_weight
+        else:
+            weighted_norm_pace = best_stint.get("normalized_mean_lap", best_stint["fuel_adj_mean_lap"])
 
         total_laps = sum(s["lap_count"] for s in d_stints)
         max_stint_len = max(s["lap_count"] for s in d_stints)
@@ -234,9 +268,9 @@ def compute_driver_race_pace(
             "has_long_run": True,
             "best_stint_mean": round(best_stint["mean_lap"], 3),
             "best_stint_median": round(best_stint["median_lap"], 3),
-            "fuel_adj_pace": round(best_stint.get("normalized_mean_lap", best_stint["fuel_adj_mean_lap"]), 3),
+            "fuel_adj_pace": round(weighted_norm_pace, 3),
             "raw_fuel_adj_pace": round(best_stint["fuel_adj_mean_lap"], 3),
-            "normalized_mean_lap": round(best_stint.get("normalized_mean_lap", best_stint["fuel_adj_mean_lap"]), 3),
+            "normalized_mean_lap": round(weighted_norm_pace, 3),
             "race_pace_consistency": round(consistency, 3),
             "race_pace_sample_count": int(total_laps),
             "long_run_stint_length": int(max_stint_len),
@@ -287,8 +321,8 @@ def build_race_pace_features(
     all_laps_list = []
     # Normalize dictionary keys to lowercase for robust lookup
     clean_sessions = {str(k).lower(): v for k, v in session_dfs.items()} if session_dfs else {}
-    # Prioritize FP2 (the canonical long-run practice session) followed by FP1, then FP3
-    for s_name in ("fp2", "fp1", "fp3"):
+    # Prioritize Sprint Race / FP2 (twilight race-like conditions) followed by FP1, then FP3
+    for s_name in ("sprint_race", "fp2", "fp1", "fp3"):
         s_df = clean_sessions.get(s_name)
         if s_df is not None and not s_df.empty and ("LapTime" in s_df.columns or "LapTimeSeconds" in s_df.columns):
             tagged = s_df.copy()

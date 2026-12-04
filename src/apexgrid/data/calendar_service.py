@@ -11,6 +11,7 @@ from copy import deepcopy
 from datetime import datetime, date
 from pathlib import Path
 from typing import Dict, List, Optional, Any, Tuple
+import re
 import fastf1
 import pandas as pd
 
@@ -282,15 +283,23 @@ class CalendarService:
             raise ValueError("track_key is required.")
         canon_key = resolve_circuit_key(identifier, root_dir=self.root_dir)
         calendar = self.get_season_schedule(year)
-        for ev in calendar:
-            if ev.circuit_key and canon_key and ev.circuit_key == canon_key:
-                return ev
-            if canon_key and resolve_circuit_key(ev.event_name, root_dir=self.root_dir) == canon_key:
-                return ev
-            if identifier.lower() in ev.event_name.lower():
-                return ev
-            if identifier.lower() in ev.location.lower():
-                return ev
+        # Pass 1: exact canonical circuit key match
+        if canon_key:
+            for ev in calendar:
+                if ev.circuit_key and ev.circuit_key == canon_key:
+                    return ev
+                if resolve_circuit_key(ev.event_name, root_dir=self.root_dir) == canon_key:
+                    return ev
+
+        # Pass 2: word-bounded substring match on event_name / location
+        ident_lower = str(identifier).strip().lower()
+        word_pattern = re.compile(rf"\b{re.escape(ident_lower)}\b") if ident_lower else None
+        if word_pattern is not None:
+            for ev in calendar:
+                if word_pattern.search(ev.event_name.lower()):
+                    return ev
+                if word_pattern.search(ev.location.lower()):
+                    return ev
         return None
 
     def _normalize_schedule(self, year: int, schedule: pd.DataFrame) -> List[CalendarEvent]:
@@ -400,16 +409,16 @@ class CalendarService:
         Resolves the canonical circuit key for a schedule event using
         multiple heuristics (EventName, Location, Country, OfficialEventName).
         """
-        # 1. Direct resolution via event name
-        key = resolve_circuit_key(event_name, root_dir=self.root_dir)
-        if key:
-            return key
-
-        # 2. Location
+        # 1. Location first (disambiguates venues within the same country, e.g. Madrid vs Barcelona)
         if location:
             key = resolve_circuit_key(location, root_dir=self.root_dir)
             if key:
                 return key
+
+        # 2. Direct resolution via event name
+        key = resolve_circuit_key(event_name, root_dir=self.root_dir)
+        if key:
+            return key
 
         # 3. Country
         if country:

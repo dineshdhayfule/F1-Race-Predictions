@@ -73,7 +73,7 @@ def test_deleted_string_laps_are_excluded_and_missing_sessions_are_safe():
     assert pd.isna(features.loc[0, "long_run_pace_rank"])
 
 
-def test_fuel_correction_makes_later_laps_faster():
+def test_fuel_correction_normalizes_lighter_later_laps():
     laps = pd.DataFrame([
         {
             "Driver": "VER",
@@ -94,7 +94,8 @@ def test_fuel_correction_makes_later_laps_faster():
     }])
     stint = extract_stints_from_laps(laps)[0]
     assert stint["lap_count"] == 6
-    assert stint["fuel_adj_times"][-1] < stint["fuel_adj_times"][0]
+    # Later laps have lower fuel, so normalizing back to start-of-stint fuel load adds fuel_correction_per_lap * idx
+    assert stint["fuel_adj_times"][-1] > stint["fuel_adj_times"][0]
 
 
 def test_practice_features_exclude_pit_in_and_pit_out_laps():

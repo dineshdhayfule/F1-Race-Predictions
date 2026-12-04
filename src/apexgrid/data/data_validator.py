@@ -138,34 +138,50 @@ class DataValidator:
             if not invalid_form.empty:
                 errors.append(f"LEAKAGE ERROR: {len(invalid_form)} rows have races_completed exceeding prior completed rounds.")
 
-        # Check grid position bounds
+        # Check grid position bounds (allow 0 for FastF1 pit-lane starts; support up to 24-car historical grids)
         if "GridPosition" in df.columns:
-            grid_s = pd.to_numeric(df["GridPosition"], errors="coerce")
-            if (grid_s < 1).any() or (grid_s > expected_grid_size).any():
-                errors.append(f"GridPosition out of expected range 1..{expected_grid_size}.")
+            grid_s = pd.to_numeric(df["GridPosition"], errors="coerce").dropna()
+            max_allowed = max(int(expected_grid_size), 24)
+            if (grid_s < 0).any() or (grid_s > max_allowed).any():
+                errors.append(f"GridPosition out of expected range 0..{max_allowed}.")
 
         return len(errors) == 0, errors
 
     @staticmethod
     def validate_target_grid(df: pd.DataFrame, expected_grid_size: int = 22) -> Tuple[bool, List[str]]:
         """
-        Validates that the target grid has exactly expected_grid_size unique drivers and valid 1-22 starting positions.
+        Validates that the target grid has <= expected_grid_size unique drivers, valid physical/pit-lane
+        starting positions, and contiguous simulation_start_rank (when present).
         """
         errors = []
-        if len(df) != expected_grid_size:
-            errors.append(f"Driver count is {len(df)}, expected {expected_grid_size}.")
+        if df.empty or len(df) > expected_grid_size:
+            errors.append(f"Driver count is {len(df)}, expected 1..{expected_grid_size}.")
 
-        if "Abbreviation" in df.columns and df["Abbreviation"].nunique() != expected_grid_size:
+        if "Abbreviation" in df.columns and df["Abbreviation"].nunique() != len(df):
             errors.append(f"Duplicate drivers found: {df['Abbreviation'].nunique()} unique out of {len(df)}.")
 
-        if "GridPosition" in df.columns:
-            grid_num = pd.to_numeric(df["GridPosition"], errors="coerce")
-            if grid_num.isna().any():
-                errors.append("GridPosition contains missing or non-numeric values.")
+        if "simulation_start_rank" in df.columns and df["simulation_start_rank"].notna().any():
+            sim_num = pd.to_numeric(df["simulation_start_rank"], errors="coerce")
+            if sim_num.isna().any():
+                errors.append("simulation_start_rank contains missing or non-numeric values.")
             else:
-                grid_vals = sorted(grid_num.astype(int).tolist())
-                expected_vals = list(range(1, expected_grid_size + 1))
+                sim_vals = sorted(sim_num.astype(int).tolist())
+                if sim_vals != list(range(1, len(df) + 1)):
+                    errors.append(f"simulation_start_rank is not a contiguous permutation of 1..{len(df)}.")
+        elif "GridPosition" in df.columns:
+            is_pit = (
+                pd.to_numeric(df["is_pit_lane_start"], errors="coerce").fillna(0).astype(int) == 1
+                if "is_pit_lane_start" in df.columns
+                else pd.Series(False, index=df.index)
+            )
+            grid_col = "ActualStartingGrid" if "ActualStartingGrid" in df.columns else "GridPosition"
+            phys_grid = pd.to_numeric(df.loc[~is_pit, grid_col], errors="coerce")
+            if phys_grid.isna().any():
+                errors.append("Physical starter GridPosition contains missing or non-numeric values.")
+            else:
+                grid_vals = sorted(phys_grid.astype(int).tolist())
+                expected_vals = list(range(1, len(phys_grid) + 1))
                 if grid_vals != expected_vals:
-                    errors.append(f"Starting grid is not a unique permutation of 1..{expected_grid_size}.")
+                    errors.append(f"Starting grid is not a unique permutation of 1..{len(phys_grid)}.")
 
         return len(errors) == 0, errors

@@ -175,7 +175,10 @@ class WeatherModel:
                     if "rain_fraction" in m and np.isfinite(m["rain_fraction"])
                 ]
                 if rain_fractions:
-                    rain_prob = float(np.clip(np.mean(rain_fractions) * 2.0, rain_prob * 0.5, 0.90))
+                    if all(rf == 0.0 for rf in rain_fractions):
+                        rain_prob = min(rain_prob * 0.15, 0.05)
+                    else:
+                        rain_prob = float(np.clip(np.mean(rain_fractions) * 2.0, rain_prob * 0.5, 0.90))
                 confidence = 0.85
 
         wet_indicator = 1.0 if rain_prob >= 0.50 else (0.5 if rain_prob >= 0.25 else 0.0)

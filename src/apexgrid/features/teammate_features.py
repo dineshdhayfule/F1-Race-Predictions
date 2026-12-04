@@ -92,7 +92,8 @@ def compute_teammate_quali_gap(
 def compute_teammate_grid_delta(
     grid_df: Optional[pd.DataFrame],
     drivers: List[str],
-    grid_col: str = "ActualStartingGrid"
+    grid_col: str = "ActualStartingGrid",
+    expected_grid_size: int = 22,
 ) -> pd.DataFrame:
     """
     Computes starting grid delta to teammate:
@@ -117,7 +118,11 @@ def compute_teammate_grid_delta(
     gdf["Abbreviation"] = normalize_driver_series(gdf["Abbreviation"])
 
     team_col = "TeamName" if "TeamName" in gdf.columns else ("Team" if "Team" in gdf.columns else None)
-    col = grid_col if grid_col in gdf.columns else ("GridPosition" if "GridPosition" in gdf.columns else None)
+    col = (
+        "simulation_start_rank"
+        if "simulation_start_rank" in gdf.columns and pd.to_numeric(gdf["simulation_start_rank"], errors="coerce").notna().any()
+        else (grid_col if grid_col in gdf.columns else ("GridPosition" if "GridPosition" in gdf.columns else None))
+    )
 
     if team_col is None or col is None:
         master["teammate_grid_delta"] = np.nan
@@ -130,6 +135,10 @@ def compute_teammate_grid_delta(
             d1, d2 = drvs[0], drvs[1]
             g1 = pd.to_numeric(group.loc[group["Abbreviation"] == d1, col].values[0], errors="coerce")
             g2 = pd.to_numeric(group.loc[group["Abbreviation"] == d2, col].values[0], errors="coerce")
+            if pd.notna(g1) and g1 <= 0:
+                g1 = float(expected_grid_size)
+            if pd.notna(g2) and g2 <= 0:
+                g2 = float(expected_grid_size)
 
             if pd.notna(g1) and pd.notna(g2):
                 deltas[d1] = float(g1 - g2)
@@ -224,13 +233,21 @@ def compute_rolling_teammate_h2h(
             pos_drv = pd.to_numeric(row.get("Position_drv"), errors="coerce")
             pos_tm = pd.to_numeric(row.get("Position_tm"), errors="coerce")
 
-            status_drv = str(row.get("Status_drv", ""))
-            status_tm = str(row.get("Status_tm", ""))
+            status_drv = row.get("Status_drv")
+            status_tm = row.get("Status_tm")
 
-            dnf_drv = is_dnf(status_drv)
-            dnf_tm = is_dnf(status_tm)
+            from apexgrid.features.season_features import classify_race_status
+            cat_drv = classify_race_status(status_drv)
+            cat_tm = classify_race_status(status_tm)
 
-            # Both DNF: neutral, not counted
+            # Exclude DNS or UNKNOWN entries
+            if cat_drv in ("DNS", "UNKNOWN") or cat_tm in ("DNS", "UNKNOWN"):
+                continue
+
+            dnf_drv = cat_drv in ("RETIRED", "NC", "DSQ")
+            dnf_tm = cat_tm in ("RETIRED", "NC", "DSQ")
+
+            # Both non-finishing / DSQ: neutral, not counted
             if dnf_drv and dnf_tm:
                 continue
 

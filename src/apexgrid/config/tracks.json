@@ -234,14 +234,13 @@
       ]
     },
     "barcelona": {
-      "display_name": "Spanish Grand Prix",
+      "display_name": "Barcelona-Catalunya Grand Prix",
       "circuit_name": "Circuit de Barcelona-Catalunya",
       "country": "Spain",
       "event_name_patterns": [
-        "Spanish",
-        "Spain",
         "Barcelona",
-        "Barcelona-Catalunya"
+        "Barcelona-Catalunya",
+        "Catalunya"
       ],
       "circuit_type": "permanent",
       "track_length_km": 4.657,
@@ -270,8 +269,6 @@
       "full_throttle_pct": 69,
       "f1_website_slugs": [
         "barcelona-catalunya",
-        "spain",
-        "spanish",
         "barcelona"
       ]
     },
@@ -930,6 +927,85 @@
       "f1_website_slugs": [
         "abu-dhabi",
         "abu dhabi"
+      ]
+    },
+    "jeddah": {
+      "display_name": "Saudi Arabian Grand Prix",
+      "circuit_name": "Jeddah Corniche Circuit",
+      "country": "Saudi Arabia",
+      "event_name_patterns": [
+        "Saudi Arabian",
+        "Saudi Arabia",
+        "Jeddah"
+      ],
+      "circuit_type": "street",
+      "track_length_km": 6.174,
+      "laps": 50,
+      "straightness": 0.56,
+      "speed_bias": 0.82,
+      "overtaking_ease": 0.58,
+      "historical_data_available": true,
+      "historical_years": [
+        2022,
+        2023,
+        2024,
+        2025
+      ],
+      "ergast_circuit_id": "jeddah",
+      "turns": 27,
+      "drs_zones": 3,
+      "first_gp_year": 2021,
+      "lap_record": {
+        "time": "1:30.734",
+        "driver": "Lewis Hamilton",
+        "year": 2021
+      },
+      "downforce_level": "Medium-Low",
+      "tyre_stress": "Medium",
+      "full_throttle_pct": 79,
+      "f1_website_slugs": [
+        "saudi-arabia",
+        "saudi arabia",
+        "jeddah"
+      ]
+    },
+    "imola": {
+      "display_name": "Emilia Romagna Grand Prix",
+      "circuit_name": "Autodromo Enzo e Dino Ferrari",
+      "country": "Italy",
+      "event_name_patterns": [
+        "Emilia Romagna",
+        "Emilia-Romagna",
+        "Imola"
+      ],
+      "circuit_type": "permanent",
+      "track_length_km": 4.909,
+      "laps": 63,
+      "straightness": 0.44,
+      "speed_bias": 0.64,
+      "overtaking_ease": 0.38,
+      "historical_data_available": true,
+      "historical_years": [
+        2022,
+        2024,
+        2025
+      ],
+      "ergast_circuit_id": "imola",
+      "turns": 19,
+      "drs_zones": 1,
+      "first_gp_year": 1980,
+      "lap_record": {
+        "time": "1:15.484",
+        "driver": "Lewis Hamilton",
+        "year": 2020
+      },
+      "downforce_level": "Medium-High",
+      "tyre_stress": "Medium",
+      "full_throttle_pct": 71,
+      "f1_website_slugs": [
+        "emilia-romagna",
+        "emilia romagna",
+        "imola"
       ]
     }
   }

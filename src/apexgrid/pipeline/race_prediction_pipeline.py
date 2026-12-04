@@ -59,8 +59,10 @@ class RacePredictionPipeline:
             self.settings = json.load(f)
 
         paths_cfg = self.settings.get("paths", {})
-        self.data_dir = self.root_dir / (paths_cfg.get("raw_data_dir") or paths_cfg.get("data_raw") or "data/raw")
-        self.output_dir = self.root_dir / (paths_cfg.get("outputs_dir") or paths_cfg.get("outputs") or "outputs")
+        raw_path = Path(paths_cfg.get("raw_data_dir") or paths_cfg.get("data_raw") or "data/raw").expanduser()
+        out_path = Path(paths_cfg.get("outputs_dir") or paths_cfg.get("outputs") or "outputs").expanduser()
+        self.data_dir = raw_path if raw_path.is_absolute() else (self.root_dir / raw_path)
+        self.output_dir = out_path if out_path.is_absolute() else (self.root_dir / out_path)
 
         self.data_loader = DataLoader(root_dir=self.root_dir)
         self.data_validator = DataValidator()
@@ -225,7 +227,7 @@ class RacePredictionPipeline:
         if capabilities:
             active_caps.update(capabilities)
 
-        self.simulator.enable_race_control = active_caps.get("race_control_model", False)
+        self.simulator.enable_race_control = active_caps.get("race_control_model", True)
         self.simulator.enable_weather = active_caps.get("weather_aware_prediction", False)
         self.simulator.enable_pit_strategy = active_caps.get("pit_strategy_simulator", False)
         self.feature_engineer.enable_race_pace = active_caps.get("race_pace_intelligence", True)
@@ -728,7 +730,12 @@ class RacePredictionPipeline:
                     selection_method = f"User Selected Hybrid ({rf_pct}% RF / {xgb_pct}% XGB)"
                     match = next((x for x in eval_results.get("ensemble_comparisons", []) if abs(x["rf_weight"] - selected_rf_weight) < 1e-4), None)
                     selected_mae = match["mae"] if match else eval_results.get("best_mae")
-                    residuals = eval_results.get("selected_residuals", np.array([]))
+                    round_preds = eval_results.get("round_predictions", {})
+                    actuals_arr = eval_results.get("actuals", np.array([]))
+                    if match and match["model_name"] in round_preds and len(round_preds[match["model_name"]]) == len(actuals_arr):
+                        residuals = np.asarray(actuals_arr) - np.asarray(round_preds[match["model_name"]])
+                    else:
+                        residuals = eval_results.get("selected_residuals", np.array([]))
             else:
                 selected_rf_weight = float(sel_cfg.get("fixed_rf_weight", 0.60))
                 selected_xgb_weight = float(sel_cfg.get("fixed_xgb_weight", 0.40))
@@ -738,7 +745,12 @@ class RacePredictionPipeline:
                 selection_method = "Fixed Configuration (Manual Ensemble)"
                 match = next((x for x in eval_results.get("ensemble_comparisons", []) if abs(x["rf_weight"] - selected_rf_weight) < 1e-4), None)
                 selected_mae = match["mae"] if match else eval_results.get("best_mae")
-                residuals = eval_results.get("selected_residuals", np.array([]))
+                round_preds = eval_results.get("round_predictions", {})
+                actuals_arr = eval_results.get("actuals", np.array([]))
+                if match and match["model_name"] in round_preds and len(round_preds[match["model_name"]]) == len(actuals_arr):
+                    residuals = np.asarray(actuals_arr) - np.asarray(round_preds[match["model_name"]])
+                else:
+                    residuals = eval_results.get("selected_residuals", np.array([]))
 
             if not eval_results.get("is_out_of_sample"):
                 selected_mae = None

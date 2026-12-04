@@ -328,6 +328,15 @@ class SessionResultsService:
         if valid_laps.empty:
             return []
 
+        if "Deleted" in valid_laps.columns:
+            deleted_mask = valid_laps["Deleted"].astype(str).str.strip().str.lower().isin({"true", "1", "yes"})
+            valid_laps = valid_laps.loc[~deleted_mask]
+        for pit_col in ("PitInTime", "PitOutTime"):
+            if pit_col in valid_laps.columns:
+                valid_laps = valid_laps.loc[valid_laps[pit_col].isna()]
+        if valid_laps.empty:
+            return []
+
         # If LapTime is timedelta or string, convert
         if not pd.api.types.is_numeric_dtype(valid_laps[time_col]):
             if pd.api.types.is_timedelta64_dtype(valid_laps[time_col]):
@@ -340,7 +349,7 @@ class SessionResultsService:
 
         valid_laps = valid_laps.dropna(subset=["sec"])
         if not valid_laps.empty:
-            valid_laps = valid_laps[valid_laps["sec"].apply(lambda v: math.isfinite(float(v)))]
+            valid_laps = valid_laps[valid_laps["sec"].apply(lambda v: math.isfinite(float(v)) and float(v) > 50.0)]
         if valid_laps.empty:
             return []
 

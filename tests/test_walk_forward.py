@@ -137,6 +137,27 @@ def test_failed_fold_returns_blocked_validation_status():
         assert len(result[key]) == 0
 
 
+def test_partial_fold_failure_retains_valid_folds_as_degraded(monkeypatch):
+    _capture_model_fit_targets(monkeypatch)
+    df = pd.DataFrame([
+        {"Round": 1, "Abbreviation": "VER", "ActualFinish": 1.0, "PaceEligible": 1, "f": 1.0},
+        {"Round": 2, "Abbreviation": "VER", "ActualFinish": 2.0, "PaceEligible": 1, "f": 2.0},
+        {"Round": 3, "Abbreviation": "VER", "ActualFinish": 3.0, "PaceEligible": 1, "f": 3.0},
+        {"Round": 4, "Abbreviation": "VER", "ActualFinish": np.nan, "PaceEligible": 1, "f": 4.0},
+        {"Round": 5, "Abbreviation": "VER", "ActualFinish": 2.0, "PaceEligible": 1, "f": 5.0},
+    ])
+    evaluator = ModelEvaluator({
+        **_config(["f"]),
+        "validation": {"min_train_rounds": 3, "min_train_samples": 3},
+    })
+    result = evaluator.evaluate_walk_forward(df)
+    assert result["validation_status"] == "DEGRADED"
+    assert result["is_out_of_sample"] is True
+    assert result["completed_folds"] == [5]
+    assert len(result["failed_folds"]) == 1
+    assert result["failed_folds"][0]["round"] == 4
+
+
 def test_walk_forward_requires_minimum_eligible_training_samples(monkeypatch):
     _capture_model_fit_targets(monkeypatch)
     df = pd.DataFrame([

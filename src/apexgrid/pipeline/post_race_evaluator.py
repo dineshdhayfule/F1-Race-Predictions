@@ -45,7 +45,7 @@ class PostRaceEvaluator:
         )
         status_cats = merged["RawStatus"].apply(classify_race_status)
         merged["IsDNS"] = status_cats == "DNS"
-        merged["IsClassified"] = merged["NumericFinish"].notna()
+        merged["IsClassified"] = merged["NumericFinish"].notna() & (status_cats == "FINISHED")
         merged["IsDNF"] = status_cats == "RETIRED"
 
         starters = merged[~merged["IsDNS"]].copy()
@@ -96,10 +96,14 @@ class PostRaceEvaluator:
         else:
             top1_pred, top3_pred, top5_pred, top10_pred = set(), set(), set(), set()
 
-        if not classified.empty:
-            y_true_podium = (classified["NumericFinish"] <= 3).astype(int)
-            p_pred_podium = classified["Top3Probability"] / 100.0
-            brier_podium = float(np.mean((p_pred_podium - y_true_podium) ** 2))
+        if not classified.empty and "Top3Probability" in classified.columns:
+            p_pred_podium = pd.to_numeric(classified["Top3Probability"], errors="coerce") / 100.0
+            valid_brier = p_pred_podium.notna()
+            if valid_brier.any():
+                y_true_podium = (classified.loc[valid_brier, "NumericFinish"] <= 3).astype(int)
+                brier_podium = float(np.mean((p_pred_podium.loc[valid_brier] - y_true_podium) ** 2))
+            else:
+                brier_podium = np.nan
         else:
             brier_podium = np.nan
 

@@ -299,6 +299,8 @@ def build_sprint_race_features(
 
     if grid_col and grid_col in sr.columns and pos_col and pos_col in sr.columns:
         grid_vals = pd.to_numeric(sr[grid_col], errors="coerce")
+        fallback_back = float(max(len(sr), len(drivers)))
+        grid_vals = grid_vals.where(grid_vals.isna() | (grid_vals > 0), fallback_back)
         sr["sprint_pos_delta"] = grid_vals - sr["sprint_finish_pos"]
     else:
         sr["sprint_pos_delta"] = np.nan

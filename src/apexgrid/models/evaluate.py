@@ -425,6 +425,7 @@ class ModelEvaluator:
                 })
                 continue
             if test.empty:
+                logger.warning(f"Walk-forward fold Round {r} has an empty testing set; skipping fold.")
                 failed_folds.append({"round": r, "reason": "empty_testing_fold"})
                 continue
 
@@ -483,11 +484,17 @@ class ModelEvaluator:
                 ("ridge", Ridge(alpha=alpha, random_state=ridge_random_state)),
             ])
             ridge_pipe.fit(X_train, y_train)
-            ridge_pred = ridge_pipe.predict(X_test)
+            max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
+            ridge_pred = np.clip(ridge_pipe.predict(X_test), 1.0, max_grid)
 
-            multi_pred = p_rf * rf_pred + p_xgb * xgb_pred + p_ridge * ridge_pred
+            multi_pred = np.clip(p_rf * rf_pred + p_xgb * xgb_pred + p_ridge * ridge_pred, 1.0, max_grid)
 
-            grid_col = "ActualStartingGrid" if "ActualStartingGrid" in test.columns else "GridPosition"
+            grid_col = (
+                "simulation_start_rank"
+                if "simulation_start_rank" in test.columns
+                and pd.to_numeric(test["simulation_start_rank"], errors="coerce").notna().any()
+                else ("ActualStartingGrid" if "ActualStartingGrid" in test.columns else "GridPosition")
+            )
             has_grid_data = False
             if grid_col in test.columns:
                 raw_grids = pd.to_numeric(test[grid_col], errors="coerce")
@@ -510,7 +517,17 @@ class ModelEvaluator:
             if apply_grid_blending and (not is_pre_quali) and has_grid_data:
                 c_weights = self.circuit_weights.get(c_type, self.circuit_weights.get("default", {"grid_weight": 0.35, "ml_weight": 0.65}))
                 eff_grid_w = float(c_weights.get("grid_weight", self.grid_weight))
-                eff_ml_w = float(c_weights.get("ml_weight", self.ml_weight))
+                eff_ot_ease = None
+                if "circuit_overtaking_ease" in test.columns and not test.empty:
+                    ot_val = pd.to_numeric(test["circuit_overtaking_ease"].iloc[0], errors="coerce")
+                    if pd.notna(ot_val) and np.isfinite(float(ot_val)):
+                        eff_ot_ease = float(ot_val)
+                if eff_ot_ease is not None:
+                    ot_delta = (0.50 - eff_ot_ease) * 0.15
+                    eff_grid_w = float(np.clip(eff_grid_w + ot_delta, 0.20, 0.55))
+                    eff_ml_w = 1.0 - eff_grid_w
+                else:
+                    eff_ml_w = float(c_weights.get("ml_weight", self.ml_weight))
             else:
                 eff_grid_w = 0.0
                 eff_ml_w = 1.0
@@ -550,7 +567,7 @@ class ModelEvaluator:
             })
             completed_folds.append(r)
 
-        if failed_folds or len(completed_folds) == 0:
+        if len(completed_folds) == 0:
             if failed_folds:
                 fold_details = ", ".join(f"Round {f['round']}: {f['reason']}" for f in failed_folds)
                 diagnostic = f"Walk-forward validation blocked: {len(failed_folds)} of {len(val_rounds)} fold(s) failed ({fold_details})."
@@ -766,19 +783,25 @@ class ModelEvaluator:
             )
             logger.info(f"Walk-forward circuit-type breakdown [{best_name}]: {summary_str}")
 
+        val_status = "DEGRADED" if failed_folds else "CHRONOLOGICAL_WALK_FORWARD"
+        diag_msg = (
+            f"Walk-forward validation degraded: {len(completed_folds)} of {len(val_rounds)} fold(s) completed ({len(failed_folds)} skipped)."
+            if failed_folds
+            else f"Successfully completed chronological walk-forward validation across {len(completed_folds)} rounds."
+        )
         return {
-            "validation_rounds": val_rounds,
+            "validation_rounds": completed_folds if failed_folds else val_rounds,
             "requested_rounds": val_rounds,
             "is_out_of_sample": True,
-            "validation_status": "CHRONOLOGICAL_WALK_FORWARD",
+            "validation_status": val_status,
             "validation_method": "chronological_walk_forward",
             "sample_count": len(actuals),
-            "failed_folds": [],
+            "failed_folds": failed_folds,
             "completed_folds": completed_folds,
             "fold_metadata": fold_metadata,
             "circuit_type_breakdown": circuit_type_breakdown,
             "circuit_breakdown": circuit_breakdown,
-            "diagnostic_message": f"Successfully completed chronological walk-forward validation across {len(completed_folds)} rounds.",
+            "diagnostic_message": diag_msg,
             "ensemble_comparisons": ensemble_results,
             "best_w_rf": best_w_rf,
             "best_w_xgb": best_w_xgb,
@@ -930,23 +953,21 @@ class ModelEvaluator:
                 "folds": [],
             }
 
-        training_df = prepare_pace_training_rows(training_df.copy())
-        if "ActualFinish" not in training_df.columns:
+        raw_df = training_df.copy()
+        if "ActualFinish" not in raw_df.columns:
             raise ValueError("Probabilistic calibration requires an ActualFinish target column.")
-        training_df["ActualFinish"] = pd.to_numeric(
-            training_df["ActualFinish"], errors="coerce"
-        )
-        training_df.loc[
-            ~np.isfinite(training_df["ActualFinish"]), "ActualFinish"
-        ] = np.nan
-        rounds = sorted([int(r) for r in training_df["Round"].dropna().unique()])
+        raw_df["ActualFinish"] = pd.to_numeric(raw_df["ActualFinish"], errors="coerce")
+        raw_df.loc[~np.isfinite(raw_df["ActualFinish"]), "ActualFinish"] = np.nan
+
+        pace_df = prepare_pace_training_rows(raw_df.copy())
+        rounds = sorted([int(r) for r in pace_df["Round"].dropna().unique()])
         val_rounds = [
             r for r in rounds
             if len([pr for pr in rounds if pr < r]) >= self.min_train_rounds
             and len(
-                training_df[
-                    (training_df["Round"] < r)
-                    & training_df["ActualFinish"].notna()
+                pace_df[
+                    (pace_df["Round"] < r)
+                    & pace_df["ActualFinish"].notna()
                 ]
             ) >= self.min_train_samples
         ]
@@ -971,23 +992,13 @@ class ModelEvaluator:
         fold_summaries: list[Dict[str, Any]] = []
 
         for r in val_rounds:
-            train = training_df[training_df["Round"] < r].copy()
-            test = training_df[training_df["Round"] == r].copy()
-            if "ActualFinish" in train.columns:
-                train = train.dropna(subset=["ActualFinish"])
-            if "ActualFinish" in test.columns:
-                test = test.dropna(subset=["ActualFinish"])
+            train = pace_df[pace_df["Round"] < r].dropna(subset=["ActualFinish"]).copy()
+            test = raw_df[raw_df["Round"] == r].copy()
+            if "RaceStatus" in test.columns:
+                test = test[test["RaceStatus"].astype(str).str.upper() != "DNS"].copy()
             if train.empty or test.empty:
-                return {
-                    "status": "BLOCKED",
-                    "validation_rounds": [],
-                    "sample_count": 0,
-                    "win_brier_score": None,
-                    "top3_brier_score": None,
-                    "points_brier_score": None,
-                    "ranked_probability_score": None,
-                    "folds": [],
-                }
+                logger.warning(f"Skipping probabilistic calibration fold Round {r}: empty train or test.")
+                continue
 
             for col in self.feature_cols:
                 if col not in train.columns:
@@ -1047,7 +1058,13 @@ class ModelEvaluator:
                 p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
             else:
                 p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
-            preds = p_rf * rf.predict(X_test) + p_xgb * model_xgb.predict(X_test) + p_ridge * ridge_pipe.predict(X_test)
+            max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
+            ridge_pred_cal = np.clip(ridge_pipe.predict(X_test), 1.0, max_grid)
+            preds = np.clip(
+                p_rf * rf.predict(X_test) + p_xgb * model_xgb.predict(X_test) + p_ridge * ridge_pred_cal,
+                1.0,
+                max_grid,
+            )
 
             # Strictly use residuals from prior OOF folds (< r)
             res_arr = np.asarray(prior_residuals, dtype=float) if prior_residuals else None
@@ -1095,12 +1112,25 @@ class ModelEvaluator:
                 "ranked_probability_score": round(rps, 4) if np.isfinite(rps) else None,
             })
 
-            prior_residuals.extend((y_test - preds).tolist())
+            prior_residuals.extend((y_test - preds)[np.isfinite(y_test)].tolist())
 
+        if not fold_summaries:
+            return {
+                "status": "BLOCKED",
+                "validation_rounds": [],
+                "sample_count": 0,
+                "win_brier_score": None,
+                "top3_brier_score": None,
+                "points_brier_score": None,
+                "ranked_probability_score": None,
+                "folds": [],
+            }
+
+        completed_cal_rounds = [f["round"] for f in fold_summaries]
         return {
             "status": "CHRONOLOGICAL_WALK_FORWARD",
-            "validation_rounds": val_rounds,
-            "sample_count": sum(len(training_df[training_df["Round"] == r]) for r in val_rounds),
+            "validation_rounds": completed_cal_rounds,
+            "sample_count": sum(len(raw_df[raw_df["Round"] == r]) for r in completed_cal_rounds),
             "win_brier_score": round(float(np.mean(win_briers)), 4),
             "top3_brier_score": round(float(np.mean(top3_briers)), 4),
             "points_brier_score": round(float(np.mean(points_briers)), 4),

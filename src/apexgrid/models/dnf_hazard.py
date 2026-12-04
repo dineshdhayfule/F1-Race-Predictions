@@ -9,6 +9,7 @@ from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, f1_score, precision_score, recall_score
 from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 from apexgrid.utils.logging_utils import get_logger
 
@@ -62,14 +63,15 @@ class DNFHazardModel:
                 f"(rows={len(rows)}, class_counts={labels.value_counts().to_dict()})."
             )
 
-        base = LogisticRegression(
-            class_weight="balanced",
-            max_iter=1000,
-            random_state=self.random_state,
-        )
+        min_class_count = int(labels.value_counts().min())
+        cv_folds = max(2, min(3, min_class_count))
+        base = Pipeline([
+            ("scaler", StandardScaler()),
+            ("clf", LogisticRegression(C=0.5, max_iter=500, random_state=self.random_state)),
+        ])
         self.model = Pipeline([
             ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
-            ("classifier", CalibratedClassifierCV(base, method="sigmoid", cv=2)),
+            ("classifier", CalibratedClassifierCV(base, method="sigmoid", cv=cv_folds)),
         ])
         self.model.fit(self._features(rows), labels)
         self.training_rows = len(rows)

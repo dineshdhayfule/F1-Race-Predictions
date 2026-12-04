@@ -386,6 +386,10 @@ def apply_stage_feature_mask(df: pd.DataFrame, stage: Optional[str]) -> pd.DataF
 
     df = df.copy()
     stage_clean = str(stage).lower().strip()
+    if stage_clean == "after_sprint":
+        stage_clean = "after_sprint_race"
+    if stage_clean not in SUPPORTED_FEATURE_STAGES:
+        raise ValueError(f"Unsupported prediction stage '{stage}'.")
     masked_cols = STAGE_UNAVAILABLE_FEATURES.get(stage_clean, [])
     for col in masked_cols:
         if col in df.columns:
@@ -525,14 +529,33 @@ class FeatureEngineer:
             sr_feats = build_sprint_race_features(sr_df, drivers)
 
             # Strict chronological cutoff: form and grid conversion computed ONLY on rounds < r
+            from apexgrid.data.roster_resolver import RosterResolver
+            year_val = None
+            if "Year" in race.columns and race["Year"].notna().any():
+                try:
+                    year_val = int(pd.to_numeric(race["Year"], errors="coerce").dropna().iloc[0])
+                except (TypeError, ValueError, IndexError):
+                    year_val = None
+            round_grid_size = (
+                RosterResolver.get_expected_grid_size(year_val, r)
+                if year_val is not None
+                else self.expected_grid_size
+            )
             dform, tform = build_season_form(r, races_df, qualis_df, alpha=self.ewma_alpha)
             prior_races = races_df[races_df["Round"] < r]
-            grid_conv_map = compute_grid_conversion_map(prior_races, expected_grid_size=self.expected_grid_size)
+            grid_conv_map = compute_grid_conversion_map(prior_races, expected_grid_size=round_grid_size)
 
             # Teammate features
             tm_quali_feats = compute_teammate_quali_gap(round_quali, drivers)
-            tm_grid_feats = compute_teammate_grid_delta(race, drivers, grid_col="GridPosition")
-            tm_h2h_map = compute_rolling_teammate_h2h(prior_races, race[["Abbreviation", "TeamName"]])
+            tm_grid_feats = compute_teammate_grid_delta(
+                race, drivers, grid_col="GridPosition", expected_grid_size=round_grid_size
+            )
+            race_team_col = "TeamName" if "TeamName" in race.columns else ("Team" if "Team" in race.columns else ("Constructor" if "Constructor" in race.columns else None))
+            if race_team_col is not None:
+                race_for_h2h = race[["Abbreviation", race_team_col]].rename(columns={race_team_col: "TeamName"})
+            else:
+                race_for_h2h = race[["Abbreviation"]].assign(TeamName="Unknown")
+            tm_h2h_map = compute_rolling_teammate_h2h(prior_races, race_for_h2h)
 
             # Capability 1: Race Pace Intelligence
             if is_pre_qualifying:
@@ -548,7 +571,7 @@ class FeatureEngineer:
                     weekend_sessions,
                     drivers,
                     quali_positions=q_pos_map,
-                    expected_grid_size=self.expected_grid_size
+                    expected_grid_size=round_grid_size
                 )
                 if self.enable_race_pace
                 else pd.DataFrame(columns=["Abbreviation"])
@@ -646,38 +669,46 @@ class FeatureEngineer:
                 w_row = w_feats[w_feats["Abbreviation"] == drv]
                 w_dict = w_row.iloc[0].to_dict() if not w_row.empty else {}
 
+                race_status = classify_race_status(rr.get("Status"))
                 raw_grid = pd.to_numeric(rr.get("GridPosition"), errors="coerce")
-                is_pit = (
-                    1.0
-                    if (pd.notna(raw_grid) and raw_grid <= 0)
-                    or self._is_truthy(rr.get("is_pit_lane"))
-                    or self._is_truthy(rr.get("is_pit_lane_start"))
-                    else 0.0
-                )
+                if race_status == "DNS":
+                    is_pit = 0.0
+                else:
+                    is_pit = (
+                        1.0
+                        if (pd.notna(raw_grid) and raw_grid <= 0)
+                        or self._is_truthy(rr.get("is_pit_lane"))
+                        or self._is_truthy(rr.get("is_pit_lane_start"))
+                        else 0.0
+                    )
 
                 if is_pit == 1.0:
                     actual_grid = np.nan
-                    sim_rank = float(self.expected_grid_size)
-                    effective_grid = float(self.expected_grid_size)
+                    sim_rank = float(round_grid_size)
+                    effective_grid = float(round_grid_size)
                     grid_norm = 1.0
+                elif race_status == "DNS" and (pd.isna(raw_grid) or raw_grid <= 0):
+                    actual_grid = np.nan
+                    sim_rank = np.nan
+                    effective_grid = np.nan
+                    grid_norm = np.nan
                 elif pd.isna(raw_grid):
                     actual_grid = 12.0
                     sim_rank = 12.0
                     effective_grid = 12.0
-                    grid_norm = (12.0 - 1.0) / float(max(self.expected_grid_size - 1, 1))
+                    grid_norm = (12.0 - 1.0) / float(max(round_grid_size - 1, 1))
                 else:
                     actual_grid = float(raw_grid)
                     sim_rank = float(raw_grid)
                     effective_grid = float(raw_grid)
-                    grid_norm = (float(raw_grid) - 1.0) / float(max(self.expected_grid_size - 1, 1))
+                    grid_norm = (float(raw_grid) - 1.0) / float(max(round_grid_size - 1, 1))
 
                 dfv = dform.get(drv, {})
                 tfv = tform.get(team, {})
 
-                conv_feat = get_conversion_features_for_grid(effective_grid, grid_conv_map, expected_grid_size=self.expected_grid_size)
+                conv_feat = get_conversion_features_for_grid(effective_grid, grid_conv_map, expected_grid_size=round_grid_size)
 
                 finish = pd.to_numeric(rr.get("Position"), errors="coerce")
-                race_status = classify_race_status(rr.get("Status"))
                 dnf_target = (
                     1 if race_status == "RETIRED"
                     else 0 if race_status == "FINISHED"
@@ -686,7 +717,7 @@ class FeatureEngineer:
                 q_pos_val = q_dict.get("QualifyingPosition")
                 if q_pos_val is None or pd.isna(q_pos_val):
                     q_pos_val = effective_grid
-                q_pos_val = float(q_pos_val)
+                q_pos_val = float(q_pos_val) if pd.notna(q_pos_val) else np.nan
 
                 rows.append({
                     "Round": r,
@@ -703,12 +734,12 @@ class FeatureEngineer:
                     "DNFTarget": dnf_target,
                     "PaceEligible": int(race_status == "FINISHED"),
 
-                    "GridPosition": float(effective_grid),
+                    "GridPosition": float(effective_grid) if pd.notna(effective_grid) else np.nan,
                     "ActualStartingGrid": actual_grid,
-                    "simulation_start_rank": float(sim_rank),
+                    "simulation_start_rank": float(sim_rank) if pd.notna(sim_rank) else np.nan,
                     "is_pit_lane_start": float(is_pit),
                     "grid_penalty_places": 0.0,
-                    "grid_vs_quali_delta": float(effective_grid - q_pos_val),
+                    "grid_vs_quali_delta": float(effective_grid - q_pos_val) if (pd.notna(effective_grid) and pd.notna(q_pos_val)) else np.nan,
                     "grid_norm": grid_norm,
                     "expected_grid_finish": conv_feat["expected_grid_finish"],
                     "grid_retention_prob": conv_feat["grid_retention_prob"],
@@ -742,7 +773,7 @@ class FeatureEngineer:
                     "quali_pos_norm": float(
                         q_dict.get("quali_pos_norm")
                         if pd.notna(q_dict.get("quali_pos_norm"))
-                        else (q_pos_val - 1.0) / float(max(self.expected_grid_size - 1, 1))
+                        else ((q_pos_val - 1.0) / float(max(round_grid_size - 1, 1)) if pd.notna(q_pos_val) else np.nan)
                     ),
                     "quali_gap_pct": q_dict.get("quali_gap_pct", np.nan),
                     "quali_no_time": q_dict.get("quali_no_time", 1),
@@ -1009,7 +1040,7 @@ class FeatureEngineer:
             q_grid = filter_competing_drivers(q_grid)
         else:
             penalties = penalties or {}
-            q_grid = resolve_fia_starting_grid(q, penalties=penalties, expected_grid_size=len(q))
+            q_grid = resolve_fia_starting_grid(q, penalties=penalties, expected_grid_size=effective_expected_size)
             q_grid = filter_competing_drivers(q_grid)
 
         if len(q_grid) != effective_expected_size:
@@ -1060,7 +1091,9 @@ class FeatureEngineer:
         # If qualifying occurred, compute teammate qualifying gap; otherwise leave neutral/NaN
         tm_quali_feats = compute_teammate_quali_gap(q if has_actual_qualifying else None, drivers)
         grid_col_for_tm = "ActualStartingGrid" if "ActualStartingGrid" in q_grid.columns else "GridPosition"
-        tm_grid_feats = compute_teammate_grid_delta(q_grid, drivers, grid_col=grid_col_for_tm)
+        tm_grid_feats = compute_teammate_grid_delta(
+            q_grid, drivers, grid_col=grid_col_for_tm, expected_grid_size=effective_expected_size
+        )
         if has_actual_qualifying and not q.empty:
             q_for_tm = q
         elif q_grid_team_col is not None:
@@ -1411,10 +1444,15 @@ class FeatureEngineer:
         ]
         validate_stage_feature_contract(target_df, stage_clean, active_feature_cols, weekend_only=weekend_only)
 
-        if len(target_df) != effective_expected_size:
+        if target_df.empty or len(target_df) > effective_expected_size:
             raise ValueError(
-                f"Target feature count is {len(target_df)} (expected {effective_expected_size}) "
+                f"Target feature count is {len(target_df)} (expected 1..{effective_expected_size}) "
                 f"for {track_name}."
+            )
+        if len(target_df) < effective_expected_size:
+            logger.warning(
+                f"Target feature count is {len(target_df)} (< expected {effective_expected_size}) "
+                f"for {track_name}; proceeding with available active/confirmed entrants."
             )
 
         logger.info(f"Target dataset built successfully for {track_name}: {len(target_df)} drivers.")

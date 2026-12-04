@@ -338,7 +338,7 @@ class QualifyingPredictor:
             p_xgb = model_xgb.predict(X_te)
 
             ridge_fold = self.model_trainer.fit_ridge(X_tr, y_tr)
-            p_ridge = ridge_fold.predict(X_te)
+            p_ridge = np.clip(ridge_fold.predict(X_te), 1.0, float(max(expected_grid_size, len(te), 1)))
 
             rf_res.extend(p_rf)
             xgb_res.extend(p_xgb)
@@ -454,10 +454,11 @@ class QualifyingPredictor:
         xgb_final.fit(X_tr_full, y_tr_full)
         p_xgb_final = xgb_final.predict(X_tgt)
 
+        max_q_pos = float(max(expected_grid_size, len(target_df), 1))
         ridge_final = self.model_trainer.fit_ridge(X_tr_full, y_tr_full)
-        p_ridge_final = ridge_final.predict(X_tgt)
+        p_ridge_final = np.clip(ridge_final.predict(X_tgt), 1.0, max_q_pos)
 
-        scores = w_rf * p_rf_final + w_xgb * p_xgb_final + w_ridge * p_ridge_final
+        scores = np.clip(w_rf * p_rf_final + w_xgb * p_xgb_final + w_ridge * p_ridge_final, 1.0, max_q_pos)
         logger.info(
             f"Qualifying model '{selected_model_name}' weights: "
             f"{w_rf*100:.0f}% RF / {w_xgb*100:.0f}% XGB / {w_ridge*100:.0f}% Ridge"

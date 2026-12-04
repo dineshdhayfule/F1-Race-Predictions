@@ -220,6 +220,13 @@
       "pit_loss_seconds": 21.5,
       "deg_multiplier": 1.30
     },
+    "imola": {
+      "sc_probability": 0.55,
+      "vsc_probability": 0.40,
+      "red_flag_probability": 0.20,
+      "pit_loss_seconds": 25.0,
+      "deg_multiplier": 0.95
+    },
     "default_permanent": {
       "sc_probability": 0.50,
       "vsc_probability": 0.40,

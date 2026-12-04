@@ -10,6 +10,7 @@ regardless of whether the input is a display name, event pattern, slug, or alias
 
 from pathlib import Path
 import json
+import re
 from typing import Dict, List, Optional, Any
 from functools import lru_cache
 import copy
@@ -49,7 +50,6 @@ CANONICAL_ALIASES: Dict[str, str] = {
     "vegas": "las_vegas",
     "las_vegas_strip": "las_vegas",
     "brazil": "sao_paulo",
-    "spain": "barcelona",
     "great_britain": "silverstone",
     "uk": "silverstone",
     "azerbaijan": "baku",
@@ -165,12 +165,16 @@ def resolve_circuit_key(
         if disp_name and disp_name in clean_spaces:
             return k
 
-    # 4. Partial / fuzzy pattern match across event_name_patterns
+    # 4. Partial / fuzzy pattern match across event_name_patterns with word boundaries
+    clean_key_spaces = clean_key.replace("_", " ")
     for k, info in tracks_cfg.items():
         patterns = info.get("event_name_patterns", [])
         for pat in patterns:
             pat_clean = str(pat).lower().strip()
-            if pat_clean and (pat_clean in clean_spaces or pat_clean in clean_key):
+            if not pat_clean:
+                continue
+            pat_rx = re.compile(rf"\b{re.escape(pat_clean)}\b")
+            if pat_rx.search(clean_spaces) or pat_rx.search(clean_key_spaces):
                 return k
 
     return fallback
