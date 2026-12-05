@@ -90,6 +90,14 @@ def test_training_and_target_builders_tolerate_disabled_empty_subsystems():
     for features in (training, target):
         assert set(circuit_features).issubset(features.columns)
         assert np.isfinite(features[circuit_features].to_numpy(dtype=float)).all()
+        for col in (
+            "clean_air_long_run_gap_pct",
+            "grid_penalty_places",
+            "team_quali_ewma",
+            "tyre_compound_adjusted_quali_delta",
+            "driver_circuit_history_ewma",
+        ):
+            assert col in features.columns
 
 
 def test_target_builder_accepts_reduced_starter_count_and_rejects_oversized_grid():

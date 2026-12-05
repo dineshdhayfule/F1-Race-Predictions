@@ -300,7 +300,7 @@ def print_info(message: str) -> None:
     """Prints an informational status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #00B4D8]ℹ INFO[/]   {message}")
+        console.print(f" [bold #00B4D8]INFO[/]   {message}")
     else:
         print(f" {Colors.BLUE}[INFO]{Colors.RESET} {message}")
 
@@ -585,11 +585,20 @@ def print_table(
     num_cols = len(headers)
     str_rows = [[str(cell) if cell is not None else "" for cell in row] for row in rows]
 
-    col_widths = [len(strip_ansi(h)) for h in headers]
+    console = get_console()
+    use_rich = bool(HAS_RICH and console and _supports_color())
+
+    def _vis_len(val: str) -> int:
+        cleaned = strip_ansi(val)
+        if use_rich:
+            cleaned = re.sub(r"\[/?[^\]]+\]", "", cleaned)
+        return len(cleaned)
+
+    col_widths = [_vis_len(h) for h in headers]
     for row in str_rows:
         for i in range(num_cols):
             if i < len(row):
-                col_widths[i] = max(col_widths[i], len(strip_ansi(row[i])))
+                col_widths[i] = max(col_widths[i], _vis_len(row[i]))
 
     total_natural_width = sum(col_widths) + 3 * (num_cols - 1)
     min_needed = num_cols * 4 + 3 * (num_cols - 1)
@@ -599,13 +608,7 @@ def print_table(
         _print_stacked_table(headers, str_rows, title=title, term_width=term_width)
         return
 
-    if total_natural_width > term_width:
-        str_rows, col_widths = _truncate_table_columns(
-            headers, str_rows, col_widths, term_width, align_right
-        )
-
-    console = get_console()
-    if HAS_RICH and console and _supports_color():
+    if use_rich:
         box_type = box_style or ROUNDED
         table = Table(box=box_type, header_style="bold #00B4D8", border_style="#8E8E93", title=title)
         for i, h in enumerate(headers):
@@ -613,10 +616,15 @@ def print_table(
             is_numeric = col_widths[i] <= 8 and bool(align_right and i < len(align_right) and align_right[i])
             table.add_column(h, justify=justify, no_wrap=is_numeric, overflow="ellipsis")
         for row in str_rows:
-            table.add_row(*row)
+            rich_row = [Text.from_ansi(cell) if "\x1b[" in cell else cell for cell in row]
+            table.add_row(*rich_row)
         console.print(table)
         console.print()
     else:
+        if total_natural_width > term_width:
+            str_rows, col_widths = _truncate_table_columns(
+                headers, str_rows, col_widths, term_width, align_right
+            )
         _print_ascii_table(headers, str_rows, col_widths, align_right)
 
 
@@ -648,9 +656,99 @@ def paginate_text(text: str, page_size: Optional[int] = None) -> None:
 
 _PROB_SUB_BLOCKS = ("", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█")
 
+TEAM_COLORS: Dict[str, Tuple[str, str]] = {
+    "mercedes": ("#00D2BE", "#008F82"),
+    "ferrari": ("#E80020", "#A30016"),
+    "red_bull": ("#3671C6", "#1E468A"),
+    "mclaren": ("#FF8000", "#B35900"),
+    "racing_bulls": ("#6692FF", "#3B5FCC"),
+    "alpine": ("#0090FF", "#005EA6"),
+    "haas": ("#B6BABD", "#7A7E82"),
+    "audi": ("#E00613", "#96040D"),
+    "williams": ("#005AFF", "#003BB3"),
+    "aston_martin": ("#229971", "#15664B"),
+    "cadillac": ("#E5C100", "#9E8500"),
+}
 
-def render_probability_bar(pct: float, width: int = 10) -> str:
-    """Renders a sub-block precision probability bar e.g. █▊░░░░░░░░  17.0%."""
+_TEAM_ALIASES: Dict[str, str] = {
+    "mercedes": "mercedes",
+    "mercedes amg": "mercedes",
+    "mercedes amg petronas": "mercedes",
+    "ferrari": "ferrari",
+    "scuderia ferrari": "ferrari",
+    "red bull": "red_bull",
+    "red bull racing": "red_bull",
+    "oracle red bull": "red_bull",
+    "mclaren": "mclaren",
+    "racing bulls": "racing_bulls",
+    "rb": "racing_bulls",
+    "vcarb": "racing_bulls",
+    "visa cash app rb": "racing_bulls",
+    "visa cash app racing bulls": "racing_bulls",
+    "alphatauri": "racing_bulls",
+    "alpine": "alpine",
+    "bwt alpine": "alpine",
+    "haas": "haas",
+    "haas f1": "haas",
+    "moneygram haas": "haas",
+    "audi": "audi",
+    "sauber": "audi",
+    "kick sauber": "audi",
+    "stake f1": "audi",
+    "williams": "williams",
+    "atlassian williams": "williams",
+    "aston martin": "aston_martin",
+    "aston martin aramco": "aston_martin",
+    "cadillac": "cadillac",
+    "andretti cadillac": "cadillac",
+}
+
+
+def _normalize_team_key(team_name: Any) -> str:
+    """Normalizes a constructor display name into a canonical 2026 grid key."""
+    if team_name is None:
+        return ""
+    raw = str(team_name).strip().lower()
+    if not raw or raw in {"nan", "none", "unknown"}:
+        return ""
+    cleaned = re.sub(r"[_-]+", " ", raw)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if cleaned in _TEAM_ALIASES:
+        return _TEAM_ALIASES[cleaned]
+
+    # Strip common corporate/series suffixes iteratively while preserving 'racing bulls'
+    stripped = re.sub(r"\b(formula\s*1|formula\s*one|f1|scuderia|team)\b", "", cleaned)
+    stripped = re.sub(r"\s+", " ", stripped).strip()
+    if stripped in _TEAM_ALIASES:
+        return _TEAM_ALIASES[stripped]
+
+    if stripped != "racing bulls":
+        no_racing = re.sub(r"\bracing\b", "", stripped)
+        no_racing = re.sub(r"\s+", " ", no_racing).strip()
+        if no_racing in _TEAM_ALIASES:
+            return _TEAM_ALIASES[no_racing]
+
+    for alias, canon in _TEAM_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\b", cleaned):
+            return canon
+    return ""
+
+
+def get_team_colors(team_name: Any) -> Optional[Tuple[str, str]]:
+    """Returns (primary_hex, secondary_hex) for a constructor, or None if unknown."""
+    key = _normalize_team_key(team_name)
+    return TEAM_COLORS.get(key)
+
+
+def render_probability_bar(
+    pct: float,
+    width: int = 10,
+    scale_max: float = 100.0,
+    team_name: Optional[str] = None,
+    podium_pct: Optional[float] = None,
+) -> str:
+    """Renders a sub-block precision probability bar with optional team colors and podium depth."""
     if pct < 0.0:
         pct = 0.0
     if pct > 100.0:
@@ -663,7 +761,11 @@ def render_probability_bar(pct: float, width: int = 10) -> str:
         elif tw < 75:
             width = 6
 
-    total_eighths = int(round((pct / 100.0) * width * 8))
+    effective_max = scale_max if scale_max > 0.0 else 100.0
+    linear_ratio = min(1.0, max(0.0, pct / effective_max))
+    # Gentle perceptual curve (gamma=0.75) so low single-digit shares retain distinct sub-block steps
+    fill_ratio = linear_ratio ** 0.75 if linear_ratio > 0.0 else 0.0
+    total_eighths = int(round(fill_ratio * width * 8))
     if pct > 0.0 and total_eighths == 0:
         total_eighths = 1
     total_eighths = min(width * 8, max(0, total_eighths))
@@ -671,20 +773,48 @@ def render_probability_bar(pct: float, width: int = 10) -> str:
     full_cells = total_eighths // 8
     rem_eighths = total_eighths % 8
     partial = _PROB_SUB_BLOCKS[rem_eighths] if rem_eighths > 0 and full_cells < width else ""
-    empty_cells = max(0, width - full_cells - (1 if partial else 0))
-    bar = ("█" * full_cells) + partial + ("░" * empty_cells)
+    used_primary = full_cells + (1 if partial else 0)
+
+    secondary_cells = 0
+    if podium_pct is not None:
+        try:
+            pod_val = float(podium_pct)
+            if math.isfinite(pod_val) and pod_val > pct:
+                pod_cells = int(round(min(1.0, max(0.0, pod_val / 100.0)) * width))
+                secondary_cells = max(0, min(width - used_primary, pod_cells - used_primary))
+        except (TypeError, ValueError):
+            secondary_cells = 0
+
+    empty_cells = max(0, width - used_primary - secondary_cells)
+    full_part = "█" * full_cells
+    secondary_part = "▒" * secondary_cells
+    empty_spaces = " " * empty_cells
 
     if HAS_RICH and _supports_color():
-        if pct >= 50.0:
-            color = "#00D084"
+        team_palette = get_team_colors(team_name) if team_name else None
+        if team_palette is not None:
+            color, sec_color = team_palette
+        elif pct >= 50.0:
+            color, sec_color = "#00D084", "#008F5A"
         elif pct >= 20.0:
-            color = "#00B4D8"
+            color, sec_color = "#00B4D8", "#007A94"
         elif pct >= 5.0:
-            color = "#FFB800"
+            color, sec_color = "#FFB800", "#9E7200"
         else:
-            color = "#8E8E93"
-        return f"[{color}]{bar}[/] {pct:5.1f}%"
-    return f"{bar} {pct:5.1f}%"
+            color, sec_color = "#8E8E93", "#58585C"
+        track_bg = "#242426"
+        parts = []
+        if full_part:
+            parts.append(f"[{color}]{full_part}[/]")
+        if partial:
+            parts.append(f"[{color} on {track_bg}]{partial}[/]")
+        if secondary_part:
+            parts.append(f"[{sec_color} on {track_bg}]{secondary_part}[/]")
+        if empty_spaces:
+            parts.append(f"[on {track_bg}]{empty_spaces}[/]")
+        return f"{''.join(parts)} {pct:5.1f}%"
+    empty_ascii = "░" * empty_cells
+    return f"{full_part}{partial}{secondary_part}{empty_ascii} {pct:5.1f}%"
 
 
 def print_podium(

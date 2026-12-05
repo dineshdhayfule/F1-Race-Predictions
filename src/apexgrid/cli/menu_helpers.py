@@ -74,6 +74,44 @@ def format_grid_display(
     return "-"
 
 
+def compute_grid_position_delta(
+    grid_raw: Any = None,
+    prov_raw: Any = None,
+    raw_pit: Any = 0,
+    pred_pos: Any = None,
+) -> Optional[int]:
+    """
+    Computes position gain/loss relative to starting grid: grid_numeric - pred_pos.
+    Positive means gained positions (e.g., ~P6 -> Pos 3 => +3).
+    Returns None for pit-lane starts or when either grid or predicted position is unavailable.
+    """
+    try:
+        is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
+    except (ValueError, TypeError):
+        is_pit = False
+    if is_pit or pd.isna(pred_pos):
+        return None
+    try:
+        pos_num = int(round(float(pred_pos)))
+    except (ValueError, TypeError):
+        return None
+
+    grid_num: Optional[int] = None
+    for candidate in (grid_raw, prov_raw):
+        if pd.notna(candidate):
+            try:
+                val = float(candidate)
+                if pd.notna(val) and float("-inf") < val < float("inf"):
+                    grid_num = int(round(val))
+                    break
+            except (ValueError, TypeError):
+                continue
+
+    if grid_num is None or grid_num <= 0:
+        return None
+    return grid_num - pos_num
+
+
 def select_probability_podium(df: pd.DataFrame) -> List[Dict[str, Any]]:
     """
     Selects top 3 drivers for podium display based strictly on:

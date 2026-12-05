@@ -25,13 +25,10 @@ def _load_config():
     return json.loads((ROOT / "src" / "apexgrid" / "config" / "model_config.json").read_text(encoding="utf-8"))
 
 
-def test_exact_45_feature_configuration():
+def test_exact_32_feature_configuration():
     config = _load_config()
-    assert len(config["features"]) == 45
+    assert len(config["features"]) == 32
     assert {
-        "circuit_laps",
-        "circuit_length_km",
-        "circuit_turns",
         "circuit_overtaking_ease",
         "circuit_is_street",
     }.issubset(config["features"])
@@ -43,8 +40,16 @@ def test_exact_45_feature_configuration():
 
 def test_feature_pruning_flags_are_authoritative():
     config = _load_config()
-    pruned = {"sprint_quali_pos"}
-    assert len(config["features"]) == 45
+    pruned = {
+        "sprint_quali_pos",
+        "circuit_laps", "circuit_length_km", "circuit_turns",
+        "GridPosition", "grid_retention_prob",
+        "QualifyingPosition", "q1_gap_pct", "q2_gap_pct", "q3_gap_pct",
+        "practice_rank", "fp1_gap_pct", "fp3_gap_pct",
+        "recent_finish", "recent_grid", "recent_points",
+        "avg_finish", "avg_grid", "total_points",
+    }
+    assert len(config["features"]) == 32
     assert pruned.isdisjoint(set(config["features"]))
 
 
@@ -63,8 +68,8 @@ def test_stage_feature_mask_pre_fp1():
     df = pd.DataFrame([{c: 1.0 for c in config["features"]}])
     masked = apply_stage_feature_mask(df, "pre_fp1")
     assert np.isnan(masked["practice_gap_pct"].iloc[0])
-    assert np.isnan(masked["QualifyingPosition"].iloc[0])
-    assert np.isnan(masked["GridPosition"].iloc[0])
+    assert np.isnan(masked["quali_pos_norm"].iloc[0])
+    assert np.isnan(masked["grid_norm"].iloc[0])
 
 
 def test_effective_features_follow_stage_cutoffs_without_mutating_config():
@@ -73,13 +78,16 @@ def test_effective_features_follow_stage_cutoffs_without_mutating_config():
 
     pre_fp1 = get_effective_feature_columns(configured, "pre_fp1")
     after_fp1 = get_effective_feature_columns(configured, "after_fp1")
+    after_fp2 = get_effective_feature_columns(configured, "after_fp2")
     after_qualifying = get_effective_feature_columns(configured, "after_qualifying")
 
-    assert "GridPosition" not in pre_fp1
-    assert "QualifyingPosition" not in pre_fp1
-    assert "fp1_gap_pct" not in pre_fp1
-    assert "fp1_gap_pct" in after_fp1
-    assert "GridPosition" not in after_fp1
+    assert "grid_norm" not in pre_fp1
+    assert "quali_pos_norm" not in pre_fp1
+    assert "fp2_gap_pct" not in pre_fp1
+    assert "practice_gap_pct" in after_fp1
+    assert "fp2_gap_pct" not in after_fp1
+    assert "fp2_gap_pct" in after_fp2
+    assert "grid_norm" not in after_fp1
     assert after_qualifying == configured
     assert config["features"] == configured
 
@@ -120,7 +128,9 @@ def test_pre_fp1_training_masks_same_weekend_information():
 
 def test_stage_feature_mask_practice_cutoffs():
     config = _load_config()
-    df = pd.DataFrame([{c: 1.0 for c in config["features"]}])
+    row = {c: 1.0 for c in config["features"]}
+    row.update({"fp1_gap_pct": 1.0, "fp3_gap_pct": 1.0})
+    df = pd.DataFrame([row])
     for stage, observed in [
         ("after_fp1", ["fp1_gap_pct"]),
         ("after_fp2", ["fp1_gap_pct", "fp2_gap_pct"]),
@@ -128,16 +138,16 @@ def test_stage_feature_mask_practice_cutoffs():
     ]:
         masked = apply_stage_feature_mask(df.copy(), stage)
         assert all(not np.isnan(masked[c].iloc[0]) for c in observed)
-        assert np.isnan(masked["QualifyingPosition"].iloc[0])
-        assert np.isnan(masked["GridPosition"].iloc[0])
+        assert np.isnan(masked["quali_pos_norm"].iloc[0])
+        assert np.isnan(masked["grid_norm"].iloc[0])
 
 
 def test_after_qualifying_reveals_grid_features():
     config = _load_config()
     df = pd.DataFrame([{c: 1.0 for c in config["features"]}])
     masked = apply_stage_feature_mask(df, "after_qualifying")
-    assert not np.isnan(masked["QualifyingPosition"].iloc[0])
-    assert not np.isnan(masked["GridPosition"].iloc[0])
+    assert not np.isnan(masked["quali_pos_norm"].iloc[0])
+    assert not np.isnan(masked["grid_norm"].iloc[0])
     assert not np.isnan(masked["is_pit_lane_start"].iloc[0])
 
 

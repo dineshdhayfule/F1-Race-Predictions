@@ -309,8 +309,25 @@ class MonteCarloSimulator:
             dnf_matrix = rng.random((num_sims, n)) < dnf_prob_mat
             dnf_counts = dnf_matrix.sum(axis=0, dtype=np.int64)
 
-            # Baseline pace + strategy execution noise (S, N)
-            noise = rng.normal(0.0, sigma_mat)
+            # Baseline pace + correlated constructor shock + strategy execution noise (S, N)
+            rho = 0.35
+            team_keys = []
+            for i_drv, drv_row in active_df.iterrows():
+                t_val = str(drv_row.get("TeamName", "") or "").strip()
+                if not t_val or t_val.lower() in {"nan", "none", "unknown"}:
+                    team_keys.append(f"__solo_{i_drv}")
+                else:
+                    team_keys.append(t_val.lower())
+            unique_teams: Dict[str, int] = {}
+            team_idx = np.empty(n, dtype=np.int64)
+            for i_drv, tk in enumerate(team_keys):
+                if tk not in unique_teams:
+                    unique_teams[tk] = len(unique_teams)
+                team_idx[i_drv] = unique_teams[tk]
+            team_z = rng.normal(0.0, 1.0, size=(num_sims, len(unique_teams)))
+            driver_z = rng.normal(0.0, 1.0, size=(num_sims, n))
+            combined_z = rho * team_z[:, team_idx] + np.sqrt(1.0 - rho ** 2) * driver_z
+            noise = combined_z * sigma_mat
             if self.enable_pit_strategy:
                 strat_noise = rng.normal(0.0, 0.75, size=(num_sims, n)) + strat_time_loss[None, :]
             else:

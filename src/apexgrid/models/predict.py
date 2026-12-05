@@ -20,10 +20,64 @@ STAGE_GRID_DISCOUNTS: Dict[str, float] = {
     "pre_fp1": 0.40,
     "after_fp1": 0.45,
     "after_fp2": 0.50,
-    "after_fp3": 0.60,
+    "after_fp3": 0.65,
     "after_sprint_qualifying": 0.55,
     "after_sprint_race": 0.65,
+    "after_sprint": 0.65,
 }
+
+
+def resolve_stage_grid_discount(
+    stage: Optional[str],
+    circuit_type: Optional[str] = None,
+    overtaking_ease: Optional[float] = None,
+    default_discount: float = 0.5,
+) -> float:
+    """
+    Resolves the provisional-grid discount factor for a pre-qualifying stage,
+    optionally adjusting for circuit overtaking characteristics.
+    """
+    stage_clean = str(stage).lower().strip() if stage is not None else ""
+    base = float(STAGE_GRID_DISCOUNTS.get(stage_clean, default_discount))
+
+    c_type = str(circuit_type or "").lower().strip()
+    ot_val: Optional[float] = None
+    if overtaking_ease is not None:
+        try:
+            f_ot = float(overtaking_ease)
+            if np.isfinite(f_ot):
+                ot_val = f_ot
+        except (TypeError, ValueError):
+            ot_val = None
+
+    if c_type == "street" or (ot_val is not None and ot_val < 0.40):
+        return float(min(0.85, base * 1.10))
+    if ot_val is not None and ot_val > 0.60:
+        return float(base * 0.90)
+    return base
+
+
+def resolve_stage_ensemble_weights(
+    config: Dict[str, Any],
+    stage: Optional[str] = None,
+) -> Tuple[float, float, float]:
+    """
+    Resolves (rf_weight, xgb_weight, ridge_weight) for a prediction stage.
+    Checks model_selection.stage_weights[stage] first, falling back to promoted_ensemble (0.40/0.30/0.30).
+    """
+    sel_cfg = config.get("model_selection", {})
+    promoted = sel_cfg.get("promoted_ensemble", {})
+    stage_weights = sel_cfg.get("stage_weights", {})
+    stage_clean = str(stage).lower().strip() if stage is not None else ""
+    src = stage_weights.get(stage_clean) if (stage_clean and isinstance(stage_weights, dict) and isinstance(stage_weights.get(stage_clean), dict)) else promoted
+
+    w_rf = float(src.get("rf_weight", promoted.get("rf_weight", 0.40)))
+    w_xgb = float(src.get("xgb_weight", promoted.get("xgb_weight", 0.30)))
+    w_ridge = float(src.get("ridge_weight", promoted.get("ridge_weight", 0.30)))
+    tot = w_rf + w_xgb + w_ridge
+    if tot > 0.0 and np.isfinite(tot):
+        return w_rf / tot, w_xgb / tot, w_ridge / tot
+    return 0.40, 0.30, 0.30
 
 
 class Predictor:
@@ -72,11 +126,13 @@ class Predictor:
                 base_grid_w = float(cw.get("grid_weight", self.grid_weight))
 
         if is_provisional:
-            stage_clean = str(stage).lower().strip() if stage is not None else None
-            if stage_clean and stage_clean in STAGE_GRID_DISCOUNTS:
-                discount = STAGE_GRID_DISCOUNTS[stage_clean]
-            else:
-                discount = float(self.config.get("blending", {}).get("provisional_grid_discount", 0.5))
+            default_disc = float(self.config.get("blending", {}).get("provisional_grid_discount", 0.5))
+            discount = resolve_stage_grid_discount(
+                stage=stage,
+                circuit_type=circuit_type,
+                overtaking_ease=overtaking_ease,
+                default_discount=default_disc,
+            )
             grid_w = base_grid_w * discount
             return 1.0 - grid_w, grid_w
 
@@ -164,9 +220,10 @@ class Predictor:
                 raise ValueError("Requested model mode 'ridge' but ridge_model is None.")
             ml_pred = ridge_pred
         elif mode in ("ensemble", "multi", "multi_model", "auto"):
-            w_rf = float(self.rf_weight) if rf_weight is None else float(rf_weight)
-            w_xgb = float(self.xgb_weight) if xgb_weight is None else float(xgb_weight)
-            w_ridge = float(self.ridge_weight) if ridge_weight is None else float(ridge_weight)
+            stg_rf, stg_xgb, stg_ridge = resolve_stage_ensemble_weights(self.config, stage=stage)
+            w_rf = stg_rf if rf_weight is None else float(rf_weight)
+            w_xgb = stg_xgb if xgb_weight is None else float(xgb_weight)
+            w_ridge = stg_ridge if ridge_weight is None else float(ridge_weight)
             if rf_pred is None:
                 w_rf = 0.0
             if xgb_pred is None:

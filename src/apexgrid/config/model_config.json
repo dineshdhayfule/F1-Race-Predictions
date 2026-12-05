@@ -7,6 +7,7 @@
     "fallback_sigma": 2.85,
     "fallback_dnf_prob": 0.158,
     "incident_shock_scale": 1.5,
+    "grid_tier_variance_scale": 0.25,
     "stage_sigma_map": {
       "pre_fp1": 3.80,
       "after_fp1": 3.50,
@@ -26,6 +27,18 @@
       "rf_weight": 0.40,
       "xgb_weight": 0.30,
       "ridge_weight": 0.30
+    },
+    "stage_weights": {
+      "after_qualifying": {
+        "rf_weight": 0.25,
+        "xgb_weight": 0.25,
+        "ridge_weight": 0.50
+      },
+      "before_race": {
+        "rf_weight": 0.25,
+        "xgb_weight": 0.25,
+        "ridge_weight": 0.50
+      }
     }
   },
   "blending": {
@@ -60,39 +73,25 @@
     "weather_aware_prediction": false
   },
   "features": [
-    "circuit_laps",
-    "circuit_length_km",
-    "circuit_turns",
     "circuit_overtaking_ease",
     "circuit_is_street",
-    "GridPosition",
     "grid_norm",
     "expected_grid_finish",
-    "grid_retention_prob",
-    "QualifyingPosition",
+    "grid_penalty_places",
     "quali_pos_norm",
     "quali_gap_pct",
     "quali_no_time",
-    "q1_gap_pct",
-    "q2_gap_pct",
-    "q3_gap_pct",
     "practice_gap_pct",
-    "practice_rank",
     "practice_laps_norm",
-    "fp1_gap_pct",
     "fp2_gap_pct",
-    "fp3_gap_pct",
+    "tyre_compound_adjusted_quali_delta",
     "driver_finish_ewma",
     "driver_quali_ewma",
     "driver_dnf_rate",
-    "recent_finish",
-    "recent_grid",
-    "recent_points",
-    "avg_finish",
-    "avg_grid",
-    "total_points",
+    "driver_circuit_history_ewma",
     "races_completed",
     "team_finish_ewma",
+    "team_quali_ewma",
     "team_points_rate",
     "team_avg_finish",
     "team_points",
@@ -103,14 +102,15 @@
     "driver_teammate_h2h_ratio",
     "is_pit_lane_start",
     "long_run_pace_gap_pct",
+    "clean_air_long_run_gap_pct",
     "long_run_pace_rank",
     "race_pace_consistency"
   ],
   "models": {
     "random_forest": {
       "n_estimators": 500,
-      "max_depth": 8,
-      "min_samples_leaf": 2,
+      "max_depth": 6,
+      "min_samples_leaf": 4,
       "n_jobs": -1
     },
     "xgboost": {

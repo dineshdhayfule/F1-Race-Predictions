@@ -162,8 +162,8 @@ class DataValidator:
 
         if "simulation_start_rank" in df.columns and df["simulation_start_rank"].notna().any():
             sim_num = pd.to_numeric(df["simulation_start_rank"], errors="coerce")
-            if sim_num.isna().any():
-                errors.append("simulation_start_rank contains missing or non-numeric values.")
+            if sim_num.isna().any() or not np.isfinite(sim_num).all():
+                errors.append("simulation_start_rank contains missing or non-finite values.")
             else:
                 sim_vals = sorted(sim_num.astype(int).tolist())
                 if sim_vals != list(range(1, len(df) + 1)):
@@ -176,8 +176,8 @@ class DataValidator:
             )
             grid_col = "ActualStartingGrid" if "ActualStartingGrid" in df.columns else "GridPosition"
             phys_grid = pd.to_numeric(df.loc[~is_pit, grid_col], errors="coerce")
-            if phys_grid.isna().any():
-                errors.append("Physical starter GridPosition contains missing or non-numeric values.")
+            if phys_grid.isna().any() or not np.isfinite(phys_grid).all():
+                errors.append("Physical starter GridPosition contains missing or non-finite values.")
             else:
                 grid_vals = sorted(phys_grid.astype(int).tolist())
                 expected_vals = list(range(1, len(phys_grid) + 1))

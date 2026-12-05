@@ -200,10 +200,14 @@ def compute_season_driver_stats(
         finishes = []
         for _, row in grp.iterrows():
             pos_val = pd.to_numeric(row.get("Position"), errors="coerce")
-            if pd.notna(pos_val):
+            if has_status:
+                is_classified = classify_race_status(row.get("Status")) == "FINISHED"
+            elif "is_dnf" in grp.columns:
+                is_classified = not bool(row.get("is_dnf", False))
+            else:
+                is_classified = True
+            if pd.notna(pos_val) and is_classified:
                 finishes.append(float(pos_val))
-            elif has_status and classify_race_status(row.get("Status")) in {"RETIRED", "NC", "DSQ"}:
-                finishes.append(float(default_pos * 1.5))
         grid_series = pd.to_numeric(grp["GridPosition"], errors="coerce")
         grid_series = grid_series.where(grid_series.isna() | (grid_series > 0), float(default_pos * 1.5))
         grids = grid_series.dropna().tolist()
@@ -252,11 +256,15 @@ def compute_season_driver_stats(
             dsq_rate = 0.0
             nc_rate = 0.0
 
+        team_col = "TeamName" if "TeamName" in grp.columns else ("Team" if "Team" in grp.columns else None)
+        last_team = str(grp[team_col].dropna().iloc[-1]) if (team_col and not grp[team_col].dropna().empty) else ""
         driver_stats[str(drv)] = {
             "avg_finish": float(np.mean(finishes)) if finishes else default_pos,
             "avg_grid": float(np.mean(grids)) if grids else default_pos,
             "total_points": float(sum(points)),
             "races_completed": int(total_races),
+            "classified_finishes": int(len(finishes)),
+            "last_team": last_team,
             "recent_finish": float(finishes[-1]) if finishes else default_pos,
             "recent_grid": float(grids[-1]) if grids else default_pos,
             "recent_points": float(points[-1]) if points else 0.0,
@@ -343,11 +351,38 @@ def build_season_form(
                 )
                 rounds = grp["Round"].nunique()
 
+                team_finish_ewma = float(ewma(round_means, alpha=alpha)) if round_means else default_pos
+                team_quali_ewma = team_finish_ewma
+                if not prior_q.empty and "Position" in prior_q.columns:
+                    q_team_col = "TeamName" if "TeamName" in prior_q.columns else ("Team" if "Team" in prior_q.columns else None)
+                    if q_team_col:
+                        q_tgrp = prior_q[prior_q[q_team_col] == team].copy()
+                        if not q_tgrp.empty:
+                            q_tgrp["_qpos"] = pd.to_numeric(q_tgrp["Position"], errors="coerce")
+                            q_round_means = (
+                                q_tgrp.groupby("Round", sort=True)["_qpos"].mean().dropna().tolist()
+                                if "Round" in q_tgrp.columns
+                                else q_tgrp["_qpos"].dropna().tolist()
+                            )
+                            if q_round_means:
+                                team_quali_ewma = float(ewma(q_round_means, alpha=alpha))
+
                 team_stats[str(team)] = {
                     "team_avg_finish": float(np.mean(finishes)) if finishes else default_pos,
-                    "team_finish_ewma": float(ewma(round_means, alpha=alpha)) if round_means else default_pos,
+                    "team_finish_ewma": team_finish_ewma,
+                    "team_quali_ewma": team_quali_ewma,
                     "team_points": float(sum(points)),
                     "team_points_rate": float(sum(points) / max(len(grp), 1)),
                 }
+
+    # Warm-start zero-classified-finish drivers from their constructor's baseline + 1.0 rookie offset
+    for drv_key, d_info in driver_stats.items():
+        if d_info.get("classified_finishes", 0) == 0:
+            t_name = d_info.get("last_team", "")
+            if t_name and t_name in team_stats:
+                warm_start = float(team_stats[t_name]["team_finish_ewma"]) + 1.0
+                d_info["driver_finish_ewma"] = warm_start
+                if d_info.get("driver_quali_ewma") == default_pos:
+                    d_info["driver_quali_ewma"] = warm_start
 
     return driver_stats, team_stats

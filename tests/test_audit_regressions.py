@@ -195,3 +195,49 @@ def test_hybrid_mode_uses_own_residuals_not_winner_residuals(monkeypatch):
     }
     model_ctx = pipeline._fit_and_evaluate_models(ctx, data_ctx)
     np.testing.assert_allclose(model_ctx["residuals"], np.array([-0.5, -0.5]))
+
+
+def test_validate_target_grid_rejects_non_finite_values():
+    for bad_val in (float("inf"), -float("inf")):
+        df_phys = pd.DataFrame({"Abbreviation": ["VER"], "GridPosition": [bad_val]})
+        ok, errs = DataValidator.validate_target_grid(df_phys)
+        assert ok is False
+        assert any("non-finite" in e or "missing" in e for e in errs)
+
+        df_sim = pd.DataFrame({"Abbreviation": ["VER"], "simulation_start_rank": [bad_val]})
+        ok_sim, errs_sim = DataValidator.validate_target_grid(df_sim)
+        assert ok_sim is False
+        assert any("non-finite" in e or "missing" in e for e in errs_sim)
+
+
+def test_compute_driver_race_pace_does_not_mutate_input_stints():
+    from apexgrid.features.race_pace import compute_driver_race_pace
+
+    stints = [
+        {
+            "driver": "VER",
+            "session": "fp2",
+            "stint_number": 1,
+            "compound": "MEDIUM",
+            "lap_count": 10,
+            "mean_lap": 90.0,
+            "median_lap": 90.0,
+            "std_lap": 0.2,
+            "fuel_adj_mean_lap": 90.15,
+            "deg_slope": 0.05,
+            "raw_lap_times": [90.0] * 10,
+        }
+    ]
+    snapshot = dict(stints[0])
+    compute_driver_race_pace(stints, ["VER"])
+    assert stints[0] == snapshot
+    assert "_eff_weight" not in stints[0]
+
+
+def test_compute_grid_position_delta():
+    from apexgrid.cli.menu_helpers import compute_grid_position_delta
+
+    assert compute_grid_position_delta(grid_raw=np.nan, prov_raw=6, raw_pit=0, pred_pos=3) == 3
+    assert compute_grid_position_delta(grid_raw=4, prov_raw=np.nan, raw_pit=0, pred_pos=7) == -3
+    assert compute_grid_position_delta(grid_raw=2, prov_raw=np.nan, raw_pit=0, pred_pos=2) == 0
+    assert compute_grid_position_delta(grid_raw=np.nan, prov_raw=5, raw_pit=1, pred_pos=10) is None

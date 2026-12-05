@@ -941,9 +941,9 @@ class RacePredictionPipeline:
         pred_csv_path = track_output_dir / f"{track_key}_{year}_{stage}_predictions.csv"
         std_pred_cols = [
             "Abbreviation", "TeamName", "QualifyingPosition", "GridPenalty",
-            "ActualStartingGrid", "ExpectedFinish", "MedianFinish",
+            "ActualStartingGrid", "ExpectedFinish", "ExpFinishClassified", "MedianFinish",
             "WinProbability", "Top3Probability", "Top5Probability",
-            "PointsProbability", "P5", "P25", "P50", "P75", "P95",
+            "PointsProbability", "P5", "P10", "P25", "P50", "P75", "P90", "P95",
             "MLExpectedFinish", "PredictedPosition"
         ]
         export_df = sim_results[[c for c in std_pred_cols if c in sim_results.columns]].copy()
@@ -1125,9 +1125,9 @@ class RacePredictionPipeline:
 
         # Mandatory prediction columns that MUST NOT contain NaN for active starters
         mandatory_prediction_cols = [
-            "ExpectedFinish", "MedianFinish", "WinProbability", "Top3Probability",
+            "ExpectedFinish", "ExpFinishClassified", "MedianFinish", "WinProbability", "Top3Probability",
             "Top5Probability", "PointsProbability", "PredictedPosition",
-            "P5", "P25", "P50", "P75", "P95"
+            "P5", "P10", "P25", "P50", "P75", "P90", "P95"
         ]
         for col in mandatory_prediction_cols:
             if col in active_sim.columns:

@@ -61,12 +61,24 @@ def print_error(message: str, exc: Optional[Exception] = None, debug: bool = Fal
         console.print(f"\n[dim]{traceback.format_exc()}[/dim]")
 
 
-def render_probability_bar(prob_pct: float, width: int = 10) -> str:
+def render_probability_bar(
+    prob_pct: float,
+    width: int = 10,
+    scale_max: float = 100.0,
+    team_name: Optional[str] = None,
+    podium_pct: Optional[float] = None,
+) -> str:
     """Renders visual horizontal probability bar with sub-block precision."""
     if pd.isna(prob_pct):
         return "N/A"
     from apexgrid.cli.terminal_ui import render_probability_bar as _render_ui_bar
-    return _render_ui_bar(float(prob_pct or 0.0), width=width)
+    return _render_ui_bar(
+        float(prob_pct or 0.0),
+        width=width,
+        scale_max=scale_max,
+        team_name=team_name,
+        podium_pct=podium_pct,
+    )
 
 
 # ==============================================================================
@@ -304,12 +316,16 @@ def cmd_predict(
     table.add_column("Driver", style="bold")
     table.add_column("Team", style=MUTED_GREY)
     table.add_column("Grid", justify="right")
+    table.add_column("+/-", justify="right")
     table.add_column("ExpFinish", justify="right", style=TELEMETRY_CYAN)
     table.add_column("ClsFin", justify="right", style=MUTED_GREY)
-    table.add_column("Win %", justify="right")
+    table.add_column("Win %", justify="left")
     table.add_column("Podium %", justify="right")
     table.add_column("Points %", justify="right")
     table.add_column("80% Range", justify="center", style=MUTED_GREY)
+
+    win_series = pd.to_numeric(top_df["WinProbability"], errors="coerce").dropna() if "WinProbability" in top_df.columns else pd.Series(dtype=float)
+    win_scale_max = max(40.0, float(win_series.max())) if not win_series.empty else 100.0
 
     for _, r in top_df.iterrows():
         raw_pos = r.get("PredictedPosition")
@@ -334,7 +350,15 @@ def cmd_predict(
         prov_raw = r.get("provisional_grid_position")
         raw_pit = r.get("is_pit_lane_start", 0)
         from apexgrid.cli.menu import format_grid_display
+        from apexgrid.cli.menu_helpers import compute_grid_position_delta
         grid_str = format_grid_display(grid_raw, prov_raw, raw_pit)
+        delta = compute_grid_position_delta(grid_raw, prov_raw, raw_pit, raw_pos)
+        if delta is None or delta == 0:
+            delta_str = f"[{MUTED_GREY}]-[/]"
+        elif delta > 0:
+            delta_str = f"[{GREEN_FLAG}]+{delta}[/]"
+        else:
+            delta_str = f"[{APEX_RED}]{delta}[/]"
 
         exp_raw = r.get("ExpectedFinish")
         exp_str = f"{exp_raw:.2f}" if pd.notna(exp_raw) else "-"
@@ -343,7 +367,18 @@ def cmd_predict(
         win_val = r.get('WinProbability')
         pod_val = r.get('Top3Probability')
         pts_val = r.get('PointsProbability')
-        win_str = render_probability_bar(win_val, width=6) if pd.notna(win_val) else "N/A"
+        team_raw = r.get("TeamName")
+        win_str = (
+            render_probability_bar(
+                win_val,
+                width=6,
+                scale_max=win_scale_max,
+                team_name=str(team_raw) if pd.notna(team_raw) else None,
+                podium_pct=float(pod_val) if pd.notna(pod_val) else None,
+            )
+            if pd.notna(win_val)
+            else "N/A"
+        )
         pod_str = f"{float(pod_val):.1f}%" if pd.notna(pod_val) else "N/A"
         pts_str = f"{float(pts_val):.1f}%" if pd.notna(pts_val) else "N/A"
         p_low, p_high = r.get("P10"), r.get("P90")
@@ -356,6 +391,7 @@ def cmd_predict(
             f"[{pos_style}]{r.get('Abbreviation', '')}[/]",
             str(r.get("TeamName", ""))[:20],
             grid_str,
+            delta_str,
             exp_str,
             cls_str,
             win_str,

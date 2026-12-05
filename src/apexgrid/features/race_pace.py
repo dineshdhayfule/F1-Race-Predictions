@@ -148,6 +148,24 @@ def extract_stints_from_laps(
         raw_times = valid_laps["LapTimeSeconds"].values
         n_laps = len(raw_times)
 
+        # Clean-air subset: exclude non-green TrackStatus and slow traffic-affected laps (> 1.035 * median)
+        ca_mask = pd.Series(True, index=valid_laps.index)
+        if "TrackStatus" in valid_laps.columns:
+            ts_str = valid_laps["TrackStatus"].astype(str).str.strip()
+            ca_mask &= valid_laps["TrackStatus"].isna() | ts_str.isin({"", "1", "1.0", "nan", "None"})
+        if "IsAccurate" in valid_laps.columns:
+            acc_mask = ca_mask & valid_laps["IsAccurate"].fillna(False).astype(bool)
+            if int(acc_mask.sum()) >= 2:
+                ca_mask = acc_mask
+        ca_mask &= valid_laps["LapTimeSeconds"] <= med_lap * 1.035
+        ca_laps = valid_laps.loc[ca_mask]
+        if len(ca_laps) >= 2:
+            ca_raw = ca_laps["LapTimeSeconds"].values
+            ca_fuel_adj = ca_raw + (fuel_correction_per_lap * np.arange(len(ca_raw)))
+            ca_fuel_adj_mean = float(np.mean(ca_fuel_adj))
+        else:
+            ca_fuel_adj_mean = None
+
         # Estimated fuel-load correction: later laps are lighter/faster, so add fuel burn back
         # to normalize all laps in the stint to the start-of-stint fuel load
         lap_indices = np.arange(n_laps)
@@ -173,6 +191,7 @@ def extract_stints_from_laps(
             "best_lap": float(np.min(raw_times)),
             "std_lap": float(np.std(raw_times)),
             "fuel_adj_mean_lap": float(np.mean(fuel_adj_times)),
+            "clean_air_fuel_adj_mean_lap": ca_fuel_adj_mean if ca_fuel_adj_mean is not None else float(np.mean(fuel_adj_times)),
             "deg_slope": round(deg_slope, 4),
         }
         stints.append(stint_info)
@@ -218,6 +237,7 @@ def compute_driver_race_pace(
                 "best_stint_mean": np.nan,
                 "best_stint_median": np.nan,
                 "fuel_adj_pace": np.nan,
+                "clean_air_fuel_adj_pace": np.nan,
                 "race_pace_consistency": np.nan,
                 "race_pace_sample_count": 0,
                 "long_run_stint_length": 0,
@@ -226,36 +246,48 @@ def compute_driver_race_pace(
             })
             continue
 
+        # Work on shallow copies so input stint dicts are never mutated in-place
+        d_stints = [dict(s) for s in d_stints]
+
         # Normalize each stint to Medium compound baseline
         for s in d_stints:
             cmp_key = str(s.get("compound", "MEDIUM")).upper()
             c_delta = COMPOUND_PACE_DELTAS.get(cmp_key, 0.0)
             s["compound_pace_delta"] = c_delta
             s["normalized_mean_lap"] = s["fuel_adj_mean_lap"] - c_delta
+            ca_mean = s.get("clean_air_fuel_adj_mean_lap", s["fuel_adj_mean_lap"])
+            s["normalized_clean_air_lap"] = float(ca_mean) - c_delta
 
         # Prioritize dry race-relevant stints when available; weight by session twilight relevance and lap count
         dry_stints = [s for s in d_stints if str(s.get("compound", "")).upper() not in {"INTERMEDIATE", "WET"}]
         rep_stints = dry_stints if dry_stints else d_stints
 
+        weighted_stints = []
         for s in rep_stints:
             raw_sess = s.get("session")
             if raw_sess is None or str(raw_sess).strip() == "":
                 sess_w = 1.0
             else:
                 sess_w = SESSION_WEIGHTS.get(str(raw_sess).lower().strip(), 0.5)
-            s["_eff_weight"] = float(sess_w) * float(s["lap_count"])
+            eff_w = float(sess_w) * float(s["lap_count"])
+            weighted_stints.append((eff_w, s))
 
-        rep_stints.sort(key=lambda x: (-x["_eff_weight"], x.get("normalized_mean_lap", x["fuel_adj_mean_lap"])))
-        best_stint = rep_stints[0]
+        weighted_stints.sort(key=lambda item: (-item[0], item[1].get("normalized_mean_lap", item[1]["fuel_adj_mean_lap"])))
+        best_stint = weighted_stints[0][1]
 
-        total_weight = sum(s["_eff_weight"] for s in rep_stints)
+        total_weight = sum(w for w, _ in weighted_stints)
         if total_weight > 0.0:
             weighted_norm_pace = sum(
-                s["_eff_weight"] * s.get("normalized_mean_lap", s["fuel_adj_mean_lap"])
-                for s in rep_stints
+                w * s.get("normalized_mean_lap", s["fuel_adj_mean_lap"])
+                for w, s in weighted_stints
+            ) / total_weight
+            weighted_clean_air_pace = sum(
+                w * s.get("normalized_clean_air_lap", s["normalized_mean_lap"])
+                for w, s in weighted_stints
             ) / total_weight
         else:
             weighted_norm_pace = best_stint.get("normalized_mean_lap", best_stint["fuel_adj_mean_lap"])
+            weighted_clean_air_pace = best_stint.get("normalized_clean_air_lap", weighted_norm_pace)
 
         total_laps = sum(s["lap_count"] for s in d_stints)
         max_stint_len = max(s["lap_count"] for s in d_stints)
@@ -269,6 +301,7 @@ def compute_driver_race_pace(
             "best_stint_mean": round(best_stint["mean_lap"], 3),
             "best_stint_median": round(best_stint["median_lap"], 3),
             "fuel_adj_pace": round(weighted_norm_pace, 3),
+            "clean_air_fuel_adj_pace": round(weighted_clean_air_pace, 3),
             "raw_fuel_adj_pace": round(best_stint["fuel_adj_mean_lap"], 3),
             "normalized_mean_lap": round(weighted_norm_pace, 3),
             "race_pace_consistency": round(consistency, 3),
@@ -333,6 +366,7 @@ def build_race_pace_features(
     if not all_laps_list:
         # Leave unmeasured ranks/deltas as NaN so downstream SimpleImputer handles missingness
         master["long_run_pace_gap_pct"] = np.nan
+        master["clean_air_long_run_gap_pct"] = np.nan
         master["long_run_pace_rank"] = np.nan
         master["race_pace_consistency"] = np.nan
         master["race_pace_sample_count"] = 0
@@ -360,6 +394,15 @@ def build_race_pace_features(
         merged["long_run_pace_gap_pct"] = np.nan
         merged["long_run_pace_rank"] = np.nan
 
+    valid_ca_paces = merged["clean_air_fuel_adj_pace"].dropna() if "clean_air_fuel_adj_pace" in merged.columns else pd.Series(dtype=float)
+    if not valid_ca_paces.empty:
+        pole_ca_pace = valid_ca_paces.min()
+        merged["clean_air_long_run_gap_pct"] = (
+            (merged["clean_air_fuel_adj_pace"] - pole_ca_pace) / pole_ca_pace * 100.0
+        ).round(3)
+    else:
+        merged["clean_air_long_run_gap_pct"] = merged["long_run_pace_gap_pct"]
+
     # Confidence based on valid sample count: 12+ laps = high confidence (1.0)
     merged["race_pace_confidence"] = (merged["race_pace_sample_count"] / 12.0).clip(0.0, 1.0).round(2)
 
@@ -374,6 +417,7 @@ def build_race_pace_features(
     output_cols = [
         "Abbreviation",
         "long_run_pace_gap_pct",
+        "clean_air_long_run_gap_pct",
         "long_run_pace_rank",
         "race_pace_consistency",
         "race_pace_sample_count",

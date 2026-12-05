@@ -1197,8 +1197,11 @@ class InteractiveMenu:
             print_podium(p1_dict, p2_dict, p3_dict, title="")
 
         sub_df = df.iloc[:top_n]
-        headers = ["Pos", "Driver", "Team", "Grid", "ExpFinish", "ClsFin", "Win%", "Podium%", "Points%", "80% Range"]
+        headers = ["Pos", "Driver", "Team", "Grid", "+/-", "ExpFinish", "ClsFin", "Win%", "Podium%", "Points%", "80% Range"]
         rows = []
+        use_color = _supports_color()
+        win_series = pd.to_numeric(sub_df["WinProbability"], errors="coerce").dropna() if "WinProbability" in sub_df.columns else pd.Series(dtype=float)
+        win_scale_max = max(40.0, float(win_series.max())) if not win_series.empty else 100.0
         for _, r in sub_df.iterrows():
             raw_pos = r.get("PredictedPosition")
             pos = int(raw_pos) if pd.notna(raw_pos) else str(r.get("StartingGridStatus", "-"))
@@ -1209,6 +1212,15 @@ class InteractiveMenu:
             prov_raw = r.get("provisional_grid_position")
             raw_pit = r.get("is_pit_lane_start", 0)
             grid = format_grid_display(grid_raw, prov_raw, raw_pit)
+            from apexgrid.cli.menu_helpers import compute_grid_position_delta
+            delta = compute_grid_position_delta(grid_raw, prov_raw, raw_pit, raw_pos)
+            use_rich_markup = HAS_RICH and use_color
+            if delta is None or delta == 0:
+                delta_str = "[dim]-[/]" if use_rich_markup else (f"{Colors.DIM}-{Colors.RESET}" if use_color else "-")
+            elif delta > 0:
+                delta_str = f"[green]+{delta}[/]" if use_rich_markup else (f"{Colors.GREEN}+{delta}{Colors.RESET}" if use_color else f"+{delta}")
+            else:
+                delta_str = f"[red]{delta}[/]" if use_rich_markup else (f"{Colors.RED}{delta}{Colors.RESET}" if use_color else f"{delta}")
             exp = f"{r['ExpectedFinish']:.2f}" if pd.notna(r.get("ExpectedFinish")) else "-"
             cls_val = r.get("ExpFinishClassified")
             cls_fin = f"{float(cls_val):.2f}" if pd.notna(cls_val) else "-"
@@ -1216,7 +1228,16 @@ class InteractiveMenu:
             pod_val = r['Top3Probability']
             pts_val = r['PointsProbability']
             if pd.notna(win_val):
-                win = render_probability_bar(win_val) if (HAS_RICH and _supports_color()) else f"{float(win_val):.1f}%"
+                win = (
+                    render_probability_bar(
+                        win_val,
+                        scale_max=win_scale_max,
+                        team_name=team_value if pd.notna(team_value) else None,
+                        podium_pct=pod_val if pd.notna(pod_val) else None,
+                    )
+                    if (HAS_RICH and use_color)
+                    else f"{float(win_val):.1f}%"
+                )
             else:
                 win = "N/A"
             pod = f"{float(pod_val):.1f}%" if pd.notna(pod_val) else "N/A"
@@ -1225,9 +1246,9 @@ class InteractiveMenu:
             if pd.isna(p_low) or pd.isna(p_high):
                 p_low, p_high = r.get("P5"), r.get("P95")
             rng = f"P{int(p_low)}-P{int(p_high)}" if (pd.notna(p_low) and pd.notna(p_high)) else "-"
-            rows.append([pos, drv, team, grid, exp, cls_fin, win, pod, pts, rng])
+            rows.append([pos, drv, team, grid, delta_str, exp, cls_fin, win, pod, pts, rng])
 
-        align_right = [True, False, False, True, True, True, True, True, True, False]
+        align_right = [True, False, False, True, True, True, True, False, True, True, False]
         print_table(headers, rows, align_right=align_right)
 
         if "RecommendedStrategy" in df.columns:
@@ -2653,7 +2674,7 @@ class InteractiveMenu:
             print(f"{Colors.DIM}Source code, configurations, tests, docs, and audit logs are permanently protected.{Colors.RESET}")
             print(f"{Colors.CYAN}Fetch-only note: Historical Analytics (Option 5) queries endpoints dynamically in-memory and stores zero data on disk.{Colors.RESET}\n")
 
-        print("  1. Delete Cached Data (FastF1 cache, session cache, temporary files)")
+        print("  1. Delete Cached Data (FastF1 lap-time/telemetry cache, starting grids, calendar)")
         print("  2. Delete Collected Datasets (Categorized: practice, qualifying, race, grids)")
         print("  3. Delete Prediction Outputs (Generated reports, Monte Carlo CSVs, charts)")
         print("  4. Delete Grand Prix Data (Isolate by season and circuit / round)")
@@ -2748,10 +2769,10 @@ class InteractiveMenu:
         clear_screen()
         print_banner(season=get_active_season(), status_text="Cache Management")
         print(f"{Colors.BOLD}Delete Cached Data{Colors.RESET}\n")
-        print("  1. Delete all cached data across all seasons")
-        print("  2. Delete cached data for a specific season (grids & calendar)")
-        print("  3. Delete FastF1 telemetry HTTP cache only")
-        print("  4. Delete grids & calendar caches only (all seasons)")
+        print("  1. Delete FastF1 lap-time & telemetry cache only (keeps grids & calendar)")
+        print("  2. Delete season-specific grids & calendar caches (excludes FastF1 lap times)")
+        print("  3. Delete grids & calendar caches only (all seasons; keeps FastF1 lap times)")
+        print("  4. Delete all caches across all seasons (FastF1 + grids + calendar)")
         print("\n  0. Cancel / Back\n")
 
         scope = prompt_choice("Select scope", ["1", "2", "3", "4", "0"], default="1")
@@ -2761,7 +2782,10 @@ class InteractiveMenu:
         year_filter = None
         namespaces = None
         scope_label = "All Seasons"
-        if scope == "2":
+        if scope == "1":
+            namespaces = {"fastf1"}
+            scope_label = "FastF1 Lap/Telemetry Only"
+        elif scope == "2":
             default = get_active_season()
             year_filter = prompt_int("Enter season year to clean cache for", min_val=2015, max_val=default, default=default)
             if year_filter is None:
@@ -2770,9 +2794,6 @@ class InteractiveMenu:
             namespaces = {"grids", "calendar"}
             scope_label = str(year_filter)
         elif scope == "3":
-            namespaces = {"fastf1"}
-            scope_label = "FastF1 Only"
-        elif scope == "4":
             namespaces = {"grids", "calendar"}
             scope_label = "Grids & Calendar"
 
@@ -2787,7 +2808,8 @@ class InteractiveMenu:
 
         if prompt_confirm("Are you sure you want to delete these cached files?", default=False):
             result = self.data_manager.execute_deletion_plan(plan, confirmed=True)
-            self.calendar_service.clear_cache()
+            if namespaces is None or "calendar" in namespaces:
+                self.calendar_service.clear_cache()
             self._render_deletion_summary(result)
         else:
             result = self.data_manager.execute_deletion_plan(plan, confirmed=False)

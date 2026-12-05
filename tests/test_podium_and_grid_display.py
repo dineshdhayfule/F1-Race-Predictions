@@ -352,3 +352,125 @@ def test_report_writer_includes_classified_finish_and_p10_p90_range(tmp_path):
     assert "1.35" in content
     assert "P10-P90 Range" in content
     assert "P1-P4" in content
+
+
+def test_normalize_team_key_and_colors_for_all_11_constructors():
+    from apexgrid.cli.terminal_ui import TEAM_COLORS, _normalize_team_key, get_team_colors
+
+    cases = {
+        "Mercedes": ("mercedes", "#00D2BE"),
+        "Ferrari": ("ferrari", "#E80020"),
+        "Red Bull Racing": ("red_bull", "#3671C6"),
+        "McLaren": ("mclaren", "#FF8000"),
+        "Racing Bulls": ("racing_bulls", "#6692FF"),
+        "Visa Cash App RB": ("racing_bulls", "#6692FF"),
+        "BWT Alpine F1 Team": ("alpine", "#0090FF"),
+        "Haas F1 Team": ("haas", "#B6BABD"),
+        "Audi": ("audi", "#E00613"),
+        "Kick Sauber": ("audi", "#E00613"),
+        "Atlassian Williams Racing": ("williams", "#005AFF"),
+        "Aston Martin Aramco": ("aston_martin", "#229971"),
+        "Cadillac": ("cadillac", "#E5C100"),
+    }
+    assert len(TEAM_COLORS) == 11
+    for raw_name, (expected_key, expected_primary) in cases.items():
+        assert _normalize_team_key(raw_name) == expected_key
+        palette = get_team_colors(raw_name)
+        assert palette is not None
+        assert palette[0] == expected_primary
+        assert palette[0] != "#000000"
+
+
+def test_render_probability_bar_team_colors_and_stacked_podium_depth(monkeypatch):
+    import re
+    from apexgrid.cli import terminal_ui as tui
+
+    monkeypatch.setattr(tui, "HAS_RICH", True)
+    monkeypatch.setattr(tui, "_supports_color", lambda: True)
+    monkeypatch.setattr(tui, "get_terminal_width", lambda: 120)
+
+    rendered = tui.render_probability_bar(
+        22.6,
+        width=10,
+        scale_max=40.0,
+        team_name="Ferrari",
+        podium_pct=75.0,
+    )
+    assert "#E80020" in rendered
+    assert "#A30016" in rendered
+    plain = re.sub(r"\[/?[^\]]+\]", "", tui.strip_ansi(rendered))
+    assert len(plain) == 17
+    assert plain.endswith(" 22.6%")
+    assert "▒" in plain
+
+
+def test_win_pct_header_is_left_aligned_in_typer_app(monkeypatch):
+    import io
+    from rich.console import Console
+    from typer.testing import CliRunner
+    from apexgrid.cli import typer_app
+
+    buf = io.StringIO()
+    captured_tables = []
+    real_console = Console(file=buf, force_terminal=True, width=130)
+    orig_print = real_console.print
+
+    def _capture_print(obj, *args, **kwargs):
+        if hasattr(obj, "columns") and hasattr(obj, "rows"):
+            captured_tables.append(obj)
+        return orig_print(obj, *args, **kwargs)
+
+    monkeypatch.setattr(real_console, "print", _capture_print)
+    monkeypatch.setattr(typer_app, "console", real_console)
+
+    sim_df = pd.DataFrame([
+        {
+            "PredictedPosition": 1,
+            "Abbreviation": "ANT",
+            "TeamName": "Mercedes",
+            "ActualStartingGrid": 2,
+            "is_pit_lane_start": 0,
+            "ExpectedFinish": 4.5,
+            "ExpFinishClassified": 3.1,
+            "WinProbability": 27.0,
+            "Top3Probability": 65.0,
+            "PointsProbability": 92.0,
+            "P10": 1,
+            "P90": 9,
+        }
+    ])
+
+    class _StubPipeline:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def run(self, *args, **kwargs):
+            return {
+                "predictions": sim_df,
+                "selected_model": "Ridge",
+                "selected_mae": 2.1,
+                "track_name": "Bahrain",
+                "year": 2026,
+                "stage": "after_fp2",
+            }
+
+    monkeypatch.setattr("apexgrid.pipeline.race_prediction_pipeline.RacePredictionPipeline", _StubPipeline)
+    res = CliRunner().invoke(typer_app.app, ["predict", "--track", "bahrain", "--year", "2026", "--stage", "after_fp2"])
+    assert res.exit_code == 0, res.output
+    assert captured_tables
+    win_col = [c for c in captured_tables[0].columns if c.header == "Win %"][0]
+    assert win_col.justify == "left"
+
+
+def test_render_probability_bar_low_single_digit_steps(monkeypatch):
+    import re
+    from apexgrid.cli import terminal_ui as tui
+
+    monkeypatch.setattr(tui, "HAS_RICH", False)
+    monkeypatch.setattr(tui, "get_terminal_width", lambda: 120)
+
+    bars = [
+        re.sub(r"\[/?[^\]]+\]", "", tui.render_probability_bar(p, width=10, scale_max=40.0))[:10]
+        for p in (2.6, 1.6, 0.9, 0.7, 0.4)
+    ]
+    assert len(set(bars)) == 5

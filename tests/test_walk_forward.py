@@ -14,7 +14,7 @@ def _capture_model_fit_targets(monkeypatch):
         def __init__(self, **kwargs):
             pass
 
-        def fit(self, X, y):
+        def fit(self, X, y, **kwargs):
             fitted_targets.append(np.asarray(y, dtype=float).copy())
             return self
 

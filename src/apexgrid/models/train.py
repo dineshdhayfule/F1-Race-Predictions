@@ -51,6 +51,46 @@ def create_feature_imputer(strategy: str = "median") -> SimpleImputer:
         ) from exc
 
 
+def compute_race_sample_weights(
+    df: pd.DataFrame,
+    recency_lambda: float = 0.05,
+    top10_boost: float = 0.5,
+) -> np.ndarray:
+    """Computes normalized recency-decayed and top-10 weighted sample weights for training rows."""
+    n = len(df)
+    if n == 0:
+        return np.array([], dtype=float)
+
+    if "Round" in df.columns:
+        rounds = pd.to_numeric(df["Round"], errors="coerce").to_numpy(dtype=float)
+        finite_rounds = rounds[np.isfinite(rounds)]
+        if finite_rounds.size > 0 and float(np.ptp(finite_rounds)) > 0.0:
+            max_round = float(np.max(finite_rounds))
+            recency_w = np.where(
+                np.isfinite(rounds),
+                np.exp(-float(recency_lambda) * np.maximum(0.0, max_round - rounds)),
+                1.0,
+            )
+        else:
+            recency_w = np.ones(n, dtype=float)
+    else:
+        recency_w = np.ones(n, dtype=float)
+
+    if "ActualFinish" in df.columns:
+        finishes = pd.to_numeric(df["ActualFinish"], errors="coerce").fillna(99.0).to_numpy(dtype=float)
+        top10_w = 1.0 + float(top10_boost) * (finishes <= 10.0).astype(float)
+    else:
+        top10_w = np.ones(n, dtype=float)
+
+    weights = recency_w * top10_w
+    mean_w = float(np.mean(weights))
+    if mean_w > 0.0 and np.isfinite(mean_w):
+        weights = weights / mean_w
+    else:
+        weights = np.ones(n, dtype=float)
+    return weights
+
+
 class ModelTrainer:
     """Trains and manages predictive models for F1 race finishing positions."""
 
@@ -61,7 +101,12 @@ class ModelTrainer:
         self.random_state = config.get("random_seed", 42)
         self.ridge_model: Optional[Pipeline] = None
 
-    def fit_ridge(self, X_imputed: np.ndarray, y: np.ndarray) -> Pipeline:
+    def fit_ridge(
+        self,
+        X_imputed: np.ndarray,
+        y: np.ndarray,
+        sample_weight: Optional[np.ndarray] = None,
+    ) -> Pipeline:
         """
         Fits standardized L2-regularized Ridge Regression pipeline on imputed features.
         Scaling is fitted strictly on training data; alpha is pulled from validated config.
@@ -73,7 +118,10 @@ class ModelTrainer:
             ("scaler", StandardScaler()),
             ("ridge", Ridge(alpha=alpha, random_state=random_state))
         ])
-        pipe.fit(X_imputed, y)
+        if sample_weight is not None:
+            pipe.fit(X_imputed, y, ridge__sample_weight=sample_weight)
+        else:
+            pipe.fit(X_imputed, y)
         return pipe
 
     def fit(
@@ -116,11 +164,13 @@ class ModelTrainer:
         y = pd.to_numeric(training_df["ActualFinish"], errors="coerce").values
 
         valid_idx = np.isfinite(y)
+        valid_df = training_df.iloc[valid_idx]
         X = X[valid_idx]
         y = y[valid_idx]
         if X.empty:
             raise ValueError("No valid non-NaN 'ActualFinish' target rows remain for training.")
 
+        sample_weight = compute_race_sample_weights(valid_df)
         imputer = create_feature_imputer(strategy="median")
         X_imputed = imputer.fit_transform(X)
 
@@ -133,7 +183,7 @@ class ModelTrainer:
             n_jobs=int(rf_cfg.get("n_jobs", -1)),
         )
         logger.info(f"Fitting Random Forest on {len(X_imputed)} samples...")
-        rf.fit(X_imputed, y)
+        rf.fit(X_imputed, y, sample_weight=sample_weight)
 
         xgb_cfg = self.model_cfg.get("xgboost", {})
         n_est = xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300))
@@ -150,10 +200,10 @@ class ModelTrainer:
             objective="reg:squarederror",
         )
         logger.info(f"Fitting XGBoost ({n_est} estimators) on {len(X_imputed)} samples...")
-        xgb_model.fit(X_imputed, y)
+        xgb_model.fit(X_imputed, y, sample_weight=sample_weight)
 
         # Fit Ridge Regression
-        self.ridge_model = self.fit_ridge(X_imputed, y)
+        self.ridge_model = self.fit_ridge(X_imputed, y, sample_weight=sample_weight)
         logger.info(f"Fitting Ridge Regression (alpha={self.model_cfg.get('ridge', {}).get('alpha', 100.0)}) on {len(X_imputed)} samples...")
 
         if return_ridge:

@@ -71,8 +71,8 @@ def test_random_forest_hyperparameters():
     trainer = ModelTrainer(config)
     _, rf, _, _, _ = trainer.fit(df, return_ridge=True)
     assert rf.n_estimators == 500
-    assert rf.max_depth == 8
-    assert rf.min_samples_leaf == 2
+    assert rf.max_depth == 6
+    assert rf.min_samples_leaf == 4
     assert rf.random_state == 42
 
 
@@ -126,8 +126,40 @@ def test_stage_masking_is_lossless_at_after_qualifying():
     config = _config()
     df = pd.DataFrame([{c: 1.0 for c in config["features"]}])
     masked = apply_stage_feature_mask(df, "after_qualifying")
-    assert not np.isnan(masked["QualifyingPosition"].iloc[0])
-    assert not np.isnan(masked["GridPosition"].iloc[0])
+    assert not np.isnan(masked["quali_pos_norm"].iloc[0])
+    assert not np.isnan(masked["grid_norm"].iloc[0])
+
+
+def test_compute_race_sample_weights_properties():
+    from apexgrid.models.train import compute_race_sample_weights
+
+    df = pd.DataFrame({
+        "Round": [1, 1, 5, 5],
+        "ActualFinish": [1, 15, 1, 15],
+    })
+    w = compute_race_sample_weights(df, recency_lambda=0.05, top10_boost=0.5)
+    assert len(w) == 4
+    assert np.isclose(np.mean(w), 1.0)
+    assert w[2] > w[0]  # Round 5 P1 > Round 1 P1
+    assert np.isclose(w[2] / w[3], 1.5)  # Top-10 boost 1.5x at same round
+    assert len(compute_race_sample_weights(df.iloc[:0])) == 0
+
+
+def test_resolve_stage_grid_discount_circuit_awareness():
+    from apexgrid.models.predict import Predictor, resolve_stage_grid_discount
+
+    assert np.isclose(resolve_stage_grid_discount("after_fp2"), 0.50)
+    assert np.isclose(resolve_stage_grid_discount("after_fp3"), 0.65)
+    assert np.isclose(resolve_stage_grid_discount("after_fp2", circuit_type="street"), 0.55)
+    assert np.isclose(resolve_stage_grid_discount("after_fp3", overtaking_ease=0.30), min(0.85, 0.65 * 1.10))
+    assert np.isclose(resolve_stage_grid_discount("after_fp2", circuit_type="permanent", overtaking_ease=0.75), 0.45)
+
+    pred = Predictor(_config())
+    ml_w, grid_w = pred.resolve_blending_weights(
+        circuit_type="street", stage="after_fp2", is_provisional=True
+    )
+    assert np.isclose(grid_w, 0.50 * 0.55)
+    assert np.isclose(ml_w + grid_w, 1.0)
 
 
 def test_custom_weight_pair_must_sum_to_one_hundred_percent():

@@ -19,7 +19,12 @@ from sklearn.preprocessing import StandardScaler
 import xgboost as xgb
 
 from apexgrid.features.build_features import PRE_QUALI_STAGES, apply_stage_feature_mask
-from apexgrid.models.train import create_feature_imputer, prepare_pace_training_rows
+from apexgrid.models.train import (
+    compute_race_sample_weights,
+    create_feature_imputer,
+    prepare_pace_training_rows,
+)
+from apexgrid.models.predict import resolve_stage_ensemble_weights, resolve_stage_grid_discount
 from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.utils.logging_utils import get_logger
 
@@ -383,15 +388,7 @@ class ModelEvaluator:
         ridge_residuals = []
         multi_residuals = []
 
-        promoted = self.config.get("model_selection", {}).get("promoted_ensemble", {})
-        p_rf = float(promoted.get("rf_weight", 0.40))
-        p_xgb = float(promoted.get("xgb_weight", 0.30))
-        p_ridge = float(promoted.get("ridge_weight", 0.30))
-        p_tot = p_rf + p_xgb + p_ridge
-        if p_tot > 0:
-            p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
-        else:
-            p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
+        p_rf, p_xgb, p_ridge = resolve_stage_ensemble_weights(self.config, stage=stage)
         multi_label = (
             f"Validated Multi-Model ({p_rf * 100:.0f}% RF / {p_xgb * 100:.0f}% XGB / {p_ridge * 100:.0f}% Ridge)"
         )
@@ -445,6 +442,7 @@ class ModelEvaluator:
 
             y_train = train["ActualFinish"].values
             y_test = test["ActualFinish"].values
+            train_sample_weights = compute_race_sample_weights(train)
 
             # Random Forest
             rf_cfg = self.model_cfg.get("random_forest", {})
@@ -455,25 +453,53 @@ class ModelEvaluator:
                 random_state=self.random_state,
                 n_jobs=int(rf_cfg.get("n_jobs", -1)),
             )
-            rf.fit(X_train, y_train)
+            rf.fit(X_train, y_train, sample_weight=train_sample_weights)
             rf_pred = rf.predict(X_test)
 
-            # XGBoost
+            # XGBoost (Regressor or opt-in XGBRanker)
             xgb_cfg = self.model_cfg.get("xgboost", {})
-            model_xgb = xgb.XGBRegressor(
-                n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
-                max_depth=xgb_cfg.get("max_depth", 4),
-                learning_rate=xgb_cfg.get("learning_rate", 0.03),
-                subsample=xgb_cfg.get("subsample", 0.8),
-                colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-                min_child_weight=xgb_cfg.get("min_child_weight", 1),
-                reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
-                reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
-                random_state=self.random_state,
-                objective="reg:squarederror",
-            )
-            model_xgb.fit(X_train, y_train)
-            xgb_pred = model_xgb.predict(X_test)
+            if bool(xgb_cfg.get("use_ranker", False)) and "Round" in train.columns:
+                train_sorted_idx = np.argsort(train["Round"].to_numpy(dtype=float), kind="mergesort")
+                X_tr_r = X_train[train_sorted_idx]
+                y_tr_r = y_train[train_sorted_idx]
+                rounds_sorted = train["Round"].to_numpy(dtype=float)[train_sorted_idx]
+                _, grp_counts = np.unique(rounds_sorted, return_counts=True)
+                max_g_tr = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
+                y_rel = np.maximum(0.0, max_g_tr + 1.0 - y_tr_r)
+                model_xgb = xgb.XGBRanker(
+                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250)),
+                    max_depth=xgb_cfg.get("max_depth", 3),
+                    learning_rate=xgb_cfg.get("learning_rate", 0.015),
+                    subsample=xgb_cfg.get("subsample", 0.8),
+                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                    min_child_weight=xgb_cfg.get("min_child_weight", 2),
+                    reg_alpha=xgb_cfg.get("reg_alpha", 1.0),
+                    reg_lambda=xgb_cfg.get("reg_lambda", 2.0),
+                    random_state=self.random_state,
+                    objective="rank:ndcg",
+                )
+                model_xgb.fit(X_tr_r, y_tr_r if False else y_rel, group=grp_counts.tolist())
+                raw_scores = model_xgb.predict(X_test)
+                s_min, s_max = float(np.min(raw_scores)), float(np.max(raw_scores))
+                if s_max - s_min > 1e-9:
+                    xgb_pred = 1.0 + ((s_max - raw_scores) / (s_max - s_min)) * float(max(len(test) - 1, 1))
+                else:
+                    xgb_pred = np.full(len(test), float(max(len(test), 1)) / 2.0)
+            else:
+                model_xgb = xgb.XGBRegressor(
+                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
+                    max_depth=xgb_cfg.get("max_depth", 4),
+                    learning_rate=xgb_cfg.get("learning_rate", 0.03),
+                    subsample=xgb_cfg.get("subsample", 0.8),
+                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                    min_child_weight=xgb_cfg.get("min_child_weight", 1),
+                    reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
+                    reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
+                    random_state=self.random_state,
+                    objective="reg:squarederror",
+                )
+                model_xgb.fit(X_train, y_train, sample_weight=train_sample_weights)
+                xgb_pred = model_xgb.predict(X_test)
 
             # Ridge Regression
             ridge_cfg = self.model_cfg.get("ridge", {})
@@ -483,11 +509,11 @@ class ModelEvaluator:
                 ("scaler", StandardScaler()),
                 ("ridge", Ridge(alpha=alpha, random_state=ridge_random_state)),
             ])
-            ridge_pipe.fit(X_train, y_train)
+            ridge_pipe.fit(X_train, y_train, ridge__sample_weight=train_sample_weights)
             max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
-            ridge_pred = np.clip(ridge_pipe.predict(X_test), 1.0, max_grid)
-
-            multi_pred = np.clip(p_rf * rf_pred + p_xgb * xgb_pred + p_ridge * ridge_pred, 1.0, max_grid)
+            ridge_pred_raw = ridge_pipe.predict(X_test)
+            multi_pred = np.clip(p_rf * rf_pred + p_xgb * xgb_pred + p_ridge * ridge_pred_raw, 1.0, max_grid)
+            ridge_pred = np.clip(ridge_pred_raw, 1.0, max_grid)
 
             grid_col = (
                 "simulation_start_rank"
@@ -514,20 +540,64 @@ class ModelEvaluator:
             c_key, c_type = self._resolve_circuit_info(test, r)
             stage_str = str(stage or "after_qualifying").lower().strip()
             is_pre_quali = stage_str in PRE_QUALI_STAGES
+            eff_ot_ease = None
+            if "circuit_overtaking_ease" in test.columns and not test.empty:
+                ot_val = pd.to_numeric(test["circuit_overtaking_ease"].iloc[0], errors="coerce")
+                if pd.notna(ot_val) and np.isfinite(float(ot_val)):
+                    eff_ot_ease = float(ot_val)
+
             if apply_grid_blending and (not is_pre_quali) and has_grid_data:
                 c_weights = self.circuit_weights.get(c_type, self.circuit_weights.get("default", {"grid_weight": 0.35, "ml_weight": 0.65}))
                 eff_grid_w = float(c_weights.get("grid_weight", self.grid_weight))
-                eff_ot_ease = None
-                if "circuit_overtaking_ease" in test.columns and not test.empty:
-                    ot_val = pd.to_numeric(test["circuit_overtaking_ease"].iloc[0], errors="coerce")
-                    if pd.notna(ot_val) and np.isfinite(float(ot_val)):
-                        eff_ot_ease = float(ot_val)
                 if eff_ot_ease is not None:
                     ot_delta = (0.50 - eff_ot_ease) * 0.15
                     eff_grid_w = float(np.clip(eff_grid_w + ot_delta, 0.20, 0.55))
                     eff_ml_w = 1.0 - eff_grid_w
                 else:
                     eff_ml_w = float(c_weights.get("ml_weight", self.ml_weight))
+            elif apply_grid_blending and is_pre_quali:
+                # Build strictly leakage-free OOF provisional grid proxy from unmasked pre-quali signals
+                prov_proxy = None
+                if "provisional_grid_position" in test.columns:
+                    cand = pd.to_numeric(test["provisional_grid_position"], errors="coerce")
+                    cand = cand.where(np.isfinite(cand))
+                    if cand.notna().any():
+                        prov_proxy = cand.fillna(float(cand.median())).to_numpy(dtype=float)
+
+                if prov_proxy is None and not test.empty:
+                    signal_parts = []
+                    if "driver_quali_ewma" in test.columns:
+                        q_ewma = pd.to_numeric(test["driver_quali_ewma"], errors="coerce")
+                        if q_ewma.notna().any():
+                            signal_parts.append(q_ewma.fillna(float(q_ewma.median())).rank(method="min").to_numpy(dtype=float))
+                    if stage_str in {"after_fp1", "after_fp2", "after_fp3", "after_sprint_qualifying", "after_sprint_race", "after_sprint"} and "practice_gap_pct" in test.columns:
+                        p_gap = pd.to_numeric(test["practice_gap_pct"], errors="coerce")
+                        if p_gap.notna().any():
+                            signal_parts.append(p_gap.fillna(float(p_gap.median())).rank(method="min").to_numpy(dtype=float))
+                    if stage_str in {"after_sprint_race", "after_sprint"} and "sprint_finish_pos" in test.columns:
+                        s_pos = pd.to_numeric(test["sprint_finish_pos"], errors="coerce")
+                        if s_pos.notna().any():
+                            signal_parts.append(s_pos.fillna(float(s_pos.median())).rank(method="min").to_numpy(dtype=float))
+                    if signal_parts:
+                        combined_score = np.mean(signal_parts, axis=0)
+                        prov_proxy = (np.argsort(np.argsort(combined_score)) + 1).astype(float)
+
+                if prov_proxy is not None:
+                    c_weights = self.circuit_weights.get(c_type, self.circuit_weights.get("default", {"grid_weight": 0.35, "ml_weight": 0.65}))
+                    base_grid_w = float(c_weights.get("grid_weight", self.grid_weight))
+                    default_disc = float(self.config.get("blending", {}).get("provisional_grid_discount", 0.5))
+                    discount = resolve_stage_grid_discount(
+                        stage=stage_str,
+                        circuit_type=c_type,
+                        overtaking_ease=eff_ot_ease,
+                        default_discount=default_disc,
+                    )
+                    eff_grid_w = float(base_grid_w * discount)
+                    eff_ml_w = 1.0 - eff_grid_w
+                    grid_component = prov_proxy
+                else:
+                    eff_grid_w = 0.0
+                    eff_ml_w = 1.0
             else:
                 eff_grid_w = 0.0
                 eff_ml_w = 1.0
@@ -1027,19 +1097,48 @@ class ModelEvaluator:
             rf.fit(X_train, y_train)
 
             xgb_cfg = self.model_cfg.get("xgboost", {})
-            model_xgb = xgb.XGBRegressor(
-                n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
-                max_depth=xgb_cfg.get("max_depth", 4),
-                learning_rate=xgb_cfg.get("learning_rate", 0.03),
-                subsample=xgb_cfg.get("subsample", 0.8),
-                colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-                min_child_weight=xgb_cfg.get("min_child_weight", 1),
-                reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
-                reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
-                random_state=self.random_state,
-                objective="reg:squarederror",
-            )
-            model_xgb.fit(X_train, y_train)
+            if bool(xgb_cfg.get("use_ranker", False)) and "Round" in train.columns:
+                train_sorted_idx = np.argsort(train["Round"].to_numpy(dtype=float), kind="mergesort")
+                X_tr_r = X_train[train_sorted_idx]
+                y_tr_r = y_train[train_sorted_idx]
+                rounds_sorted = train["Round"].to_numpy(dtype=float)[train_sorted_idx]
+                _, grp_counts = np.unique(rounds_sorted, return_counts=True)
+                max_g_tr = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
+                y_rel = np.maximum(0.0, max_g_tr + 1.0 - y_tr_r)
+                model_xgb = xgb.XGBRanker(
+                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250)),
+                    max_depth=xgb_cfg.get("max_depth", 3),
+                    learning_rate=xgb_cfg.get("learning_rate", 0.015),
+                    subsample=xgb_cfg.get("subsample", 0.8),
+                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                    min_child_weight=xgb_cfg.get("min_child_weight", 2),
+                    reg_alpha=xgb_cfg.get("reg_alpha", 1.0),
+                    reg_lambda=xgb_cfg.get("reg_lambda", 2.0),
+                    random_state=self.random_state,
+                    objective="rank:ndcg",
+                )
+                model_xgb.fit(X_tr_r, y_rel, group=grp_counts.tolist())
+                raw_scores = model_xgb.predict(X_test)
+                s_min, s_max = float(np.min(raw_scores)), float(np.max(raw_scores))
+                if s_max - s_min > 1e-9:
+                    xgb_pred_cal = 1.0 + ((s_max - raw_scores) / (s_max - s_min)) * float(max(len(test) - 1, 1))
+                else:
+                    xgb_pred_cal = np.full(len(test), float(max(len(test), 1)) / 2.0)
+            else:
+                model_xgb = xgb.XGBRegressor(
+                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
+                    max_depth=xgb_cfg.get("max_depth", 4),
+                    learning_rate=xgb_cfg.get("learning_rate", 0.03),
+                    subsample=xgb_cfg.get("subsample", 0.8),
+                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                    min_child_weight=xgb_cfg.get("min_child_weight", 1),
+                    reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
+                    reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
+                    random_state=self.random_state,
+                    objective="reg:squarederror",
+                )
+                model_xgb.fit(X_train, y_train)
+                xgb_pred_cal = model_xgb.predict(X_test)
 
             ridge_cfg = self.model_cfg.get("ridge", {})
             ridge_random_state = ridge_cfg.get("random_state", self.random_state)
@@ -1049,19 +1148,11 @@ class ModelEvaluator:
             ])
             ridge_pipe.fit(X_train, y_train)
 
-            promoted = self.config.get("model_selection", {}).get("promoted_ensemble", {})
-            p_rf = float(promoted.get("rf_weight", 0.40))
-            p_xgb = float(promoted.get("xgb_weight", 0.30))
-            p_ridge = float(promoted.get("ridge_weight", 0.30))
-            p_tot = p_rf + p_xgb + p_ridge
-            if p_tot > 0:
-                p_rf, p_xgb, p_ridge = p_rf / p_tot, p_xgb / p_tot, p_ridge / p_tot
-            else:
-                p_rf, p_xgb, p_ridge = 0.40, 0.30, 0.30
+            p_rf, p_xgb, p_ridge = resolve_stage_ensemble_weights(self.config, stage=stage)
             max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
-            ridge_pred_cal = np.clip(ridge_pipe.predict(X_test), 1.0, max_grid)
+            ridge_pred_cal = ridge_pipe.predict(X_test)
             preds = np.clip(
-                p_rf * rf.predict(X_test) + p_xgb * model_xgb.predict(X_test) + p_ridge * ridge_pred_cal,
+                p_rf * rf.predict(X_test) + p_xgb * xgb_pred_cal + p_ridge * ridge_pred_cal,
                 1.0,
                 max_grid,
             )

@@ -78,8 +78,9 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "StartingGridStatus", "GridPenalty", "grid_penalty_places", "grid_vs_quali_delta",
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace Intelligence
-        "long_run_pace_gap_pct", "long_run_pace_rank", "race_pace_consistency",
+        "long_run_pace_gap_pct", "clean_air_long_run_gap_pct", "long_run_pace_rank", "race_pace_consistency",
         "race_pace_sample_count", "long_run_stint_length", "race_pace_vs_quali_delta", "race_pace_confidence",
+        "tyre_compound_adjusted_quali_delta",
         # Tire Degradation
         "soft_tyre_deg_rate", "medium_tyre_deg_rate", "hard_tyre_deg_rate",
         "estimated_tyre_deg_rate", "compound_pace_delta", "tyre_deg_confidence",
@@ -103,6 +104,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace vs Qualifying
         "race_pace_vs_quali_delta",
+        "tyre_compound_adjusted_quali_delta",
     ],
     "after_sprint_qualifying": [
         # FP2, FP3 (if not run)
@@ -118,6 +120,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace vs Qualifying
         "race_pace_vs_quali_delta",
+        "tyre_compound_adjusted_quali_delta",
     ],
     "after_sprint_race": [
         # FP2, FP3
@@ -132,6 +135,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace vs Qualifying
         "race_pace_vs_quali_delta",
+        "tyre_compound_adjusted_quali_delta",
     ],
     "after_sprint": [
         # Alias for after_sprint_race
@@ -143,6 +147,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace vs Qualifying
         "race_pace_vs_quali_delta",
+        "tyre_compound_adjusted_quali_delta",
     ],
     "after_fp2": [
         # FP3
@@ -158,6 +163,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace vs Qualifying
         "race_pace_vs_quali_delta",
+        "tyre_compound_adjusted_quali_delta",
     ],
     "after_fp3": [
         # Sprint
@@ -171,6 +177,7 @@ STAGE_UNAVAILABLE_FEATURES: Dict[str, List[str]] = {
         "grid_norm", "expected_grid_finish", "grid_retention_prob", "teammate_grid_delta",
         # Race Pace vs Qualifying
         "race_pace_vs_quali_delta",
+        "tyre_compound_adjusted_quali_delta",
     ],
     "after_qualifying": [],
     "before_race": [],
@@ -268,10 +275,12 @@ HISTORICAL_FORM_FEATURES: set = {
     "total_points",
     "races_completed",
     "team_finish_ewma",
+    "team_quali_ewma",
     "team_points_rate",
     "team_avg_finish",
     "team_points",
     "driver_teammate_h2h_ratio",
+    "driver_circuit_history_ewma",
 }
 
 
@@ -279,6 +288,7 @@ def _known_generated_features() -> set:
     known_generated = set()
     for cols in STAGE_UNAVAILABLE_FEATURES.values():
         known_generated.update(cols)
+    known_generated.update(HISTORICAL_FORM_FEATURES)
     known_generated.update({
         *CIRCUIT_FEATURE_COLUMNS,
         "GridPosition", "grid_norm", "expected_grid_finish", "grid_retention_prob",
@@ -493,6 +503,7 @@ class FeatureEngineer:
         """
         rows = []
         profiles_by_round: Dict[int, TrackProfile] = {}
+        prior_circuit_finishes: Dict[Tuple[str, str], List[float]] = {}
         logger.info(f"Building training features across {len(train_rounds)} rounds: {train_rounds}")
 
         stage_clean = str(stage).lower().strip() if stage else None
@@ -705,6 +716,8 @@ class FeatureEngineer:
 
                 dfv = dform.get(drv, {})
                 tfv = tform.get(team, {})
+                rookie_warm = min(float(round_grid_size), float(tfv["team_finish_ewma"]) + 1.0) if "team_finish_ewma" in tfv else 12.0
+                rookie_quali_warm = min(float(round_grid_size), float(tfv["team_quali_ewma"]) + 1.0) if "team_quali_ewma" in tfv else rookie_warm
 
                 conv_feat = get_conversion_features_for_grid(effective_grid, grid_conv_map, expected_grid_size=round_grid_size)
 
@@ -718,6 +731,26 @@ class FeatureEngineer:
                 if q_pos_val is None or pd.isna(q_pos_val):
                     q_pos_val = effective_grid
                 q_pos_val = float(q_pos_val) if pd.notna(q_pos_val) else np.nan
+                pen_places = (
+                    float(max(0.0, effective_grid - q_pos_val))
+                    if (is_pit == 0.0 and pd.notna(effective_grid) and pd.notna(q_pos_val))
+                    else 0.0
+                )
+                fp2_g = pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce")
+                q_g = pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce")
+                tyre_quali_delta = (
+                    float(fp2_g - q_g)
+                    if (pd.notna(fp2_g) and pd.notna(q_g) and np.isfinite(fp2_g) and np.isfinite(q_g))
+                    else np.nan
+                )
+                c_hist = prior_circuit_finishes.get((drv, circuit_key), [])
+                if c_hist:
+                    from apexgrid.features.season_features import ewma as _ewma
+                    drv_circuit_hist_ewma = float(_ewma(c_hist, alpha=self.ewma_alpha))
+                else:
+                    drv_circuit_hist_ewma = np.nan
+                if race_status == "FINISHED" and pd.notna(finish):
+                    prior_circuit_finishes.setdefault((drv, circuit_key), []).append(float(finish))
 
                 rows.append({
                     "Round": r,
@@ -738,7 +771,7 @@ class FeatureEngineer:
                     "ActualStartingGrid": actual_grid,
                     "simulation_start_rank": float(sim_rank) if pd.notna(sim_rank) else np.nan,
                     "is_pit_lane_start": float(is_pit),
-                    "grid_penalty_places": 0.0,
+                    "grid_penalty_places": pen_places,
                     "grid_vs_quali_delta": float(effective_grid - q_pos_val) if (pd.notna(effective_grid) and pd.notna(q_pos_val)) else np.nan,
                     "grid_norm": grid_norm,
                     "expected_grid_finish": conv_feat["expected_grid_finish"],
@@ -788,22 +821,26 @@ class FeatureEngineer:
                     "recent_finish": dfv.get("recent_finish", 12.0),
                     "recent_grid": dfv.get("recent_grid", 12.0),
                     "recent_points": dfv.get("recent_points", 0.0),
-                    "driver_finish_ewma": dfv.get("driver_finish_ewma", 12.0),
-                    "driver_quali_ewma": dfv.get("driver_quali_ewma", 12.0),
+                    "driver_finish_ewma": dfv.get("driver_finish_ewma", rookie_warm),
+                    "driver_quali_ewma": dfv.get("driver_quali_ewma", rookie_quali_warm),
                     "driver_dnf_rate": dfv.get("driver_dnf_rate", 0.0),
+                    "driver_circuit_history_ewma": drv_circuit_hist_ewma,
 
                     "team_avg_finish": tfv.get("team_avg_finish", 12.0),
                     "team_points": tfv.get("team_points", 0.0),
                     "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
+                    "team_quali_ewma": tfv.get("team_quali_ewma", tfv.get("team_finish_ewma", 12.0)),
                     "team_points_rate": tfv.get("team_points_rate", 0.0),
 
                     # Capability 1: Race Pace Intelligence
                     "long_run_pace_gap_pct": rp_dict.get("long_run_pace_gap_pct", np.nan),
+                    "clean_air_long_run_gap_pct": rp_dict.get("clean_air_long_run_gap_pct", rp_dict.get("long_run_pace_gap_pct", np.nan)),
                     "long_run_pace_rank": rp_dict.get("long_run_pace_rank", np.nan),
                     "race_pace_consistency": rp_dict.get("race_pace_consistency", np.nan),
                     "race_pace_sample_count": rp_dict.get("race_pace_sample_count", 0),
                     "long_run_stint_length": rp_dict.get("long_run_stint_length", 0),
                     "race_pace_vs_quali_delta": rp_dict.get("race_pace_vs_quali_delta", np.nan),
+                    "tyre_compound_adjusted_quali_delta": tyre_quali_delta,
                     "race_pace_confidence": rp_dict.get("race_pace_confidence", 0.0),
 
                     # Capability 2: Tire Degradation Modeling
@@ -1129,6 +1166,30 @@ class FeatureEngineer:
         canonical_key = resolved_profile.track_key
         circuit_features = self._circuit_feature_values(resolved_profile)
 
+        circuit_hist_map: Dict[str, float] = {}
+        if not weekend_only and not prior_target_races.empty and "Abbreviation" in prior_target_races.columns:
+            from apexgrid.features.season_features import ewma as _ewma
+            c_col = next((c for c in ("Circuit", "Track", "EventName", "Race") if c in prior_target_races.columns), None)
+            if c_col is not None:
+                p_sorted = prior_target_races.sort_values("Round") if "Round" in prior_target_races.columns else prior_target_races
+                matched = p_sorted[
+                    p_sorted[c_col].astype(str).apply(lambda v: resolve_circuit_key(v, root_dir=self.root_dir) == canonical_key)
+                ]
+                for c_drv, c_grp in matched.groupby("Abbreviation"):
+                    fin_vals = pd.to_numeric(c_grp.get("Position"), errors="coerce").dropna().tolist()
+                    if "Status" in c_grp.columns:
+                        fin_vals = [
+                            float(p) for p, st in zip(
+                                pd.to_numeric(c_grp["Position"], errors="coerce"),
+                                c_grp["Status"],
+                            )
+                            if pd.notna(p) and classify_race_status(st) == "FINISHED"
+                        ]
+                    if fin_vals:
+                        circuit_hist_map[normalize_driver_series(pd.Series([c_drv])).iloc[0]] = float(
+                            _ewma(fin_vals, alpha=self.ewma_alpha)
+                        )
+
         # Capability 2: Tire Degradation Modeling
         td_target_tracker = TyreDegWarningTracker()
         td_feats = (
@@ -1297,22 +1358,35 @@ class FeatureEngineer:
                 "recent_finish": dfv.get("recent_finish", 12.0),
                 "recent_grid": dfv.get("recent_grid", 12.0),
                 "recent_points": dfv.get("recent_points", 0.0),
-                "driver_finish_ewma": dfv.get("driver_finish_ewma", 12.0),
-                "driver_quali_ewma": dfv.get("driver_quali_ewma", 12.0),
+                "driver_finish_ewma": dfv.get("driver_finish_ewma", min(22.0, float(tfv["team_finish_ewma"]) + 1.0) if "team_finish_ewma" in tfv else 12.0),
+                "driver_quali_ewma": dfv.get("driver_quali_ewma", min(22.0, float(tfv.get("team_quali_ewma", tfv["team_finish_ewma"])) + 1.0) if "team_finish_ewma" in tfv else 12.0),
                 "driver_dnf_rate": dfv.get("driver_dnf_rate", 0.0),
+                "driver_circuit_history_ewma": circuit_hist_map.get(drv, np.nan),
 
                 "team_avg_finish": tfv.get("team_avg_finish", 12.0),
                 "team_points": tfv.get("team_points", 0.0),
                 "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
+                "team_quali_ewma": tfv.get("team_quali_ewma", tfv.get("team_finish_ewma", 12.0)),
                 "team_points_rate": tfv.get("team_points_rate", 0.0),
 
                 # Capability 1: Race Pace Intelligence
                 "long_run_pace_gap_pct": rp_dict.get("long_run_pace_gap_pct", np.nan),
+                "clean_air_long_run_gap_pct": rp_dict.get("clean_air_long_run_gap_pct", rp_dict.get("long_run_pace_gap_pct", np.nan)),
                 "long_run_pace_rank": rp_dict.get("long_run_pace_rank", np.nan),
                 "race_pace_consistency": rp_dict.get("race_pace_consistency", np.nan),
                 "race_pace_sample_count": rp_dict.get("race_pace_sample_count", 0),
                 "long_run_stint_length": rp_dict.get("long_run_stint_length", 0),
                 "race_pace_vs_quali_delta": rp_dict.get("race_pace_vs_quali_delta", np.nan),
+                "tyre_compound_adjusted_quali_delta": (
+                    float(pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce") - pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce"))
+                    if (
+                        pd.notna(pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce"))
+                        and pd.notna(pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce"))
+                        and np.isfinite(float(pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce")))
+                        and np.isfinite(float(pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce")))
+                    )
+                    else np.nan
+                ),
                 "race_pace_confidence": rp_dict.get("race_pace_confidence", 0.0),
 
                 # Capability 2: Tire Degradation Modeling

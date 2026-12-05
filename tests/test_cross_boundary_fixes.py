@@ -26,8 +26,9 @@ def test_season_form_team_ewma_order_invariant_and_dnf_imputed():
     d2, t2 = build_season_form(target_round=3, races_df=r1_rev)
 
     assert t1["Red Bull"]["team_finish_ewma"] == t2["Red Bull"]["team_finish_ewma"]
-    assert d1["VER"]["avg_finish"] > 1.0
-    assert d1["VER"]["recent_finish"] == 18.0
+    assert d1["VER"]["avg_finish"] == 1.0
+    assert d1["VER"]["driver_finish_ewma"] == 1.0
+    assert d1["VER"]["driver_dnf_rate"] == 0.5
 
 
 def test_weather_preserves_rain_prob_without_rainfall_col_and_resolves_root_dir(tmp_path):
