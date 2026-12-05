@@ -526,6 +526,7 @@ def _print_ascii_table(
     str_rows: List[List[str]],
     col_widths: List[int],
     align_right: Optional[List[bool]] = None,
+    show_lines: bool = False,
 ) -> None:
     num_cols = len(headers)
     header_line = " | ".join(
@@ -536,12 +537,14 @@ def _print_ascii_table(
 
     print(Colors.BOLD + header_line + Colors.RESET)
     print(separator)
-    for row in str_rows:
+    for idx, row in enumerate(str_rows):
         line = " | ".join(
             _pad_ansi(row[i] if i < len(row) else "", col_widths[i], bool(align_right and i < len(align_right) and align_right[i]))
             for i in range(num_cols)
         )
         print(line)
+        if show_lines and idx < len(str_rows) - 1:
+            print(separator)
     print()
 
 
@@ -575,6 +578,7 @@ def print_table(
     align_right: Optional[List[bool]] = None,
     title: Optional[str] = None,
     box_style: Optional[Any] = None,
+    show_lines: bool = False,
 ) -> None:
     """Prints a styled tabular output adapting dynamically to terminal width."""
     if not rows:
@@ -610,7 +614,13 @@ def print_table(
 
     if use_rich:
         box_type = box_style or ROUNDED
-        table = Table(box=box_type, header_style="bold #00B4D8", border_style="#8E8E93", title=title)
+        table = Table(
+            box=box_type,
+            header_style="bold #00B4D8",
+            border_style="#8E8E93",
+            title=title,
+            show_lines=show_lines,
+        )
         for i, h in enumerate(headers):
             justify = "right" if (align_right and i < len(align_right) and align_right[i]) else "left"
             is_numeric = col_widths[i] <= 8 and bool(align_right and i < len(align_right) and align_right[i])
@@ -625,7 +635,7 @@ def print_table(
             str_rows, col_widths = _truncate_table_columns(
                 headers, str_rows, col_widths, term_width, align_right
             )
-        _print_ascii_table(headers, str_rows, col_widths, align_right)
+        _print_ascii_table(headers, str_rows, col_widths, align_right, show_lines=show_lines)
 
 
 def paginate_text(text: str, page_size: Optional[int] = None) -> None:

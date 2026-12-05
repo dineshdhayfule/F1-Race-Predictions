@@ -606,11 +606,21 @@ class InteractiveMenu:
                 def _render_step5() -> None:
                     clear_screen()
                     print_header("Step 5: Select Prediction Model", f"Circuit: {track_display} | Stage: {stage}")
-                    print_table(["#", "Model Architecture", "Description", "Mode / Role"], model_table_rows, align_right=[True, False, False, True])
+                    print_table(
+                        ["#", "Model Architecture", "Description", "Mode / Role"],
+                        model_table_rows,
+                        align_right=[True, False, False, True],
+                        show_lines=True,
+                    )
                     print(f"{Colors.DIM}Note: Track-specific CV MAE is evaluated dynamically per circuit during pipeline execution.{Colors.RESET}\n")
                     print("  0. Cancel / Back\n")
 
-                print_table(["#", "Model Architecture", "Description", "Mode / Role"], model_table_rows, align_right=[True, False, False, True])
+                print_table(
+                    ["#", "Model Architecture", "Description", "Mode / Role"],
+                    model_table_rows,
+                    align_right=[True, False, False, True],
+                    show_lines=True,
+                )
                 print(f"{Colors.DIM}Note: Track-specific CV MAE is evaluated dynamically per circuit during pipeline execution.{Colors.RESET}\n")
                 print("  0. Cancel / Back\n")
                 model_choice_input = prompt_choice(

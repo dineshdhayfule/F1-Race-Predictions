@@ -558,6 +558,7 @@ def test_post_prediction_actions_shows_model_comparison_when_csv_exists(tmp_path
     menu._show_model_comparison.assert_called_once()
 
 
+@pytest.mark.slow
 def test_validate_command_unmocked_multi_round_integration(tmp_path, monkeypatch):
     import pandas as pd
     from types import SimpleNamespace

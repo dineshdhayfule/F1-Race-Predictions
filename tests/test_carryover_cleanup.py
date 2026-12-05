@@ -116,7 +116,7 @@ def test_discover_cache_data_namespaces_and_menu_fastf1_only(tmp_path, monkeypat
     menu = InteractiveMenu(root_dir=tmp_path)
     monkeypatch.setattr("apexgrid.cli.menu.clear_screen", lambda: None)
     monkeypatch.setattr("apexgrid.cli.menu.print_banner", lambda *a, **kw: None)
-    monkeypatch.setattr("apexgrid.cli.menu.prompt_choice", lambda *a, **kw: "3")
+    monkeypatch.setattr("apexgrid.cli.menu.prompt_choice", lambda *a, **kw: "1")
     monkeypatch.setattr("apexgrid.cli.menu.prompt_confirm", lambda *a, **kw: True)
     monkeypatch.setattr("apexgrid.cli.menu.prompt_str", lambda *a, **kw: "")
     menu._handle_delete_cached_data()

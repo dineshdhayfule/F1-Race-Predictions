@@ -109,6 +109,7 @@ def test_extract_stints_handles_nan_stint_and_compound():
     assert stints[0]["lap_count"] == 5
 
 
+@pytest.mark.slow
 def test_evaluate_walk_forward_clips_ridge_and_matches_overtaking_ease():
     rows = []
     # Linear relationship with extreme outlier in round 4 to force Ridge extrapolation if unclipped

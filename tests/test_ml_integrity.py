@@ -65,22 +65,17 @@ def test_ridge_random_state_uses_model_specific_config():
     assert pipe.named_steps["ridge"].random_state == 7
 
 
-def test_random_forest_hyperparameters():
+@pytest.mark.slow
+def test_rf_and_xgb_hyperparameters():
     config = _config()
     df = _synthetic(config)
     trainer = ModelTrainer(config)
-    _, rf, _, _, _ = trainer.fit(df, return_ridge=True)
+    _, rf, xgb, _, _ = trainer.fit(df, return_ridge=True)
     assert rf.n_estimators == 500
     assert rf.max_depth == 6
     assert rf.min_samples_leaf == 4
     assert rf.random_state == 42
 
-
-def test_xgboost_hyperparameters():
-    config = _config()
-    df = _synthetic(config)
-    trainer = ModelTrainer(config)
-    _, _, xgb, _, _ = trainer.fit(df, return_ridge=True)
     params = xgb.get_params()
     assert params["n_estimators"] == 250
     assert params["max_depth"] == 3

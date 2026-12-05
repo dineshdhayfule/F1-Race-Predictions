@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.train import ModelTrainer, prepare_pace_training_rows
@@ -190,6 +191,7 @@ def test_grid_blend_sweep_with_empty_actuals_returns_empty_dict():
     assert sweep == {}
 
 
+@pytest.mark.slow
 def test_pace_training_excludes_non_finished_status_rows():
     config = {"features": ["f"], "models": {}, "random_seed": 42}
     df = pd.DataFrame([
@@ -202,6 +204,7 @@ def test_pace_training_excludes_non_finished_status_rows():
     assert rf.n_features_in_ == 1
 
 
+@pytest.mark.slow
 def test_ranked_probability_score_and_probabilistic_calibration():
     rng = np.random.default_rng(42)
     rows = []
@@ -230,6 +233,7 @@ def test_ranked_probability_score_and_probabilistic_calibration():
     assert evaluator.compute_ranked_probability_score(perfect_ranks, np.arange(1, 11)) == 0.0
 
 
+@pytest.mark.slow
 def test_walk_forward_records_circuit_and_layout_breakdown():
     rng = np.random.default_rng(7)
     circuit_map = {1: "monza", 2: "monaco", 3: "silverstone", 4: "baku", 5: "spa"}

@@ -303,6 +303,7 @@ class TestF07PracticeRosterResolution:
 class TestF05WalkForwardParity:
     """Verifies walk-forward validation applies stage-appropriate grid blending matching inference."""
 
+    @pytest.mark.slow
     def test_post_qualifying_validation_blends_grid(self):
         """ModelEvaluator applies circuit-aware grid blending on out-of-fold predictions."""
         config = {

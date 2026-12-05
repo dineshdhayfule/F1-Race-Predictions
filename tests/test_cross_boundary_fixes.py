@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from apexgrid.data.data_loader import DataLoader, is_historical_sprint_round
 from apexgrid.features.grid_conversion import compute_grid_conversion_map
@@ -125,6 +126,7 @@ def _write_multi_round_workspace(tmp_path: Path, sprint_round: int = 2) -> None:
     ]).to_csv(season_dir / "2026_round_5_qualifying.csv", index=False)
 
 
+@pytest.mark.slow
 def test_qualifying_and_race_auto_end_to_end_without_mocking_loaders(tmp_path):
     _write_multi_round_workspace(tmp_path, sprint_round=2)
     pipeline = RacePredictionPipeline(root_dir=tmp_path)

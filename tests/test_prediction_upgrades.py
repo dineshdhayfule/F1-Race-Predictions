@@ -189,6 +189,7 @@ def test_evaluate_walk_forward_returns_team_residuals_and_ensemble_fallback():
     assert empty_res["team_residuals"] == {}
 
 
+@pytest.mark.slow
 def test_predict_qualifying_uses_three_way_ensemble(tmp_path):
     from types import SimpleNamespace
 

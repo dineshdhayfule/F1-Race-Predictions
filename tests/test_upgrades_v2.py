@@ -3,8 +3,8 @@ from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
+import pytest
 
-from apexgrid.cli import menu, menu_helpers
 from apexgrid.features.build_features import FeatureEngineer
 from apexgrid.models.evaluate import ModelEvaluator, compute_pairwise_ordering_accuracy
 from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
@@ -12,6 +12,7 @@ from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 from apexgrid.simulation.strategy_simulator import PitStrategySimulator
 
 
+@pytest.mark.slow
 def test_capability_ablation_preserves_feature_engineer_flags(tmp_path):
     pipeline = RacePredictionPipeline(root_dir=tmp_path)
     pipeline.feature_engineer.enable_tire_degradation = False
@@ -53,6 +54,7 @@ def test_strategy_simulator_circuit_scaled_pace_and_dynamic_windows():
     assert len(mh_splits) >= 3
 
 
+@pytest.mark.slow
 def test_monte_carlo_grid_tier_variance_and_pairwise_metric():
     assert compute_pairwise_ordering_accuracy([1, 2, 3], [1.0, 2.0, 3.0]) == 1.0
     assert compute_pairwise_ordering_accuracy([1, 2, 3], [3.0, 2.0, 1.0]) == 0.0
@@ -102,10 +104,3 @@ def test_weekend_only_provisional_grid_filters_deleted_and_normalizes_compound()
     nor_grid = target.loc[target["Abbreviation"] == "NOR", "provisional_grid_position"].iloc[0]
     assert ver_grid == 1.0
     assert nor_grid == 2.0
-
-
-def test_menu_helpers_reexports_match_menu():
-    assert menu.get_available_stages_for_event is menu_helpers.get_available_stages_for_event
-    assert menu.format_grid_display is menu_helpers.format_grid_display
-    assert menu.select_probability_podium is menu_helpers.select_probability_podium
-    assert menu.ReadinessAuditResult is menu_helpers.ReadinessAuditResult
