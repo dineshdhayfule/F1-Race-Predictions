@@ -1,21 +1,21 @@
 import io
-import os
 from unittest.mock import patch
+
 import pytest
 
 from apexgrid.cli import terminal_ui
 from apexgrid.cli.terminal_ui import (
-    strip_ansi,
-    get_terminal_width,
-    get_terminal_height,
+    Colors,
     format_menu_divider,
+    get_terminal_height,
+    get_terminal_width,
+    paginate_text,
     print_banner,
     print_header,
-    print_table,
-    paginate_text,
-    render_probability_bar,
     print_podium,
-    Colors,
+    print_table,
+    render_probability_bar,
+    strip_ansi,
 )
 
 
@@ -242,7 +242,7 @@ def test_rich_podium_handles_missing_teams_and_probabilities(monkeypatch):
     for width in (90, 50):
         rendered = io.StringIO()
         monkeypatch.setattr(terminal_ui, "get_terminal_width", lambda width=width: width)
-        monkeypatch.setattr(terminal_ui, "get_console", lambda: Console(file=rendered))
+        monkeypatch.setattr(terminal_ui, "get_console", lambda rendered=rendered: Console(file=rendered))
         terminal_ui.print_podium(
             {"Abbreviation": "VER", "TeamName": None, "WinProbability": None, "Top3Probability": float("nan")},
             {"Abbreviation": "NOR", "Team": float("nan"), "WinProbability": 25.0, "Top3Probability": 75.0},

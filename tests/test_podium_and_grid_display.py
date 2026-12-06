@@ -7,11 +7,9 @@ Unit tests for Phase 7:
 
 import numpy as np
 import pandas as pd
-import pytest
 
 from apexgrid.cli.menu import format_grid_display, select_probability_podium
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
-
 
 # =====================================================================
 # 1. Tests for select_probability_podium
@@ -292,8 +290,9 @@ def test_monte_carlo_tie_breaking_and_outcome_percentiles(monkeypatch):
 
 
 def test_render_probability_bar_subblock_precision_and_alignment():
-    from apexgrid.cli.terminal_ui import render_probability_bar, strip_ansi
     import re
+
+    from apexgrid.cli.terminal_ui import render_probability_bar, strip_ansi
 
     def _strip_rich(s: str) -> str:
         return re.sub(r"\[/?[^\]]+\]", "", strip_ansi(s))
@@ -383,6 +382,7 @@ def test_normalize_team_key_and_colors_for_all_11_constructors():
 
 def test_render_probability_bar_team_colors_and_stacked_podium_depth(monkeypatch):
     import re
+
     from apexgrid.cli import terminal_ui as tui
 
     monkeypatch.setattr(tui, "HAS_RICH", True)
@@ -406,8 +406,10 @@ def test_render_probability_bar_team_colors_and_stacked_podium_depth(monkeypatch
 
 def test_win_pct_header_is_left_aligned_in_typer_app(monkeypatch):
     import io
+
     from rich.console import Console
     from typer.testing import CliRunner
+
     from apexgrid.cli import typer_app
 
     buf = io.StringIO()
@@ -464,6 +466,7 @@ def test_win_pct_header_is_left_aligned_in_typer_app(monkeypatch):
 
 def test_render_probability_bar_low_single_digit_steps(monkeypatch):
     import re
+
     from apexgrid.cli import terminal_ui as tui
 
     monkeypatch.setattr(tui, "HAS_RICH", False)

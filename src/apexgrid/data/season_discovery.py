@@ -6,9 +6,10 @@ Enforces FastF1 historical coverage boundaries (>= 2018 for detailed session tel
 < 2018 for results-only data).
 """
 
-from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
 import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import pandas as pd
 
 from apexgrid.utils.logging_utils import get_logger

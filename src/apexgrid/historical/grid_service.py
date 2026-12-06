@@ -11,7 +11,7 @@ Enforces:
 - Complete isolation from src/data/grid_retriever.py (zero filesystem persistence).
 """
 
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional
 
 from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.models import StartingGridResultEntry, interpret_grid_position

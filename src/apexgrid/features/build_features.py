@@ -5,38 +5,38 @@ Orchestrates training and target feature matrix construction for any F1 circuit.
 Enforces zero data leakage: target race result is strictly excluded from target features.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 
-from apexgrid.features.grid_features import apply_grid_penalties, resolve_fia_starting_grid
 from apexgrid.features.grid_conversion import compute_grid_conversion_map, get_conversion_features_for_grid
+from apexgrid.features.grid_features import resolve_fia_starting_grid
+from apexgrid.features.race_pace import COMPOUND_PACE_DELTAS, build_race_pace_features
 from apexgrid.features.season_features import build_season_form, classify_race_status
+from apexgrid.features.teammate_features import (
+    compute_rolling_teammate_h2h,
+    compute_teammate_grid_delta,
+    compute_teammate_quali_gap,
+)
+from apexgrid.features.tire_degradation import (
+    TIRE_FEATURE_COLUMNS,
+    TyreDegWarningTracker,
+    build_tire_degradation_features,
+)
+from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver
+from apexgrid.features.weather_features import build_weather_features
 from apexgrid.features.weekend_features import (
     build_practice_features,
     build_qualifying_features,
     build_sprint_qualifying_features,
     build_sprint_race_features,
 )
-from apexgrid.features.teammate_features import (
-    compute_teammate_quali_gap,
-    compute_teammate_grid_delta,
-    compute_rolling_teammate_h2h,
-)
-from apexgrid.features.race_pace import COMPOUND_PACE_DELTAS, build_race_pace_features
-from apexgrid.features.tire_degradation import (
-    build_tire_degradation_features,
-    TIRE_FEATURE_COLUMNS,
-    TyreDegWarningTracker,
-)
-from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver
-from apexgrid.simulation.strategy_simulator import build_pit_strategy_features
 from apexgrid.simulation.race_control_model import build_race_control_features
-from apexgrid.features.weather_features import build_weather_features
-from apexgrid.utils.driver_mapping import normalize_driver_series, filter_competing_drivers
+from apexgrid.simulation.strategy_simulator import build_pit_strategy_features
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.utils.driver_mapping import filter_competing_drivers, normalize_driver_series
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.timing import timedelta_to_seconds
 
@@ -1099,8 +1099,6 @@ class FeatureEngineer:
             team_map = q_sess.set_index("Abbreviation")[q_sess_team_col].to_dict()
         else:
             team_map = {}
-
-        td_warning_tracker = TyreDegWarningTracker()
 
         practice = build_practice_features(filtered_sessions, drivers)
         # If qualifying occurred, compute actual qualifying features; otherwise return neutral features

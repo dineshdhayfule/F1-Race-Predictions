@@ -8,8 +8,8 @@ Computes all-time Formula 1 milestones across 1950–2026:
 - Unwanted records (most starts without a win or podium).
 """
 
-from typing import List, Dict, Any
 from copy import deepcopy
+from typing import Any, Dict, List
 
 
 class AllTimeRecordsService:

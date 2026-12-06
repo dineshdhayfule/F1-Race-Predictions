@@ -15,10 +15,10 @@ import http.client
 import json
 import math
 import time
-import urllib.request
 import urllib.error
+import urllib.request
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlencode
-from typing import Dict, Any, Optional, List, Tuple
 
 from apexgrid.historical.in_memory_cache import InMemoryTTLCache
 from apexgrid.historical.rate_limiter import RateLimiter

@@ -1,9 +1,8 @@
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pandas as pd
 
 from apexgrid.data.collect_season import detect_event_format_and_sessions, get_allowed_stage_sessions
-from apexgrid.data.collect_track import collect_track_data
 
 
 def _standard_row():
@@ -86,8 +85,8 @@ def test_stage_aliases_are_normalized():
 
 
 def test_track_collector_delegates_stage_and_mode(monkeypatch):
-    import apexgrid.data.collect_track as track_module
     import apexgrid.data.collect_season as season_module
+    import apexgrid.data.collect_track as track_module
     captured = {}
 
     def fake_collect_grand_prix(**kwargs):
@@ -128,10 +127,11 @@ def test_before_race_session_plan():
 
 def test_configured_cache_dir_is_used_by_runtime_paths(tmp_path, monkeypatch):
     import json
-    from apexgrid.data.data_loader import DataLoader
-    from apexgrid.utils.paths import get_cache_dir
+
     import apexgrid.data.collect_season as season_module
     import apexgrid.utils.paths as paths_module
+    from apexgrid.data.data_loader import DataLoader
+    from apexgrid.utils.paths import get_cache_dir
 
     settings_dir = tmp_path / "config"
     settings_dir.mkdir()

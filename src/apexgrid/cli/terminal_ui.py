@@ -6,27 +6,27 @@ Provides rich terminal presentation with graceful fallback to standard ANSI/ASCI
 for non-TTY environments, piped output, and terminals without Rich or color support.
 """
 
-import os
-import sys
-import shutil
-import re
 import math
-from typing import Callable, List, Optional, Any, Sequence, Dict, Tuple
+import os
+import re
+import shutil
+import sys
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from apexgrid.cli.resize_guard import ResizeMonitor
 
 try:
     import rich
-    from rich.console import Console
-    from rich.table import Table
-    from rich.panel import Panel
-    from rich.theme import Theme
-    from rich.text import Text
     from rich.align import Align
+    from rich.box import DOUBLE_EDGE, HORIZONTALS, ROUNDED, SIMPLE, SIMPLE_HEAVY
     from rich.columns import Columns
-    from rich.box import ROUNDED, SIMPLE, HORIZONTALS, SIMPLE_HEAVY, DOUBLE_EDGE
-    from rich.progress import Progress, SpinnerColumn, TextColumn, BarColumn, TimeElapsedColumn
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
     from rich.rule import Rule
+    from rich.table import Table
+    from rich.text import Text
+    from rich.theme import Theme
     HAS_RICH = True
 except ImportError:
     HAS_RICH = False
@@ -193,8 +193,8 @@ def print_banner(season: Optional[int] = None, status_text: str = "Motorsport In
     term_width = get_terminal_width()
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        brand_text = Text()
-        brand_text.append("A P E X G R I D\n", style="bold #E10600")
+        brand_text = Text(justify="center")
+        brand_text.append("ApexGrid\n", style="bold #E10600")
         tagline = "Predicting the Race Beyond the Grid"
         if term_width < 45:
             tagline = "Race Intelligence"
@@ -411,7 +411,7 @@ def prompt_int(
                 continue
             return val
         except ValueError:
-            print_warning(f"Please enter a valid integer.")
+            print_warning("Please enter a valid integer.")
 
 
 def prompt_str(

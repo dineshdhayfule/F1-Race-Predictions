@@ -1,6 +1,7 @@
+from datetime import date
+
 import pandas as pd
 import pytest
-from datetime import date
 
 from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 

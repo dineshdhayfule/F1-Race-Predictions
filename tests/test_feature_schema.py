@@ -6,8 +6,8 @@ import pandas as pd
 import pytest
 
 from apexgrid.features.build_features import FeatureEngineer
-from apexgrid.features.weather_features import WeatherModel
 from apexgrid.features.tire_degradation import TIRE_FEATURE_COLUMNS, build_tire_degradation_features
+from apexgrid.features.weather_features import WeatherModel
 
 
 def _race_data():

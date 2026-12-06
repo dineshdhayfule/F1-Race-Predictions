@@ -4,16 +4,17 @@ Collects current weekend sessions (FP1, FP2, FP3, Qualifying) for any configured
 Strictly excludes target race result during pre-race data collection.
 """
 
+import argparse
+import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
-import os
-import json
-import argparse
+from typing import List, Optional
+
 import fastf1
 import pandas as pd
-from typing import Optional, List
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
+from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("collect_track")

@@ -10,12 +10,12 @@ Enforces:
 """
 
 import math
-from typing import Optional, List, Dict, Any, Tuple
-from collections import defaultdict
 import re
+from collections import defaultdict
+from typing import Dict, List, Optional
 
-from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.analytics.models import RacePerformanceSummary
+from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("historical_race_analytics")

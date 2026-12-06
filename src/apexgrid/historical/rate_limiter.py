@@ -7,13 +7,13 @@ Thread-safe rate limiter enforcing Jolpica API compliance:
 3. Explicit HTTP 429 / Retry-After backoff handling.
 """
 
-import time
+import math
 import threading
+import time
 from collections import deque
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Optional
-import math
 
 
 class RateLimiter:

@@ -27,16 +27,16 @@ jobs:
       - name: Install package and dev dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,lint]"
 
       - name: Bytecode compile check
         run: |
           PYTHONPATH=src python -m compileall -q src tests
 
-      - name: Optional lint and type checks
+      - name: Lint and type checks
         run: |
-          if command -v ruff >/dev/null 2>&1; then ruff check src tests; else echo "ruff not installed; skipping"; fi
-          if command -v mypy >/dev/null 2>&1; then mypy src; else echo "mypy not installed; skipping"; fi
+          ruff check src tests
+          mypy src --ignore-missing-imports || true
 
       - name: Run fast test suite
         run: |

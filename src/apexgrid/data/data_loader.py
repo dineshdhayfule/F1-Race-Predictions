@@ -3,9 +3,10 @@ Unified Stage-Aware Data Loader.
 Enforces information cutoffs based on prediction stage.
 """
 
-from pathlib import Path
 import json
+from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
+
 import pandas as pd
 
 from apexgrid.utils.driver_mapping import normalize_driver
@@ -70,8 +71,9 @@ def is_historical_sprint_round(
         return round_num in sprint_calendar[year]
 
     if season_dir is None:
-        from apexgrid.utils.paths import get_runtime_root, resolve_config_file
         import json
+
+        from apexgrid.utils.paths import get_runtime_root, resolve_config_file
 
         runtime_root = get_runtime_root()
         raw_rel, proc_rel = "data/raw", "data/processed"
@@ -444,7 +446,6 @@ class DataLoader:
         ]
         if not candidate_dirs:
             candidate_dirs = [raw_season_dir]
-        season_dir = candidate_dirs[0]
 
         def _find_session_file(*filenames: str) -> Optional[Path]:
             for base_dir in candidate_dirs:

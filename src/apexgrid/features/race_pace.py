@@ -6,13 +6,14 @@ filters out in/out/abnormal laps, estimates fuel-corrected pace, and calculates
 long-run race pace features for Formula 1 race prediction.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Any, Dict, List, Optional
+
 import numpy as np
 import pandas as pd
 
-from apexgrid.utils.driver_mapping import normalize_driver, normalize_driver_series
-from apexgrid.utils.timing import timedelta_to_seconds
+from apexgrid.utils.driver_mapping import normalize_driver_series
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.timing import timedelta_to_seconds
 
 logger = get_logger("race_pace")
 

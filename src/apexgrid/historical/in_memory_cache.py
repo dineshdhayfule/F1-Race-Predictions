@@ -9,9 +9,9 @@ All cached objects are stored in process RAM and discarded upon application exit
 import math
 import threading
 import time
-from copy import deepcopy
 from collections import OrderedDict
-from typing import Any, Optional, Dict, Tuple
+from copy import deepcopy
+from typing import Any, Dict, Optional, Tuple
 
 
 class InMemoryTTLCache:

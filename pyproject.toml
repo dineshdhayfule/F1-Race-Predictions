@@ -60,3 +60,29 @@ include = ["apexgrid*"]
 
 [tool.setuptools.package-data]
 apexgrid = ["config/*.json"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+    "slow: mark end-to-end pipeline, external I/O, or high-draw simulation tests",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "I"]
+ignore = [
+    "E501",  # line length handled separately
+    "E402",  # module level import not at top of file (sys.path shims)
+    "E731",  # do not assign a lambda expression
+    "B007",  # unused loop control variable
+    "B008",  # typer.Option / typer.Argument in function defaults
+    "B904",  # raise without from inside except
+    "B905",  # zip without explicit strict=
+]
+
+[tool.ruff.lint.per-file-ignores]
+"src/apexgrid/cli/terminal_ui.py" = ["F401"]

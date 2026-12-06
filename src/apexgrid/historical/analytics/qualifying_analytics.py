@@ -10,13 +10,13 @@ Enforces:
 - Fetch-only: In-memory calculations; zero disk persistence.
 """
 
-from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
+from typing import Dict, List, Optional
 
-from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
-from apexgrid.historical.qualifying_service import HistoricalQualifyingService
-from apexgrid.historical.grid_service import HistoricalGridService
 from apexgrid.historical.analytics.models import QualifyingAnalyticsSummary
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
+from apexgrid.historical.grid_service import HistoricalGridService
+from apexgrid.historical.qualifying_service import HistoricalQualifyingService
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("historical_qualifying_analytics")

@@ -7,7 +7,7 @@ import sys
 from typing import Optional
 
 try:
-    from apexgrid.cli.terminal_ui import get_console, HAS_RICH, _supports_color
+    from apexgrid.cli.terminal_ui import HAS_RICH, _supports_color, get_console
 except ImportError:
     HAS_RICH = False
 

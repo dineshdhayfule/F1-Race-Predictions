@@ -9,10 +9,10 @@ records, reliability, and regulatory era analytics.
 import traceback
 from typing import Optional
 
+import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-import typer
 
 from apexgrid.utils.season_utils import get_active_season
 
@@ -57,8 +57,8 @@ def history_driver(
     season: Optional[int] = typer.Option(None, "--season", "-y", help="Optional championship season filter"),
 ) -> None:
     """Fetches driver career stats from provider archive."""
-    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.driver_analytics import DriverAnalyticsService
+    from apexgrid.historical.api_client import HistoricalAPIClient
 
     svc = DriverAnalyticsService(HistoricalAPIClient())
     with console.status(f"[bold {TELEMETRY_CYAN}]Fetching historical driver record for '{driver_id}'...[/]"):
@@ -125,8 +125,8 @@ def history_h2h(
     season: int = typer.Option(2023, "--season", "-y", help="Championship season to compare"),
 ) -> None:
     """Compares teammates under identical machinery constraints."""
-    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.teammate_analytics import TeammateAnalyticsService
+    from apexgrid.historical.api_client import HistoricalAPIClient
 
     svc = TeammateAnalyticsService(HistoricalAPIClient())
     with console.status(f"[bold {TELEMETRY_CYAN}]Computing verified teammate head-to-head for {driver1} vs {driver2} ({season})...[/]"):
@@ -167,8 +167,8 @@ def history_qualifying(
     season: Optional[int] = typer.Option(None, "--season", "-y", help="Optional season filter"),
 ) -> None:
     """Fetches qualifying performance records."""
-    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.qualifying_analytics import QualifyingAnalyticsService
+    from apexgrid.historical.api_client import HistoricalAPIClient
 
     svc = QualifyingAnalyticsService(HistoricalAPIClient())
     with console.status(f"[bold {TELEMETRY_CYAN}]Fetching qualifying analytics for '{driver_id}'...[/]"):
@@ -205,8 +205,8 @@ def history_race(
     season: Optional[int] = typer.Option(None, "--season", "-y", help="Optional season filter"),
 ) -> None:
     """Fetches race execution and craft summary."""
-    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.race_analytics import RacePerformanceAnalyticsService
+    from apexgrid.historical.api_client import HistoricalAPIClient
 
     svc = RacePerformanceAnalyticsService(HistoricalAPIClient())
     with console.status(f"[bold {TELEMETRY_CYAN}]Fetching race performance data for '{driver_id}'...[/]"):
@@ -241,8 +241,8 @@ def history_circuit(
     circuit_id: str = typer.Argument(..., help="Circuit identifier (e.g. monza, silverstone, spa, monaco)"),
 ) -> None:
     """Fetches circuit venue history and technical specifications."""
-    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.circuit_analytics import CircuitAnalyticsService
+    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.utils.circuit_mapping import load_tracks_config, resolve_circuit_key, resolve_ergast_circuit_id
 
     tracks_cfg = load_tracks_config()
@@ -321,8 +321,8 @@ def history_standings(
     constructors: bool = typer.Option(False, "--constructors", "-c", help="Include Constructors Championship standings"),
 ) -> None:
     """Fetches official championship standings."""
-    from apexgrid.historical.api_client import HistoricalAPIClient
     from apexgrid.historical.analytics.season_analytics import SeasonAnalyticsService
+    from apexgrid.historical.api_client import HistoricalAPIClient
 
     season = get_active_season() if season is None else season
     svc = SeasonAnalyticsService(HistoricalAPIClient())

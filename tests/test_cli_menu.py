@@ -3,7 +3,6 @@ from typer.testing import CliRunner
 
 from apexgrid.cli.typer_app import app
 
-
 runner = CliRunner()
 
 
@@ -79,9 +78,10 @@ def test_evaluate_title_shows_actual_training_rounds(monkeypatch):
 
 
 def test_validate_command_builds_target_features_without_undefined_track_info(monkeypatch):
-    import pandas as pd
     from types import SimpleNamespace
     from unittest.mock import MagicMock
+
+    import pandas as pd
 
     feature_engineer = SimpleNamespace(
         build_training_dataset=MagicMock(return_value=pd.DataFrame()),
@@ -126,6 +126,7 @@ def test_validate_command_builds_target_features_without_undefined_track_info(mo
 
 def test_prediction_results_display_missing_team_name(tmp_path, capsys):
     import pandas as pd
+
     from apexgrid.cli.menu import InteractiveMenu
 
     menu = InteractiveMenu(root_dir=tmp_path)
@@ -152,9 +153,10 @@ def test_prediction_results_display_missing_team_name(tmp_path, capsys):
 
 
 def test_predict_display_handles_missing_strategy_values(monkeypatch):
-    import pandas as pd
     from types import SimpleNamespace
     from unittest.mock import MagicMock
+
+    import pandas as pd
 
     predictions = pd.DataFrame([{
         "PredictedPosition": 1,
@@ -227,6 +229,7 @@ def test_cancelled_year_prompts_stop_collectors_and_deletions(tmp_path, monkeypa
 
 def test_round_session_zero_returns_to_circuit_list(tmp_path, monkeypatch):
     from types import SimpleNamespace
+
     from apexgrid.cli.menu import InteractiveMenu
 
     menu = InteractiveMenu(root_dir=tmp_path)
@@ -244,8 +247,10 @@ def test_round_session_zero_returns_to_circuit_list(tmp_path, monkeypatch):
 def test_typer_predict_auto_model_routing(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
+
     import pandas as pd
     from typer.testing import CliRunner
+
     from apexgrid.cli.typer_app import app
 
     runner = CliRunner()
@@ -286,7 +291,9 @@ def test_typer_predict_auto_model_routing(monkeypatch):
 def test_menu_option_8_routes_to_auto_model(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
+
     import pandas as pd
+
     from apexgrid.cli.menu import InteractiveMenu
 
     menu = InteractiveMenu(root_dir=tmp_path)
@@ -412,8 +419,10 @@ def test_forecast_mode_prompt_conditional_on_pre_quali_stages(tmp_path, monkeypa
 
 
 def test_post_prediction_actions_shows_qualifying_when_csv_exists(tmp_path, monkeypatch):
-    import pandas as pd
     from unittest.mock import MagicMock
+
+    import pandas as pd
+
     from apexgrid.cli.menu import InteractiveMenu
 
     menu = InteractiveMenu(root_dir=tmp_path)
@@ -455,8 +464,9 @@ def test_predict_quali_cli_rejects_post_qualifying_stage():
 
 
 def test_predict_quali_cli_runs_pre_qualifying_stage(tmp_path):
-    import pandas as pd
     from unittest.mock import patch
+
+    import pandas as pd
 
     mock_res = {
         "track_key": "qatar",
@@ -503,6 +513,7 @@ def test_evaluate_accepts_circuit_alias():
 
 def test_history_circuit_renders_track_spec_card():
     from unittest.mock import patch
+
     from apexgrid.historical.analytics.models import CircuitAnalyticsSummary
 
     mock_summary = CircuitAnalyticsSummary(
@@ -527,8 +538,10 @@ def test_history_circuit_renders_track_spec_card():
 
 
 def test_post_prediction_actions_shows_model_comparison_when_csv_exists(tmp_path, monkeypatch):
-    import pandas as pd
     from unittest.mock import MagicMock
+
+    import pandas as pd
+
     from apexgrid.cli.menu import InteractiveMenu
 
     menu = InteractiveMenu(root_dir=tmp_path)
@@ -560,8 +573,10 @@ def test_post_prediction_actions_shows_model_comparison_when_csv_exists(tmp_path
 
 @pytest.mark.slow
 def test_validate_command_unmocked_multi_round_integration(tmp_path, monkeypatch):
-    import pandas as pd
     from types import SimpleNamespace
+
+    import pandas as pd
+
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 
     season_dir = tmp_path / "data" / "raw" / "season" / "2025"

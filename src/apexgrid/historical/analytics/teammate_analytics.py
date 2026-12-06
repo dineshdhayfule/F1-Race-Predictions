@@ -10,12 +10,12 @@ Enforces:
 - Fetch-only: In-memory calculations; zero disk persistence.
 """
 
-from typing import Optional, List, Tuple, Dict, Any
+from typing import Optional
 
+from apexgrid.historical.analytics.models import TeammateComparisonStats
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
-from apexgrid.historical.analytics.models import TeammateComparisonStats
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("historical_teammate_analytics")

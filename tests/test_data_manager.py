@@ -1,10 +1,9 @@
 import json
-from pathlib import Path
 
 import pytest
 
-from apexgrid.data.data_manager import DataManager
 from apexgrid.data.data_loader import DataLoader
+from apexgrid.data.data_manager import DataManager
 from apexgrid.utils.season_utils import get_active_season
 
 

@@ -7,14 +7,15 @@ circuit-specific race control (SC/VSC/Red Flag) disruptions, and weather effects
 """
 
 from pathlib import Path
-from typing import Dict, Any, Tuple, Optional
+from typing import Any, Dict, Optional, Tuple
+
 import numpy as np
 import pandas as pd
 from scipy.stats import median_abs_deviation
 
-from apexgrid.simulation.race_control_model import RaceControlModel
-from apexgrid.features.weather_features import WeatherModel
 from apexgrid.features.grid_features import StartingGridStatus, normalize_starting_grid_status
+from apexgrid.features.weather_features import WeatherModel
+from apexgrid.simulation.race_control_model import RaceControlModel
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import resolve_config_file
 

@@ -7,12 +7,12 @@ Strictly relies on provider-supplied data; never invents missing finishes or pol
 """
 
 import math
-from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
+from typing import Any, Dict, List, Optional
 
+from apexgrid.historical.analytics.models import DriverCareerStats, DriverSeasonBreakdown
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.qualifying_service import HistoricalQualifyingService
-from apexgrid.historical.analytics.models import DriverCareerStats, DriverSeasonBreakdown
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("historical_driver_analytics")

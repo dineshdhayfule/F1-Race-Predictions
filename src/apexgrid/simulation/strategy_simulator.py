@@ -6,14 +6,15 @@ and fuel burn curves, enforces FIA sporting regulations (mandatory 2 dry compoun
 models undercut/overcut dynamics, and generates strategy features and Monte Carlo scenario inputs.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
-from pathlib import Path
 import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import numpy as np
 import pandas as pd
 
-from apexgrid.utils.logging_utils import get_logger
 from apexgrid.features.track_profile_resolver import TrackProfile, TrackProfileResolver, resolve_circuit_prior
+from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("strategy_simulator")
@@ -292,18 +293,6 @@ class PitStrategySimulator:
             circuit_key=circuit_key,
             track_profile=track_profile,
         )
-
-        pre_quali_stages = {
-            "pre_fp1",
-            "after_fp1",
-            "after_fp2",
-            "after_fp3",
-            "after_sprint_qualifying",
-            "after_sprint_race",
-            "after_sprint",
-        }
-        stage_clean = str(stage).lower().strip() if stage else ""
-        allow_quali_pos = stage_clean not in pre_quali_stages
 
         driver_candidates = []
         for _, row in target_df.iterrows():

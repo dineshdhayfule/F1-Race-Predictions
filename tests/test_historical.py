@@ -1,9 +1,9 @@
 from datetime import datetime, timezone
 
-from apexgrid.historical.in_memory_cache import InMemoryTTLCache
-from apexgrid.historical.events_service import HistoricalEventsService
-from apexgrid.historical.models import interpret_grid_position
 from apexgrid.historical.classification_service import HistoricalClassificationService
+from apexgrid.historical.events_service import HistoricalEventsService
+from apexgrid.historical.in_memory_cache import InMemoryTTLCache
+from apexgrid.historical.models import interpret_grid_position
 
 
 def test_historical_api_cache_is_process_scoped():
@@ -102,6 +102,7 @@ def test_classification_parser_preserves_dns_status():
 
 def test_view_circuit_history_numeric_selection_qatar(monkeypatch):
     from unittest.mock import MagicMock
+
     from apexgrid.cli.historical_menu import HistoricalStatsMenu
     from apexgrid.historical.analytics.models import CircuitAnalyticsSummary
 

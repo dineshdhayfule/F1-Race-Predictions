@@ -5,15 +5,16 @@ Fits machine learning models (Random Forest, XGBoost, and Ridge Regression) on c
 Uses SimpleImputer for robust handling of missing weekend telemetry (e.g. Q3 laps for non-Q3 drivers).
 """
 
-from typing import Dict, List, Tuple, Any, Optional, Union
+from typing import Any, Dict, Optional, Tuple, Union
+
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-import xgboost as xgb
 
 from apexgrid.utils.logging_utils import get_logger
 

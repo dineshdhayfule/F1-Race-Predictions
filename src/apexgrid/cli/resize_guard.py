@@ -14,7 +14,6 @@ import threading
 import time
 from typing import Callable, Optional, Tuple
 
-
 DEFAULT_DEBOUNCE_SECONDS = 1.9
 DEFAULT_POLL_INTERVAL = 0.2
 

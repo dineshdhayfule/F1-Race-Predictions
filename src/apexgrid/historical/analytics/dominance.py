@@ -9,7 +9,8 @@ Computes:
 - Decadal & regulatory era dominance breakdowns.
 """
 
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional
+
 
 class DominanceAnalyticsService:
     """Computes constructor dominance metrics across 1950–2026."""

@@ -1,9 +1,8 @@
 """Unit tests for UI, terminal rendering, and static analytics display cleanup."""
 
-from pathlib import Path
-from types import SimpleNamespace
 import os
 import time
+from types import SimpleNamespace
 
 import pandas as pd
 from typer.testing import CliRunner

@@ -9,12 +9,12 @@ Enforces:
 - Fetch-only: In-memory calculations; zero disk persistence.
 """
 
-from typing import Optional, List, Dict, Any, Tuple
 from collections import defaultdict
+from typing import Any, Dict, List, Optional, Tuple
 
+from apexgrid.historical.analytics.models import CircuitAnalyticsSummary
 from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.circuits_service import HistoricalCircuitsService
-from apexgrid.historical.analytics.models import CircuitAnalyticsSummary
 from apexgrid.utils.circuit_mapping import resolve_ergast_circuit_id
 from apexgrid.utils.logging_utils import get_logger
 

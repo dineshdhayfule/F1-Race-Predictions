@@ -5,18 +5,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from apexgrid.data.session_validation import validate_session_dataframe
 from apexgrid.data.data_validator import DataValidator
+from apexgrid.data.session_validation import validate_session_dataframe
 from apexgrid.features.build_features import (
     FeatureEngineer,
     apply_stage_feature_mask,
     get_effective_feature_columns,
 )
-from apexgrid.models.train import create_feature_imputer
-from apexgrid.models.train import ModelTrainer
-from apexgrid.models.predict import Predictor
 from apexgrid.models.evaluate import ModelEvaluator
-
+from apexgrid.models.predict import Predictor
+from apexgrid.models.train import ModelTrainer, create_feature_imputer
 
 ROOT = Path(__file__).resolve().parents[1]
 

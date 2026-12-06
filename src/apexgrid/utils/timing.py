@@ -3,9 +3,9 @@ Timing utilities for F1 lap time conversions and formatting.
 """
 
 import re
+
 import numpy as np
 import pandas as pd
-
 
 MIN_F1_LAP_SECONDS = 40.0
 MAX_F1_LAP_SECONDS = 300.0

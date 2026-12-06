@@ -14,47 +14,44 @@ Provides guided workflows for:
 """
 
 import json
-import sys
-from typing import Optional, List, Dict, Any
-
-from apexgrid.utils.circuit_mapping import resolve_circuit_key, resolve_ergast_circuit_id
-from apexgrid.utils.paths import resolve_config_file
-from apexgrid.utils.season_utils import get_active_season
+from typing import Any, Dict, List, Optional
 
 from apexgrid.cli.terminal_ui import (
+    HAS_RICH,
+    Colors,
+    _supports_color,
     clear_screen,
-    print_banner,
-    print_header,
-    print_success,
-    print_warning,
-    print_error,
-    print_info,
-    prompt_choice,
-    prompt_str,
-    prompt_int,
-    print_table,
-    get_terminal_width,
     format_menu_divider,
     get_console,
-    HAS_RICH,
-    _supports_color,
-    Colors,
+    get_terminal_width,
+    print_banner,
+    print_error,
+    print_header,
+    print_info,
+    print_table,
+    print_warning,
+    prompt_choice,
+    prompt_int,
+    prompt_str,
 )
-from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.analytics import (
-    SessionResultsService,
+    AllTimeRecordsService,
+    CircuitAnalyticsService,
+    DominanceAnalyticsService,
     DriverAnalyticsService,
-    TeammateAnalyticsService,
+    EraAnalyticsService,
     QualifyingAnalyticsService,
     RacePerformanceAnalyticsService,
-    CircuitAnalyticsService,
-    SeasonAnalyticsService,
-    DominanceAnalyticsService,
-    AllTimeRecordsService,
     ReliabilityAnalyticsService,
-    EraAnalyticsService,
+    SeasonAnalyticsService,
+    SessionResultsService,
+    TeammateAnalyticsService,
 )
+from apexgrid.historical.api_client import HistoricalAPIClient
+from apexgrid.utils.circuit_mapping import resolve_circuit_key, resolve_ergast_circuit_id
 from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.paths import resolve_config_file
+from apexgrid.utils.season_utils import get_active_season
 
 logger = get_logger("historical_cli_menu")
 
@@ -748,7 +745,7 @@ class HistoricalStatsMenu:
                     quali_results = self.session_service.get_qualifying_results(year, round_num)
                     if not quali_results:
                         if year < 1994:
-                            print_warning(f"Qualifying session classifications are unavailable in historical provider archive for pre-1994 seasons (Race starting grids exist in Option 1).")
+                            print_warning("Qualifying session classifications are unavailable in historical provider archive for pre-1994 seasons (Race starting grids exist in Option 1).")
                         else:
                             print_warning(f"No qualifying results recorded for {year} Round {round_num}.")
                     else:

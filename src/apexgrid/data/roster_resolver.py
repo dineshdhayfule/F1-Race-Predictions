@@ -7,9 +7,8 @@ or multi-year grid-size differences.
 
 import logging
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional
 
-import numpy as np
 import pandas as pd
 
 from apexgrid.utils.driver_mapping import (

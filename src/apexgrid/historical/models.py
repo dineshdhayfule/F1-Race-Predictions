@@ -10,7 +10,7 @@ Fetch-only: In-memory representations only; zero disk persistence.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional, Tuple, Dict, Any, List
+from typing import Any, List, Optional, Tuple
 
 
 def calculate_positions_gained(grid_pos: Optional[int], finish_pos: Optional[int]) -> Optional[int]:

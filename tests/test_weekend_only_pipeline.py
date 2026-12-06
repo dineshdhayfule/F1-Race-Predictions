@@ -9,15 +9,16 @@ Tests:
 - Deterministic random-seed behavior in Monte Carlo simulations
 """
 
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
-from pathlib import Path
 
-from apexgrid.models.predict import calculate_analytical_weekend_score, Predictor
-from apexgrid.features.build_features import FeatureEngineer, validate_stage_feature_contract
-from apexgrid.simulation.monte_carlo import MonteCarloSimulator
+from apexgrid.features.build_features import validate_stage_feature_contract
+from apexgrid.models.predict import Predictor, calculate_analytical_weekend_score
 from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
+from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 
 
 @pytest.fixture
@@ -184,7 +185,6 @@ def test_predictor_class_method_delegation(sample_target_df):
 
 def test_feature_contract_weekend_only():
     """validate_stage_feature_contract accepts weekend_only=True with pure weekend features and rejects historical form features."""
-    from apexgrid.features.build_features import WEEKEND_ONLY_FEATURES, HISTORICAL_FORM_FEATURES
     
     # 1. Pure weekend features should pass
     configured_features = ["practice_gap_pct", "practice_rank", "QualifyingPosition", "GridPosition"]

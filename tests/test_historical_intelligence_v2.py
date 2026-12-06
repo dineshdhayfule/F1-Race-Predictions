@@ -10,20 +10,21 @@ Tests:
 - HistoricalStatsMenu instantiation & options mapping (Options 1–11)
 """
 
-import pytest
-import pandas as pd
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
-from apexgrid.historical.models import RaceResultEntry, SprintResultEntry, QualifyingResultEntry
-from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
-from apexgrid.historical.analytics import (
-    SessionResultsService,
-    DominanceAnalyticsService,
-    AllTimeRecordsService,
-    ReliabilityAnalyticsService,
-    EraAnalyticsService,
-)
+import pandas as pd
+import pytest
+
 from apexgrid.cli.historical_menu import HistoricalStatsMenu
+from apexgrid.historical.analytics import (
+    AllTimeRecordsService,
+    DominanceAnalyticsService,
+    EraAnalyticsService,
+    ReliabilityAnalyticsService,
+    SessionResultsService,
+)
+from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
+from apexgrid.historical.models import QualifyingResultEntry, RaceResultEntry, SprintResultEntry
 
 
 @pytest.mark.parametrize(
@@ -392,7 +393,8 @@ def test_session_results_service_sprint_qualifying(tmp_path):
 def test_season_analytics_full_grid_standings_and_gaps():
     """SeasonAnalyticsService populates full-grid standings, gap_to_leader, podiums, poles, and dnfs."""
     from types import SimpleNamespace
-    from apexgrid.historical.analytics import SeasonAnalyticsService, DriverSeasonStanding, ConstructorSeasonStanding
+
+    from apexgrid.historical.analytics import ConstructorSeasonStanding, DriverSeasonStanding, SeasonAnalyticsService
 
     mock_events = MagicMock()
     mock_events.get_season_calendar.return_value = SimpleNamespace(total_rounds=23)

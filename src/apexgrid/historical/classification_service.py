@@ -14,7 +14,7 @@ Enforces:
 """
 
 import math
-from typing import Optional, List, Dict, Any
+from typing import Any, Dict, List, Optional
 
 from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.models import RaceResultEntry, calculate_positions_gained, interpret_grid_position

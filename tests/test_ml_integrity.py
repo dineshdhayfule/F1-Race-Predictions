@@ -8,10 +8,9 @@ from sklearn.linear_model import Ridge
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
-from apexgrid.models.train import ModelTrainer, create_feature_imputer
-from apexgrid.models.predict import Predictor
 from apexgrid.models.evaluate import ModelEvaluator
-
+from apexgrid.models.predict import Predictor
+from apexgrid.models.train import ModelTrainer, create_feature_imputer
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -159,6 +158,7 @@ def test_resolve_stage_grid_discount_circuit_awareness():
 
 def test_custom_weight_pair_must_sum_to_one_hundred_percent():
     from typer.testing import CliRunner
+
     from apexgrid.cli.typer_app import app
 
     runner = CliRunner()

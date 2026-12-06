@@ -12,23 +12,23 @@ Supports:
 - Full end-to-end metadata preservation (provenance, publication status, document reference).
 """
 
-from datetime import datetime, timezone
 import json
-from pathlib import Path
 import re
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 from urllib.error import HTTPError, URLError
+
 import numpy as np
 import pandas as pd
 
 from apexgrid.features.grid_features import (
-    GridPublicationStatus,
     GridProvenance,
-    PenaltyType,
+    GridPublicationStatus,
     StartingGridStatus,
     resolve_fia_starting_grid,
 )
-from apexgrid.utils.driver_mapping import DRIVER_CATALOG, NAME_TO_CODE, normalize_driver_series
+from apexgrid.utils.driver_mapping import DRIVER_CATALOG, NAME_TO_CODE
 from apexgrid.utils.json_cache import read_json_cache, write_json_cache
 from apexgrid.utils.logging_utils import get_logger
 
@@ -1049,6 +1049,7 @@ class StartingGridRetriever:
     ) -> Optional[Dict[str, Any]]:
         """Matches a circuit key and round to an OpenF1 meeting record."""
         import unicodedata
+
         from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
         def _norm_txt(s: str) -> str:

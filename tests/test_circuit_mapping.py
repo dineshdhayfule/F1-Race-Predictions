@@ -1,6 +1,7 @@
 """Unit tests for canonical and Ergast circuit ID resolution."""
 
 import pytest
+
 from apexgrid.utils.circuit_mapping import resolve_ergast_circuit_id
 
 

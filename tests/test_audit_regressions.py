@@ -10,15 +10,12 @@ import pytest
 from apexgrid.data.calendar_service import CalendarService
 from apexgrid.data.data_validator import DataValidator
 from apexgrid.data.grid_retriever import StartingGridRetriever
-from apexgrid.features.build_features import FeatureEngineer
 from apexgrid.features.race_pace import extract_stints_from_laps
 from apexgrid.features.season_features import compute_season_driver_stats
 from apexgrid.features.weekend_features import build_sprint_race_features
 from apexgrid.models.evaluate import ModelEvaluator
-from apexgrid.models.predict import Predictor
 from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
-
 
 ROOT = Path(__file__).resolve().parents[1]
 

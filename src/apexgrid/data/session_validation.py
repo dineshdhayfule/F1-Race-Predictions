@@ -5,7 +5,6 @@ from typing import List, Optional, Tuple, Union
 
 import pandas as pd
 
-
 DRIVER_COLUMNS = {
     "Abbreviation",
     "Driver",

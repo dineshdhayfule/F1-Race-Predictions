@@ -12,8 +12,9 @@ Compares Formula 1's eight major technical and regulatory eras across 1950–202
 - 2026+: Active Aero Era
 """
 
-from typing import Optional, List, Dict, Any
 from copy import deepcopy
+from typing import Any, Dict, List, Optional
+
 
 class EraAnalyticsService:
     """Provides macro-metric comparisons across technical eras from 1950 to 2026."""

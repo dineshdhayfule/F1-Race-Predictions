@@ -6,26 +6,26 @@ Calculates MAE, RMSE, Spearman correlation, Top-K overlap, and calibration resid
 """
 
 from pathlib import Path
-from typing import Dict, List, Tuple, Any, Optional
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 from scipy.stats import spearmanr
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.impute import SimpleImputer
 from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, median_absolute_error
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
-import xgboost as xgb
 
 from apexgrid.features.build_features import PRE_QUALI_STAGES, apply_stage_feature_mask
+from apexgrid.features.track_profile_resolver import TrackProfileResolver
+from apexgrid.models.predict import resolve_stage_ensemble_weights, resolve_stage_grid_discount
 from apexgrid.models.train import (
     compute_race_sample_weights,
     create_feature_imputer,
     prepare_pace_training_rows,
 )
-from apexgrid.models.predict import resolve_stage_ensemble_weights, resolve_stage_grid_discount
-from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("model_evaluate")

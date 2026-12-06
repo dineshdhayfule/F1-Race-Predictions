@@ -8,19 +8,18 @@ Covers:
 - F-08: DNF evaluation, retirement accounting, and DNS separation
 """
 
+
 import numpy as np
 import pandas as pd
 import pytest
-from pathlib import Path
 
+from apexgrid.data.roster_resolver import RosterResolver
+from apexgrid.features.build_features import apply_stage_feature_mask
+from apexgrid.models.evaluate import ModelEvaluator
+from apexgrid.models.predict import Predictor
+from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 from apexgrid.simulation.strategy_simulator import PitStrategySimulator
-from apexgrid.models.predict import Predictor
-from apexgrid.features.build_features import apply_stage_feature_mask, FeatureEngineer
-from apexgrid.data.roster_resolver import RosterResolver
-from apexgrid.models.evaluate import ModelEvaluator
-from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
-
 
 # =====================================================================
 # F-02: Strategy Penalty Direction

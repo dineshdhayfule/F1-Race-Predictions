@@ -11,22 +11,21 @@ and prediction outputs with strict safety validations:
 6. Persistent, append-only deletion audit logging.
 """
 
-from pathlib import Path
-from typing import Dict, Any, List, Tuple, Optional, Set
 import json
 import os
 import re
-import shutil
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from apexgrid.data.deletion_audit import DeletionAuditLogger
+from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import (
     get_cache_dir,
     get_runtime_root,
     is_fastf1_cache_active,
     resolve_config_file,
 )
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
-from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("data_manager")
 
@@ -283,8 +282,9 @@ class DataManager:
 
     def check_fastf1_cache_metadata(self) -> Dict[str, Any]:
         """Inspect fastf1_cache_meta.json and report version/schema compatibility."""
-        from apexgrid.utils.paths import get_fastf1_cache_metadata
         import fastf1
+
+        from apexgrid.utils.paths import get_fastf1_cache_metadata
 
         current_ver = str(getattr(fastf1, "__version__", "unknown"))
         meta = get_fastf1_cache_metadata(self.root_dir)

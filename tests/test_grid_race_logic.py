@@ -9,7 +9,7 @@ from apexgrid.features.grid_features import (
     normalize_starting_grid_status,
     resolve_fia_starting_grid,
 )
-from apexgrid.features.season_features import classify_race_status, is_dnf, is_classified_finish
+from apexgrid.features.season_features import classify_race_status, is_classified_finish, is_dnf
 from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 

@@ -6,16 +6,17 @@ Provides dynamic, calendar-driven season and Grand Prix resolution without
 relying on hardcoded 2026 calendar assumptions or silent year substitution.
 """
 
-from dataclasses import dataclass, asdict
-from copy import deepcopy
-from datetime import datetime, date
-from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
 import re
+from copy import deepcopy
+from dataclasses import asdict, dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
 import fastf1
 import pandas as pd
 
-from apexgrid.utils.circuit_mapping import resolve_circuit_key, load_tracks_config
+from apexgrid.utils.circuit_mapping import load_tracks_config, resolve_circuit_key
 from apexgrid.utils.json_cache import read_json_cache, write_json_cache
 from apexgrid.utils.logging_utils import get_logger
 

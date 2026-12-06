@@ -8,8 +8,8 @@ Computes:
 - Modern vs historical constructor reliability comparisons.
 """
 
-from typing import List, Dict, Any
 from copy import deepcopy
+from typing import Any, Dict, List
 
 
 class ReliabilityAnalyticsService:

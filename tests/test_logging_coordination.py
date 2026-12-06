@@ -1,16 +1,13 @@
 import io
 import logging
 import re
-import sys
-from unittest.mock import patch, MagicMock
-import pytest
+from unittest.mock import patch
 
 from apexgrid.utils.logging_utils import (
-    get_logger,
-    get_console_handler,
     SynchronizedConsoleHandler,
+    get_console_handler,
+    get_logger,
 )
-
 
 # =========================================================================
 # 1. Formatting & Exact Timestamps Tests

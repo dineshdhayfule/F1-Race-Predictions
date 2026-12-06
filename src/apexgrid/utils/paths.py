@@ -7,8 +7,8 @@ Supports both:
    mutable runtime directories (outputs, data, cache, logs) under ~/.apexgrid/.
 """
 
-from importlib import resources
 import json
+from importlib import resources
 from pathlib import Path
 from typing import Optional
 

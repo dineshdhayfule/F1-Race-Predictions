@@ -1,11 +1,11 @@
 """Root-aware track profile resolution and shared circuit-prior lookup."""
 
-from dataclasses import dataclass
-from functools import lru_cache
 import json
 import math
-from pathlib import Path
 import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
 from apexgrid.utils.circuit_mapping import resolve_circuit_key

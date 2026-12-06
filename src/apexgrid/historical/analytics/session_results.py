@@ -5,22 +5,23 @@ Retrieves and structures classified race results, qualifying classifications,
 sprint classifications, and practice session timings across Formula 1 history (1950–2026).
 """
 
-from typing import Optional, List, Dict, Any
-from pathlib import Path
 import math
 import re
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import pandas as pd
 
+from apexgrid.data.data_loader import DataLoader
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.classification_service import HistoricalClassificationService
-from apexgrid.historical.qualifying_service import HistoricalQualifyingService
 from apexgrid.historical.models import (
-    RaceResultEntry,
     QualifyingResultEntry,
+    RaceResultEntry,
     SprintResultEntry,
     calculate_positions_gained,
 )
-from apexgrid.data.data_loader import DataLoader
+from apexgrid.historical.qualifying_service import HistoricalQualifyingService
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("historical_session_results")

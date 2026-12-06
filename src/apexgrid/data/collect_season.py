@@ -20,15 +20,16 @@ Supports interactive mode selection, idempotency, resumption, incremental update
 and fault-tolerant collection.
 """
 
-from datetime import datetime, timezone
-import os
-from pathlib import Path
 import argparse
 import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
 import fastf1
 import numpy as np
 import pandas as pd
-from typing import Optional, List, Dict, Any, Tuple, Union
 
 from apexgrid.utils.driver_mapping import filter_competing_drivers
 from apexgrid.utils.logging_utils import get_logger

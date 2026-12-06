@@ -6,11 +6,12 @@ Robust across all prediction stages (pre_fp1, after_fp1, after_fp2, after_fp3, a
 """
 
 from typing import Dict, List, Optional
+
 import numpy as np
 import pandas as pd
 
-from apexgrid.utils.timing import timedelta_to_seconds
 from apexgrid.utils.driver_mapping import normalize_driver_series
+from apexgrid.utils.timing import timedelta_to_seconds
 
 
 def build_practice_features(

@@ -4,12 +4,13 @@ Inference and Deterministic Prediction Module
 Generates point predictions from trained estimators and produces blended grid expectations.
 """
 
-from typing import Dict, Any, Tuple, Optional
+from typing import Any, Dict, Optional, Tuple
+
 import numpy as np
 import pandas as pd
+import xgboost as xgb
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.impute import SimpleImputer
-import xgboost as xgb
 
 from apexgrid.utils.logging_utils import get_logger
 

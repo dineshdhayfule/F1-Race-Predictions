@@ -13,12 +13,12 @@ Enforces:
    P11-16 (Midfield), P17-22 (Backmarkers) to eliminate small-sample noise.
 """
 
-from typing import Dict, Any, Optional
+from typing import Dict
+
 import numpy as np
 import pandas as pd
 
-from apexgrid.features.season_features import is_dnf, is_classified_finish
-
+from apexgrid.features.season_features import is_classified_finish, is_dnf
 
 GRID_BUCKETS = {
     "front_row": (1, 2),

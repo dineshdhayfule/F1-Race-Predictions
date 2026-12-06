@@ -3,8 +3,8 @@ Evergreen Season Resolution, Pre-2018 Stage Filtering & Historical Grid Provenan
 """
 
 from datetime import datetime, timezone
-from pathlib import Path
 from unittest.mock import patch
+
 import pandas as pd
 import pytest
 

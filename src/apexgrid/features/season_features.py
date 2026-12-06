@@ -5,8 +5,9 @@ Computes driver and team rolling performance features strictly up to Round < tar
 Zero forward leakage: target round race data is never included in form statistics.
 """
 
-from typing import Dict, Any, Tuple, Optional
 import re
+from typing import Any, Dict, Optional, Tuple
+
 import numpy as np
 import pandas as pd
 
@@ -349,8 +350,6 @@ def build_season_form(
                     if "Points" in grp.columns
                     else [0.0] * len(grp)
                 )
-                rounds = grp["Round"].nunique()
-
                 team_finish_ewma = float(ewma(round_means, alpha=alpha)) if round_means else default_pos
                 team_quali_ewma = team_finish_ewma
                 if not prior_q.empty and "Position" in prior_q.columns:

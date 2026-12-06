@@ -8,14 +8,13 @@ Tagline: Predicting the Race Beyond the Grid.
 import sys
 import traceback
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 
 import pandas as pd
+import typer
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
-from rich.text import Text
-import typer
 
 # Root Directory Anchoring — canonical project root (dev) or ~/.apexgrid (pip)
 _PACKAGE_PARENT = Path(__file__).resolve().parents[2]
@@ -438,9 +437,9 @@ def cmd_evaluate(
     ablate: bool = typer.Option(False, "--ablate", help="Compare walk-forward MAE across capability combinations"),
 ) -> None:
     """Executes model walk-forward evaluation and prints metrics scorecard."""
+    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
     from apexgrid.utils.circuit_mapping import resolve_circuit_key
-    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 
     year = year or get_active_season()
 
@@ -552,9 +551,9 @@ def cmd_validate(
     stage: str = typer.Option("after_qualifying", "--stage", "-s", help="Prediction stage cutoff"),
 ) -> None:
     """Executes dataset integrity and future leakage verification."""
+    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
     from apexgrid.utils.circuit_mapping import resolve_circuit_key
-    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
 
     year = year or get_active_season()
 
@@ -643,7 +642,7 @@ def cmd_collect(
     force: bool = typer.Option(False, "--force", help="Force re-collection of existing session files"),
 ) -> None:
     """Executes FastF1 session telemetry collection."""
-    from apexgrid.data.collect_season import collect_season_data, collect_grand_prix
+    from apexgrid.data.collect_season import collect_grand_prix, collect_season_data
 
     year = year or get_active_season()
 
@@ -759,7 +758,7 @@ def cmd_clean(
         table.add_row(cat, str(cnt), "-")
     table.add_row("[bold]TOTAL[/]", f"[bold]{plan['file_count']}[/]", f"[bold]{plan['storage_formatted']}[/]")
     console.print(table)
-    console.print(f"[dim]Safety: Source code, configs, tests, and audit logs are permanently protected.[/dim]\n")
+    console.print("[dim]Safety: Source code, configs, tests, and audit logs are permanently protected.[/dim]\n")
 
     if plan["file_count"] == 0:
         console.print("[yellow]No eligible files discovered for deletion.[/yellow]\n")
@@ -796,8 +795,8 @@ def cmd_clean(
 @app.command("circuits", help="List championship circuits in the FIA Formula 1 Calendar")
 def cmd_circuits() -> None:
     """Displays the authoritative championship calendar."""
-    from apexgrid.data.data_loader import DataLoader
     from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+    from apexgrid.data.data_loader import DataLoader
 
     active_year = get_active_season()
     loader = DataLoader(root_dir=PROJECT_ROOT)

@@ -5,20 +5,21 @@ Coordinates data loading, leakage validation, feature engineering, model trainin
 walk-forward cross-validation, and Monte Carlo simulation for any F1 Grand Prix.
 """
 
-from pathlib import Path
-from typing import Dict, Any, List, Optional
 import json
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
 import numpy as np
 import pandas as pd
 
 from apexgrid.data.data_loader import DataLoader
 from apexgrid.data.data_validator import DataValidator
 from apexgrid.features.build_features import (
+    PRE_QUALI_STAGES,
+    WEEKEND_ONLY_FEATURES,
     FeatureEngineer,
     get_effective_feature_columns,
     validate_stage_feature_contract,
-    WEEKEND_ONLY_FEATURES,
-    PRE_QUALI_STAGES,
 )
 from apexgrid.features.grid_features import (
     GridProvenance,
@@ -26,10 +27,10 @@ from apexgrid.features.grid_features import (
     normalize_starting_grid_status,
 )
 from apexgrid.features.track_profile_resolver import TrackProfileResolver
-from apexgrid.models.train import ModelTrainer
+from apexgrid.models.dnf_hazard import DNFHazardModel
 from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.predict import Predictor
-from apexgrid.models.dnf_hazard import DNFHazardModel
+from apexgrid.models.train import ModelTrainer
 from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
 from apexgrid.pipeline.qualifying_pipeline import QualifyingPredictor
 from apexgrid.pipeline.report_writer import PredictionReportWriter
@@ -601,7 +602,6 @@ class RacePredictionPipeline:
         starting_grid_df = data_ctx["starting_grid_df"]
         training_features = data_ctx["training_features"]
         target_features = data_ctx["target_features"]
-        effective_features = data_ctx["effective_features"]
 
         w_ml, w_grid = self.predictor.resolve_blending_weights(circuit_type=circuit_type)
 
@@ -1019,8 +1019,8 @@ class RacePredictionPipeline:
                 logger.info(f"Saved post-race evaluation report to: {eval_report_path}")
             else:
                 logger.warning(
-                    f"MISSING SESSION: Target race results not found for stage 'post_race'. "
-                    f"Post-race prediction generated without ground-truth race evaluation."
+                    "MISSING SESSION: Target race results not found for stage 'post_race'. "
+                    "Post-race prediction generated without ground-truth race evaluation."
                 )
 
         return {

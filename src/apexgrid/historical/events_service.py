@@ -12,7 +12,7 @@ Enforces:
 """
 
 from datetime import datetime, time, timezone
-from typing import Optional, List, Dict, Any, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.historical.models import HistoricalEvent, SeasonCalendar

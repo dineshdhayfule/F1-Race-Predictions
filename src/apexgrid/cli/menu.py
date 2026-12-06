@@ -10,15 +10,15 @@ Provides complete guided workflows for:
 6. Configuration & Supported Circuits
 """
 
-from datetime import datetime, timezone
-import os
-from pathlib import Path
-import sys
 import json
 import re
-from typing import Dict, Any, List, Optional, Tuple
-import pandas as pd
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
+import pandas as pd
 
 try:
     from dotenv import load_dotenv
@@ -26,52 +26,48 @@ try:
 except (ImportError, OSError):
     pass
 
-from apexgrid.cli.terminal_ui import (
-    clear_screen,
-    print_banner,
-    print_header,
-    print_success,
-    print_warning,
-    print_error,
-    print_info,
-    prompt_choice,
-    prompt_int,
-    prompt_str,
-    prompt_confirm,
-    print_table,
-    paginate_text,
-    render_probability_bar,
-    print_podium,
-    get_console,
-    get_terminal_width,
-    get_terminal_height,
-    format_menu_divider,
-    Colors,
-    HAS_RICH,
-    _supports_color,
-)
-from apexgrid.features.grid_features import format_grid_provenance_display, GridProvenance
-from apexgrid.data.data_loader import DataLoader
-from apexgrid.data.data_validator import DataValidator
-from apexgrid.data.season_discovery import SeasonDiscovery
-from apexgrid.features.build_features import FeatureEngineer, PRE_QUALI_STAGES
-from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
-from apexgrid.data.data_manager import DataManager
-from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
-from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.network import is_internet_available
-from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
-from apexgrid.utils.season_utils import get_active_season
-
 from apexgrid.cli.menu_helpers import (
     ReadinessAuditResult,
     format_grid_display,
     get_available_stages_for_event,
     prompt_custom_weights_only,
-    prompt_model_selection,
     select_probability_podium,
 )
+from apexgrid.cli.terminal_ui import (
+    HAS_RICH,
+    Colors,
+    _supports_color,
+    clear_screen,
+    format_menu_divider,
+    get_console,
+    get_terminal_width,
+    paginate_text,
+    print_banner,
+    print_error,
+    print_header,
+    print_info,
+    print_podium,
+    print_success,
+    print_table,
+    print_warning,
+    prompt_choice,
+    prompt_confirm,
+    prompt_int,
+    prompt_str,
+    render_probability_bar,
+)
+from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+from apexgrid.data.data_loader import DataLoader
+from apexgrid.data.data_manager import DataManager
+from apexgrid.data.data_validator import DataValidator
+from apexgrid.features.build_features import PRE_QUALI_STAGES
+from apexgrid.features.grid_features import format_grid_provenance_display
+from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
+from apexgrid.utils.circuit_mapping import resolve_circuit_key
+from apexgrid.utils.logging_utils import get_logger
+from apexgrid.utils.network import is_internet_available
+from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
+from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
 
 ROOT = get_runtime_root()
 logger = get_logger("menu")
@@ -392,7 +388,7 @@ class InteractiveMenu:
                     if default_round and ev.round_number == default_round:
                         default_choice = str(idx)
 
-                def _render_step2() -> None:
+                def _render_step2(year: int = year, rows: List[List[str]] = rows) -> None:
                     clear_screen()
                     print_header(f"Step 2: Select Grand Prix ({year})")
                     print_table(["#", "Round", "Grand Prix", "Country", "Format", "Circuit Key"], rows)
@@ -458,7 +454,16 @@ class InteractiveMenu:
                     stage_lookup[item["num"]] = item
                     stage_lookup[item["key"]] = item
 
-                def _render_step3() -> None:
+                def _render_step3(
+                    track_display: str = track_display,
+                    round_num: int = round_num,
+                    console: Any = console,
+                    fmt_badge: str = fmt_badge,
+                    net_badge: str = net_badge,
+                    is_sprint: bool = is_sprint,
+                    is_online: bool = is_online,
+                    stage_items: List[Dict[str, Any]] = stage_items,
+                ) -> None:
                     clear_screen()
                     print_header("Step 3: Select Prediction Timeline Stage", f"{track_display} (Round {round_num})")
                     if HAS_RICH and console and _supports_color():
@@ -603,7 +608,11 @@ class InteractiveMenu:
                     ["7", "Weekend-Only Analytical Telemetry Scorer", "Active weekend telemetry only (zero prior season history)", "Telemetry-Only"],
                     ["8", "Walk-Forward Auto Winner", "Dynamically deploys lowest-MAE walk-forward CV model", "Auto (CV)"],
                 ]
-                def _render_step5() -> None:
+                def _render_step5(
+                    track_display: str = track_display,
+                    stage: str = stage,
+                    model_table_rows: List[List[str]] = model_table_rows,
+                ) -> None:
                     clear_screen()
                     print_header("Step 5: Select Prediction Model", f"Circuit: {track_display} | Stage: {stage}")
                     print_table(
@@ -1111,7 +1120,7 @@ class InteractiveMenu:
                     else:
                         details.append(("WARN", "Starting grid unverified (provisional resolution only)."))
                 else:
-                    details.append(("INVALID", f"Official Qualifying file exists but contains invalid/missing position data."))
+                    details.append(("INVALID", "Official Qualifying file exists but contains invalid/missing position data."))
                     is_ready = False
             elif grid_df is not None and not grid_df.empty and prov in [
                 "historical_race_results", "race_results_derived", "f1_website", "official_manifest", "fia_official"
@@ -1140,7 +1149,7 @@ class InteractiveMenu:
                 if pos_col in target_r.columns and target_r[pos_col].notna().sum() > 0:
                     details.append(("OK", f"Official Race Results available ({len(target_r)} drivers for post-race evaluation)."))
                 else:
-                    details.append(("INVALID", f"Official Race file exists but contains invalid/missing position data."))
+                    details.append(("INVALID", "Official Race file exists but contains invalid/missing position data."))
                     is_ready = False
             else:
                 details.append(("MISSING", f"Official Race Results NOT found for {track_key.title()} {year}."))
@@ -1737,7 +1746,7 @@ class InteractiveMenu:
         prompt_str("Press [Enter] to continue", allow_empty=True)
 
     def _run_historical_circuit_collector(self) -> None:
-        from apexgrid.data.collect_track import format_year_range, collect_historical_track_data
+        from apexgrid.data.collect_track import collect_historical_track_data, format_year_range
 
         clear_screen()
         print_banner(season=get_active_season())
@@ -2286,7 +2295,7 @@ class InteractiveMenu:
     ) -> None:
         print_info(f"Attempting automated data collection for {track_key.title()} (Round {round_num})...")
         try:
-            from apexgrid.data.collect_season import collect_season_data, collect_grand_prix
+            from apexgrid.data.collect_season import collect_grand_prix, collect_season_data
             if round_num > 1:
                 season_dir = self.loader.raw_data_dir / "season" / str(year)
                 has_prior = any((season_dir / f"{year}_round_{r}_race.csv").exists() for r in range(1, round_num))
@@ -2320,7 +2329,10 @@ class InteractiveMenu:
                 prompt_str("Press [Enter] to return", allow_empty=True)
                 return
 
-            def _render_outputs_menu() -> None:
+            def _render_outputs_menu(
+                track_dirs: List[str] = track_dirs,
+                out_root: Path = out_root,
+            ) -> None:
                 clear_screen()
                 print_banner(season=get_active_season())
                 print_header("Inspect Saved Predictions & Reports")
@@ -2353,7 +2365,7 @@ class InteractiveMenu:
                 prompt_str("Press [Enter] to return", allow_empty=True)
                 return
 
-            def _render_track_files() -> None:
+            def _render_track_files(files: List[Path] = files) -> None:
                 clear_screen()
                 print_header(f"Artifacts: {track_dir.name.upper()}", str(track_dir))
                 for i, f in enumerate(files, start=1):
@@ -2668,9 +2680,9 @@ class InteractiveMenu:
         print_banner(season=get_active_season(), status_text="Data Management")
         console = get_console()
         if HAS_RICH and console and _supports_color():
+            from rich.box import ROUNDED
             from rich.panel import Panel
             from rich.text import Text
-            from rich.box import ROUNDED
             warn_text = Text()
             warn_text.append("HIGH-VISIBILITY DATA MANAGEMENT & DELETION\n", style="bold #FFB800")
             warn_text.append("Safely manage and selectively delete project-generated data.\n", style="white")

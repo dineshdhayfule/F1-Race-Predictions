@@ -6,18 +6,19 @@ Simulates field compression, cheap pit stop opportunities, and red-flag restarts
 without double-counting baseline DNF hazard rates.
 """
 
-from typing import Dict, List, Optional, Any, Tuple
-from pathlib import Path
 import json
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
 import numpy as np
 import pandas as pd
 
-from apexgrid.utils.logging_utils import get_logger
 from apexgrid.features.track_profile_resolver import (
     TrackProfile,
     TrackProfileResolver,
     resolve_circuit_prior,
 )
+from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import get_config_path
 
 logger = get_logger("race_control")

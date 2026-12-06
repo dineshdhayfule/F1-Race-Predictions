@@ -7,7 +7,7 @@ Zero disk persistence.
 """
 
 from dataclasses import dataclass, field
-from typing import Optional, List, Tuple, Dict, Any
+from typing import Dict, List, Optional, Tuple
 
 
 @dataclass(frozen=True)

@@ -12,11 +12,11 @@ Calculates intra-team comparative metrics:
    Shrunk with prior M=3 (prior=0.50) and bounded to [0.15, 0.85].
 """
 
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional
+
 import numpy as np
 import pandas as pd
 
-from apexgrid.features.season_features import is_dnf
 from apexgrid.utils.driver_mapping import normalize_driver_series
 from apexgrid.utils.timing import timedelta_to_seconds
 

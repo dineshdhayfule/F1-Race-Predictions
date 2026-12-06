@@ -8,12 +8,12 @@ receive canonical circuit keys ('baku', 'mexico', 'austin', 'canada', etc.)
 regardless of whether the input is a display name, event pattern, slug, or alias.
 """
 
-from pathlib import Path
+import copy
 import json
 import re
-from typing import Dict, List, Optional, Any
 from functools import lru_cache
-import copy
+from pathlib import Path
+from typing import Any, Dict, List, Optional
 
 from apexgrid.utils.paths import get_config_path, resolve_config_file
 

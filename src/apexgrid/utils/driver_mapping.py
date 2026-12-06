@@ -4,8 +4,8 @@ Maintains canonical 3-letter abbreviation, number, and full name mappings.
 """
 
 from typing import Optional
-import pandas as pd
 
+import pandas as pd
 
 # Active-era and historical driver catalog (numbers are active-era defaults and may collide across eras)
 DRIVER_CATALOG = {
