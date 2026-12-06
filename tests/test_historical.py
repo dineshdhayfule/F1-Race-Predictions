@@ -12,12 +12,13 @@ from apexgrid.historical.analytics import (
     EraAnalyticsService,
     ReliabilityAnalyticsService,
     SessionResultsService,
+    TeammateAnalyticsService,
 )
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
 from apexgrid.historical.classification_service import HistoricalClassificationService
 from apexgrid.historical.events_service import HistoricalEventsService
 from apexgrid.historical.in_memory_cache import InMemoryTTLCache
-from apexgrid.historical.models import interpret_grid_position
+from apexgrid.historical.models import RaceResultEntry, interpret_grid_position
 
 
 def test_in_memory_ttl_cache_lru_expiration_and_mutation_safety(monkeypatch):
@@ -187,3 +188,55 @@ def test_dominance_records_reliability_and_era_analytics_invariants():
     eras = EraAnalyticsService()
     era_list = eras.get_era_overview()
     assert len(era_list) == 8
+
+
+def test_teammate_analytics_includes_sprint_points_across_cohabited_rounds():
+    mock_api = MagicMock()
+    mock_api.get_all_pages.return_value = [
+        {
+            "round": "1",
+            "SprintResults": [
+                {"Driver": {"driverId": "russell"}, "Constructor": {"constructorId": "mercedes"}, "points": "8"},
+                {"Driver": {"driverId": "antonelli"}, "Constructor": {"constructorId": "mercedes"}, "points": "5"},
+            ],
+        },
+        {
+            # Round 2 was not cohabited -> must not be added
+            "round": "2",
+            "SprintResults": [
+                {"Driver": {"driverId": "russell"}, "Constructor": {"constructorId": "mercedes"}, "points": "7"},
+            ],
+        },
+    ]
+    cls_svc = MagicMock()
+    cls_svc.get_season_classifications.return_value = {
+        1: [
+            RaceResultEntry(
+                position=1, position_text="1", driver_id="russell", driver_name="George Russell",
+                driver_number="63", constructor_id="mercedes", constructor_name="Mercedes",
+                grid_position=1, raw_grid_value="1", positions_gained=0, race_time_or_gap="1:30:00",
+                laps_completed=50, points=25.0, status="Finished",
+            ),
+            RaceResultEntry(
+                position=2, position_text="2", driver_id="antonelli", driver_name="Andrea Kimi Antonelli",
+                driver_number="12", constructor_id="mercedes", constructor_name="Mercedes",
+                grid_position=2, raw_grid_value="2", positions_gained=0, race_time_or_gap="+2.0s",
+                laps_completed=50, points=18.0, status="Finished",
+            ),
+        ]
+    }
+    quali_svc = MagicMock()
+    quali_svc.get_season_qualifying.return_value = {}
+
+    svc = TeammateAnalyticsService(
+        api_client=mock_api, classification_service=cls_svc, qualifying_service=quali_svc
+    )
+    stats = svc.compare_teammates("russell", "antonelli", season=2026)
+    assert stats is not None
+    assert stats.points_comparison == (33.0, 23.0)
+    assert any("Sprint race points" in note for note in stats.notes)
+
+    mock_api.get_all_pages.side_effect = HistoricalAPIError("sprint unavailable")
+    fallback_stats = svc.compare_teammates("russell", "antonelli", season=2026)
+    assert fallback_stats.points_comparison == (25.0, 18.0)
+    assert any("Sprint points unavailable" in note for note in fallback_stats.notes)

@@ -10,7 +10,8 @@ Enforces:
 - Fetch-only: In-memory calculations; zero disk persistence.
 """
 
-from typing import Optional
+import math
+from typing import Dict, Optional, Tuple
 
 from apexgrid.historical.analytics.models import TeammateComparisonStats
 from apexgrid.historical.api_client import HistoricalAPIClient, HistoricalAPIError
@@ -76,6 +77,9 @@ class TeammateAnalyticsService:
         else:
             season_quali = {}
 
+        # 2b. Fetch sprint points for the season (2021+)
+        sprint_points_by_round, sprint_error = self._fetch_season_sprint_points(season)
+
         # 3. Identify shared rounds
         matched_rounds = []
         c_name = "Unknown Constructor"
@@ -118,9 +122,10 @@ class TeammateAnalyticsService:
         d2_dnfs = 0
 
         for rnd, e1, e2 in matched_rounds:
-            # Points
-            d1_points += e1.points
-            d2_points += e2.points
+            # Points (Grand Prix + Sprint across cohabited rounds for the shared constructor)
+            rnd_sprint = sprint_points_by_round.get(rnd, {})
+            d1_points += e1.points + rnd_sprint.get((d1, e1.constructor_id), 0.0)
+            d2_points += e2.points + rnd_sprint.get((d2, e2.constructor_id), 0.0)
 
             # DNF check
             e1_status_lower = str(e1.status or "").strip().lower()
@@ -212,6 +217,10 @@ class TeammateAnalyticsService:
 
         if both_finished_count < races_cohabited:
             notes.append(f"Race head-to-head includes {races_cohabited - both_finished_count} rounds where one driver suffered a DNF.")
+        if sprint_error is not None:
+            notes.append("Sprint points unavailable due to a provider/API error; Championship Points reflect Grand Prix points only.")
+        elif season >= 2021 and any(rnd in sprint_points_by_round for rnd, _, _ in matched_rounds):
+            notes.append("Championship Points include both Grand Prix and Sprint race points across cohabited rounds.")
 
         return TeammateComparisonStats(
             driver1_id=d1,
@@ -232,3 +241,56 @@ class TeammateAnalyticsService:
             dnfs_comparison=(d1_dnfs, d2_dnfs),
             notes=notes,
         )
+
+    def _fetch_season_sprint_points(
+        self, season: int
+    ) -> Tuple[Dict[int, Dict[Tuple[str, str], float]], Optional[Exception]]:
+        """Fetch Sprint race points keyed by round and (driver_id, constructor_id) for 2021+ seasons."""
+        if season < 2021:
+            return {}, None
+
+        try:
+            races_raw = self.api_client.get_all_pages(
+                endpoint=f"{season}/sprint",
+                table_key="RaceTable",
+                items_key="Races",
+            )
+        except HistoricalAPIError as exc:
+            logger.warning("Sprint data unavailable for season %s: %s", season, exc)
+            return {}, exc
+        except Exception as exc:
+            logger.warning("Unexpected error fetching sprint data for season %s: %s", season, exc)
+            return {}, exc
+
+        sprint_points: Dict[int, Dict[Tuple[str, str], float]] = {}
+        for race in races_raw:
+            if not isinstance(race, dict):
+                continue
+            try:
+                rnd = int(race.get("round", 0))
+            except (ValueError, TypeError):
+                continue
+            results = race.get("SprintResults")
+            if not isinstance(results, list):
+                continue
+
+            round_map = sprint_points.setdefault(rnd, {})
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+                drv = item.get("Driver")
+                con = item.get("Constructor")
+                driver_id = str((drv or {}).get("driverId") or "").strip().lower()
+                constructor_id = str((con or {}).get("constructorId") or "").strip().lower()
+                if not driver_id or not constructor_id:
+                    continue
+                try:
+                    pts = float(item.get("points", 0.0))
+                except (ValueError, TypeError):
+                    pts = 0.0
+                if not math.isfinite(pts):
+                    pts = 0.0
+                key = (driver_id, constructor_id)
+                round_map[key] = round_map.get(key, 0.0) + pts
+
+        return sprint_points, None
