@@ -7,7 +7,7 @@
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-399%20total-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-90%20total-brightgreen.svg)](tests/)
 
 </div>
 
@@ -199,15 +199,15 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 
 ## Testing
 
-**399 tests** across `test_*.py` files (`384` fast tests + `15` `@pytest.mark.slow` tests):
+**90 tests** across 10 `test_*.py` modules (`85` fast tests + `5` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite
 pytest -q                 # full suite
 pytest tests/test_walk_forward.py
-pytest tests/test_core_features.py
-pytest tests/test_dynamic_roster.py
-pytest tests/test_weekend_only_pipeline.py
+pytest tests/test_feature_engineering.py
+pytest tests/test_simulation.py
+pytest tests/test_ml_models.py
 ```
 
 ---
