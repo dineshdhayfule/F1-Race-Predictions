@@ -23,5 +23,5 @@ python-dotenv>=1.0.0,<2.0.0
 
 # Development & Testing (also defined under [project.optional-dependencies].dev)
 # Prefer `pip install -e ".[dev]"` for local development.
-pytest>=8.0.0,<9.0.0
+pytest>=8.0.0,<10.0.0
 pytest-cov>=4.1.0
