@@ -56,8 +56,10 @@ def compute_race_sample_weights(
     df: pd.DataFrame,
     recency_lambda: float = 0.05,
     top10_boost: float = 0.5,
+    target_year: Optional[int] = None,
+    prior_year_discount: float = 0.30,
 ) -> np.ndarray:
-    """Computes normalized recency-decayed and top-10 weighted sample weights for training rows."""
+    """Computes normalized recency-decayed, season-discounted, and top-10 weighted sample weights."""
     n = len(df)
     if n == 0:
         return np.array([], dtype=float)
@@ -83,7 +85,24 @@ def compute_race_sample_weights(
     else:
         top10_w = np.ones(n, dtype=float)
 
-    weights = recency_w * top10_w
+    year_w = np.ones(n, dtype=float)
+    if "Year" in df.columns:
+        years = pd.to_numeric(df["Year"], errors="coerce").to_numpy(dtype=float)
+        finite_years = years[np.isfinite(years)]
+        if finite_years.size > 0:
+            eff_target_year = (
+                float(target_year)
+                if target_year is not None
+                else (float(np.max(finite_years)) if len(np.unique(finite_years)) > 1 else None)
+            )
+            if eff_target_year is not None:
+                year_w = np.where(
+                    np.isfinite(years) & (years < eff_target_year),
+                    float(prior_year_discount),
+                    1.0,
+                )
+
+    weights = recency_w * top10_w * year_w
     mean_w = float(np.mean(weights))
     if mean_w > 0.0 and np.isfinite(mean_w):
         weights = weights / mean_w
@@ -161,7 +180,7 @@ class ModelTrainer:
             if col not in training_df.columns:
                 training_df[col] = np.nan
 
-        X = training_df[self.feature_cols].copy()
+        X = training_df[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
         y = pd.to_numeric(training_df["ActualFinish"], errors="coerce").values
 
         valid_idx = np.isfinite(y)
@@ -188,20 +207,44 @@ class ModelTrainer:
 
         xgb_cfg = self.model_cfg.get("xgboost", {})
         n_est = xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300))
-        xgb_model = xgb.XGBRegressor(
-            n_estimators=n_est,
-            max_depth=xgb_cfg.get("max_depth", 4),
-            learning_rate=xgb_cfg.get("learning_rate", 0.03),
-            subsample=xgb_cfg.get("subsample", 0.8),
-            colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-            min_child_weight=xgb_cfg.get("min_child_weight", 1),
-            reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
-            reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
-            random_state=self.random_state,
-            objective="reg:squarederror",
-        )
-        logger.info(f"Fitting XGBoost ({n_est} estimators) on {len(X_imputed)} samples...")
-        xgb_model.fit(X_imputed, y, sample_weight=sample_weight)
+        if bool(xgb_cfg.get("use_ranker", False)) and "Round" in valid_df.columns:
+            rounds_arr = pd.to_numeric(valid_df["Round"], errors="coerce").to_numpy(dtype=float)
+            sort_idx = np.argsort(rounds_arr, kind="mergesort")
+            X_tr_r = X_imputed[sort_idx]
+            y_tr_r = y[sort_idx]
+            rounds_sorted = rounds_arr[sort_idx]
+            _, grp_counts = np.unique(rounds_sorted, return_counts=True)
+            max_g_tr = float(max(int(self.config.get("expected_grid_size", 22)), 22))
+            y_rel = np.maximum(0.0, max_g_tr + 1.0 - y_tr_r)
+            xgb_model = xgb.XGBRanker(
+                n_estimators=n_est,
+                max_depth=xgb_cfg.get("max_depth", 3),
+                learning_rate=xgb_cfg.get("learning_rate", 0.015),
+                subsample=xgb_cfg.get("subsample", 0.8),
+                colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                min_child_weight=xgb_cfg.get("min_child_weight", 2),
+                reg_alpha=xgb_cfg.get("reg_alpha", 1.0),
+                reg_lambda=xgb_cfg.get("reg_lambda", 2.0),
+                random_state=self.random_state,
+                objective="rank:ndcg",
+            )
+            logger.info(f"Fitting XGBoost Ranker ({n_est} estimators) on {len(X_imputed)} samples...")
+            xgb_model.fit(X_tr_r, y_rel, group=grp_counts.tolist())
+        else:
+            xgb_model = xgb.XGBRegressor(
+                n_estimators=n_est,
+                max_depth=xgb_cfg.get("max_depth", 4),
+                learning_rate=xgb_cfg.get("learning_rate", 0.03),
+                subsample=xgb_cfg.get("subsample", 0.8),
+                colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
+                min_child_weight=xgb_cfg.get("min_child_weight", 1),
+                reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
+                reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
+                random_state=self.random_state,
+                objective="reg:squarederror",
+            )
+            logger.info(f"Fitting XGBoost ({n_est} estimators) on {len(X_imputed)} samples...")
+            xgb_model.fit(X_imputed, y, sample_weight=sample_weight)
 
         # Fit Ridge Regression
         self.ridge_model = self.fit_ridge(X_imputed, y, sample_weight=sample_weight)

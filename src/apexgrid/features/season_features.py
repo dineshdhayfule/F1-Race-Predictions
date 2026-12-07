@@ -11,6 +11,8 @@ from typing import Any, Dict, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from apexgrid.utils.driver_mapping import normalize_driver_series
+
 
 def classify_race_status(status: Any) -> str:
     """
@@ -182,11 +184,20 @@ def compute_season_driver_stats(
         return driver_stats
 
     prior = prior_races_df.copy()
+    if "Abbreviation" not in prior.columns and "Driver" in prior.columns:
+        prior["Abbreviation"] = prior["Driver"]
+    if "Abbreviation" in prior.columns:
+        prior["Abbreviation"] = normalize_driver_series(prior["Abbreviation"])
     prior_q = (
         prior_qualis_df.copy()
         if (prior_qualis_df is not None and not prior_qualis_df.empty)
         else pd.DataFrame()
     )
+    if not prior_q.empty:
+        if "Abbreviation" not in prior_q.columns and "Driver" in prior_q.columns:
+            prior_q["Abbreviation"] = prior_q["Driver"]
+        if "Abbreviation" in prior_q.columns:
+            prior_q["Abbreviation"] = normalize_driver_series(prior_q["Abbreviation"])
 
     has_status = "Status" in prior.columns
 
@@ -274,6 +285,11 @@ def compute_season_driver_stats(
                 float(ewma(grids, alpha=alpha)) if grids else default_pos
             ),
             "driver_dnf_rate": dnf_rate,
+            "driver_dnf_rate_shrunk": (
+                float((n_retired + 4.0 * 0.15) / (valid_starts + 4.0))
+                if (has_status and valid_starts > 0)
+                else (float((n_retired + 4.0 * 0.15) / (total_races + 4.0)) if ("is_dnf" in grp.columns and total_races > 0) else 0.15)
+            ),
             "driver_dns_rate": dns_rate,
             "driver_dsq_rate": dsq_rate,
             "driver_nc_rate": nc_rate,
@@ -374,14 +390,20 @@ def build_season_form(
                     "team_points_rate": float(sum(points) / max(len(grp), 1)),
                 }
 
-    # Warm-start zero-classified-finish drivers from their constructor's baseline + 1.0 rookie offset
+    # Warm-start zero-classified-finish drivers from their constructor's baseline + 1.0 rookie offset,
+    # and gently shrink sparse early-season form (< 3 classified finishes) toward constructor pace.
     for drv_key, d_info in driver_stats.items():
-        if d_info.get("classified_finishes", 0) == 0:
-            t_name = d_info.get("last_team", "")
+        n_fin = int(d_info.get("classified_finishes", 0))
+        t_name = d_info.get("last_team", "")
+        if n_fin == 0:
             if t_name and t_name in team_stats:
                 warm_start = float(team_stats[t_name]["team_finish_ewma"]) + 1.0
                 d_info["driver_finish_ewma"] = warm_start
                 if d_info.get("driver_quali_ewma") == default_pos:
                     d_info["driver_quali_ewma"] = warm_start
+        elif n_fin < 3 and t_name and t_name in team_stats:
+            t_ewma = float(team_stats[t_name]["team_finish_ewma"])
+            w = n_fin / 3.0
+            d_info["driver_finish_ewma"] = w * float(d_info["driver_finish_ewma"]) + (1.0 - w) * t_ewma
 
     return driver_stats, team_stats

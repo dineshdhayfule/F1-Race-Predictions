@@ -6,6 +6,9 @@ walk-forward cross-validation, and Monte Carlo simulation for any F1 Grand Prix.
 """
 
 import json
+import os
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -38,7 +41,11 @@ from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.paths import get_runtime_root, resolve_config_file
-from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
+from apexgrid.utils.season_utils import (
+    MissingSessionTelemetryError,
+    get_active_season,
+    load_cross_season_training_context,
+)
 
 logger = get_logger("pipeline")
 
@@ -82,6 +89,7 @@ class RacePredictionPipeline:
         self.dnf_hazard_model: Optional[DNFHazardModel] = None
         self.report_writer = PredictionReportWriter(self.model_config)
         self.post_race_evaluator = PostRaceEvaluator()
+        self._run_lock = threading.RLock()
         self.qualifying_predictor = QualifyingPredictor(
             root_dir=self.root_dir,
             output_dir=self.output_dir,
@@ -130,37 +138,8 @@ class RacePredictionPipeline:
         -------
         dict containing prediction results, evaluation metrics, and simulation stats.
         """
-        prev_state = (
-            self.simulator.enable_race_control,
-            self.simulator.enable_weather,
-            self.simulator.enable_pit_strategy,
-            self.feature_engineer.enable_race_pace,
-            self.feature_engineer.enable_tire_degradation,
-            self.feature_engineer.enable_pit_strategy,
-            self.feature_engineer.enable_weather,
-            self.feature_engineer.expected_grid_size,
-            list(self.model_trainer.feature_cols),
-            list(self.model_evaluator.feature_cols),
-            list(self.predictor.feature_cols),
-        )
-        try:
-            ctx = self._resolve_run_context(
-                track_key=track_key,
-                year=year,
-                stage=stage,
-                model=model,
-                rf_weight=rf_weight,
-                xgb_weight=xgb_weight,
-                capabilities=capabilities,
-                round_num=round_num,
-                track_id=track_id,
-                weekend_only=weekend_only,
-            )
-            data_ctx = self._load_and_build_features(ctx)
-            model_ctx = self._fit_and_evaluate_models(ctx, data_ctx, weekend_weight=weekend_weight)
-            return self._run_simulation_and_exports(ctx, data_ctx, model_ctx, n_simulations=n_simulations)
-        finally:
-            (
+        with self._run_lock:
+            prev_state = (
                 self.simulator.enable_race_control,
                 self.simulator.enable_weather,
                 self.simulator.enable_pit_strategy,
@@ -169,10 +148,42 @@ class RacePredictionPipeline:
                 self.feature_engineer.enable_pit_strategy,
                 self.feature_engineer.enable_weather,
                 self.feature_engineer.expected_grid_size,
-                self.model_trainer.feature_cols,
-                self.model_evaluator.feature_cols,
-                self.predictor.feature_cols,
-            ) = prev_state
+                list(self.model_trainer.feature_cols),
+                list(self.model_evaluator.feature_cols),
+                list(self.predictor.feature_cols),
+                self.dnf_hazard_model,
+            )
+            try:
+                ctx = self._resolve_run_context(
+                    track_key=track_key,
+                    year=year,
+                    stage=stage,
+                    model=model,
+                    rf_weight=rf_weight,
+                    xgb_weight=xgb_weight,
+                    capabilities=capabilities,
+                    round_num=round_num,
+                    track_id=track_id,
+                    weekend_only=weekend_only,
+                )
+                data_ctx = self._load_and_build_features(ctx)
+                model_ctx = self._fit_and_evaluate_models(ctx, data_ctx, weekend_weight=weekend_weight)
+                return self._run_simulation_and_exports(ctx, data_ctx, model_ctx, n_simulations=n_simulations)
+            finally:
+                (
+                    self.simulator.enable_race_control,
+                    self.simulator.enable_weather,
+                    self.simulator.enable_pit_strategy,
+                    self.feature_engineer.enable_race_pace,
+                    self.feature_engineer.enable_tire_degradation,
+                    self.feature_engineer.enable_pit_strategy,
+                    self.feature_engineer.enable_weather,
+                    self.feature_engineer.expected_grid_size,
+                    self.model_trainer.feature_cols,
+                    self.model_evaluator.feature_cols,
+                    self.predictor.feature_cols,
+                    self.dnf_hazard_model,
+                ) = prev_state
 
     def _resolve_run_context(
         self,
@@ -219,7 +230,7 @@ class RacePredictionPipeline:
                 raise ValueError(f"Weights must each be between 0 and 1.0 (or 0 and 100%). Got rf_weight={rf_weight}, xgb_weight={xgb_weight}.")
             if abs((rf_w + xgb_w) - 1.0) > 1e-4:
                 raise ValueError(f"Weight sum must equal 1.0 (or 100%). Got {rf_w + xgb_w:.4f}.")
-            if model_choice in {"rf", "xgb", "ridge", "ensemble", "multi", "auto"}:
+            if model_choice in {"rf", "xgb", "ridge", "ensemble", "multi", "auto", "weekend_only"}:
                 raise ValueError(f"Custom weights cannot be used with '{model_choice}' model. Custom weights require hybrid model.")
             model_choice = "hybrid"
             custom_weights = (rf_w, xgb_w)
@@ -319,19 +330,27 @@ class RacePredictionPipeline:
         penalties = ctx["penalties"]
 
         if not weekend_only:
-            train_rounds = [r for r in range(1, target_round)]
-            if target_round <= 1 or not train_rounds:
-                raise MissingSessionTelemetryError(year=year, round_num=target_round)
-            races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
-            qualis_df = qualis_df if qualis_df is not None else pd.DataFrame()
-            if races_df is None or races_df.empty:
-                raise MissingSessionTelemetryError(year=year, round_num=target_round)
-            sessions_by_round = self.data_loader.load_all_practice_sessions(year, train_rounds)
+            (
+                races_df,
+                qualis_df,
+                sessions_by_round,
+                train_rounds,
+                effective_target_round,
+                used_cross_season,
+            ) = load_cross_season_training_context(self.data_loader, year, target_round)
+            if used_cross_season:
+                logger.info(
+                    "Cross-season fallback active for %s Round %s: prepended %s prior-season rounds for training/calibration.",
+                    year,
+                    target_round,
+                    year - 1,
+                )
         else:
             train_rounds = []
             races_df = pd.DataFrame()
             qualis_df = pd.DataFrame()
             sessions_by_round = {}
+            effective_target_round = target_round
             logger.info("Weekend-Only mode active: bypassing historical season-long training rounds.")
             if year < 2018:
                 logger.info(
@@ -355,7 +374,12 @@ class RacePredictionPipeline:
             quali_df = self.data_loader.load_target_qualifying(track_key, year, round_num=target_round, historical_tracks=tracks)
 
         from apexgrid.data.roster_resolver import RosterResolver
-        expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
+        obs_dfs = [quali_df] + (list(weekend_sessions.values()) if weekend_sessions else [])
+        if races_df is not None and not races_df.empty and "Round" in races_df.columns:
+            latest_r = pd.to_numeric(races_df["Round"], errors="coerce").max()
+            if pd.notna(latest_r):
+                obs_dfs.append(races_df[races_df["Round"] == latest_r])
+        expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round, observed_dfs=obs_dfs)
 
         starting_grid_df, grid_meta = self.data_loader.load_starting_grid(
             track_id=track_key,
@@ -458,6 +482,8 @@ class RacePredictionPipeline:
                     preloaded_qualis_df=qualis_df,
                     preloaded_sessions_by_round=sessions_by_round,
                     preloaded_train_features=training_features,
+                    preloaded_train_rounds=train_rounds,
+                    preloaded_effective_target_round=effective_target_round,
                 )
                 is_provisional_quali = True
                 quali_df = provisional_quali_meta["predictions"][["Abbreviation", "TeamName", "PredictedPosition"]].copy()
@@ -513,7 +539,7 @@ class RacePredictionPipeline:
             training_features = None
 
         target_features = self.feature_engineer.build_target_dataset(
-            target_round=target_round,
+            target_round=effective_target_round,
             track_name=track_name,
             quali_df=quali_df,
             practice_sessions=weekend_sessions,
@@ -554,7 +580,7 @@ class RacePredictionPipeline:
             leakage_report = self.data_validator.audit_leakage(
                 training_df=training_features,
                 target_df=target_features,
-                target_round=target_round,
+                target_round=effective_target_round,
                 stage=stage,
             )
             if not leakage_report["is_clean"]:
@@ -809,6 +835,11 @@ class RacePredictionPipeline:
                 ml_weight=sparse_ml_w,
                 model_mode=model_choice,
                 stage=stage,
+                completed_season_rounds=(
+                    max(0, int(ctx["target_round"]) - 1)
+                    if ctx.get("target_round") is not None
+                    else None
+                ),
             )
 
             if weekend_weight is not None and 0.0 < weekend_weight < 1.0:
@@ -938,21 +969,43 @@ class RacePredictionPipeline:
         track_output_dir = self.output_dir / track_key
         track_output_dir.mkdir(parents=True, exist_ok=True)
 
+        def _atomic_write_csv(df: pd.DataFrame, dest: Path) -> None:
+            tmp_path: Optional[Path] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    newline="",
+                    dir=dest.parent,
+                    prefix=f".{dest.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_f:
+                    tmp_path = Path(tmp_f.name)
+                    df.to_csv(tmp_f, index=False)
+                os.replace(tmp_path, dest)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
+
         pred_csv_path = track_output_dir / f"{track_key}_{year}_{stage}_predictions.csv"
         std_pred_cols = [
             "Abbreviation", "TeamName", "QualifyingPosition", "GridPenalty",
             "ActualStartingGrid", "ExpectedFinish", "ExpFinishClassified", "MedianFinish",
             "WinProbability", "Top3Probability", "Top5Probability",
             "PointsProbability", "P5", "P10", "P25", "P50", "P75", "P90", "P95",
-            "MLExpectedFinish", "PredictedPosition"
+            "MLExpectedFinish", "PredictedPosition", "DNFProbability",
+            "StartingGridStatus", "is_pit_lane_start", "RecommendedStrategy",
+            "OptimalStops", "StrategyDeltaSec",
         ]
         export_df = sim_results[[c for c in std_pred_cols if c in sim_results.columns]].copy()
-        export_df.to_csv(pred_csv_path, index=False)
+        _atomic_write_csv(export_df, pred_csv_path)
         logger.info(f"Saved prediction table to: {pred_csv_path}")
 
         comp_csv_path = track_output_dir / f"{track_key}_{year}_model_comparison.csv"
         comp_df = pd.DataFrame(eval_results["ensemble_comparisons"])
-        comp_df.to_csv(comp_csv_path, index=False)
+        _atomic_write_csv(comp_df, comp_csv_path)
         logger.info(f"Saved model comparison to: {comp_csv_path}")
 
         report_path = track_output_dir / f"{track_key}_{year}_{stage}_report.md"
@@ -1066,20 +1119,31 @@ class RacePredictionPipeline:
         preloaded_qualis_df: Optional[pd.DataFrame] = None,
         preloaded_sessions_by_round: Optional[Dict[int, Dict[str, pd.DataFrame]]] = None,
         preloaded_train_features: Optional[pd.DataFrame] = None,
+        preloaded_train_rounds: Optional[List[int]] = None,
+        preloaded_effective_target_round: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Delegate provisional qualifying prediction to QualifyingPredictor."""
-        self.qualifying_predictor.output_dir = self.output_dir
-        self.qualifying_predictor.data_loader = self.data_loader
-        return self.qualifying_predictor.predict(
-            track_key=track_key,
-            year=year,
-            stage=stage,
-            round_num=round_num,
-            preloaded_races_df=preloaded_races_df,
-            preloaded_qualis_df=preloaded_qualis_df,
-            preloaded_sessions_by_round=preloaded_sessions_by_round,
-            preloaded_train_features=preloaded_train_features,
-        )
+        with self._run_lock:
+            prev_out = self.qualifying_predictor.output_dir
+            prev_loader = self.qualifying_predictor.data_loader
+            try:
+                self.qualifying_predictor.output_dir = self.output_dir
+                self.qualifying_predictor.data_loader = self.data_loader
+                return self.qualifying_predictor.predict(
+                    track_key=track_key,
+                    year=year,
+                    stage=stage,
+                    round_num=round_num,
+                    preloaded_races_df=preloaded_races_df,
+                    preloaded_qualis_df=preloaded_qualis_df,
+                    preloaded_sessions_by_round=preloaded_sessions_by_round,
+                    preloaded_train_features=preloaded_train_features,
+                    preloaded_train_rounds=preloaded_train_rounds,
+                    preloaded_effective_target_round=preloaded_effective_target_round,
+                )
+            finally:
+                self.qualifying_predictor.output_dir = prev_out
+                self.qualifying_predictor.data_loader = prev_loader
 
     def _audit_prediction_integrity(
         self,

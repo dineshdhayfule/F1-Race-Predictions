@@ -511,12 +511,41 @@ class FeatureEngineer:
         is_pre_qualifying = stage_clean in _PRE_QUALIFYING_STAGES if stage_clean else False
         td_warning_tracker = TyreDegWarningTracker()
 
-        for r in train_rounds:
-            race = races_df[races_df["Round"] == r].copy()
+        ordered_train_rounds = sorted(int(r) for r in train_rounds)
+        if ordered_train_rounds and races_df is not None and not races_df.empty and "Round" in races_df.columns:
+            min_r = ordered_train_rounds[0]
+            round_num_s = pd.to_numeric(races_df["Round"], errors="coerce")
+            pre_races = races_df[round_num_s < min_r].copy()
+            if not pre_races.empty:
+                pre_races["_r_sort"] = pd.to_numeric(pre_races["Round"], errors="coerce")
+                pre_races = pre_races.sort_values("_r_sort")
+                if "Abbreviation" not in pre_races.columns and "Driver" in pre_races.columns:
+                    pre_races["Abbreviation"] = pre_races["Driver"]
+                if "Abbreviation" in pre_races.columns:
+                    pre_races["Abbreviation"] = normalize_driver_series(pre_races["Abbreviation"])
+                    for _, pr in pre_races.iterrows():
+                        if classify_race_status(pr.get("Status")) == "FINISHED":
+                            p_fin = pd.to_numeric(pr.get("Position"), errors="coerce")
+                            p_drv = str(pr.get("Abbreviation", "")).strip()
+                            if pd.notna(p_fin) and p_drv:
+                                p_raw_c = next(
+                                    (str(pr[c]) for c in ("Race", "EventName", "Circuit", "Track") if c in pr.index and pd.notna(pr[c])),
+                                    "",
+                                )
+                                p_ckey = TrackProfileResolver.get_profile(p_raw_c, root_dir=self.root_dir).track_key
+                                prior_circuit_finishes.setdefault((p_drv, p_ckey), []).append(float(p_fin))
+
+        for r in ordered_train_rounds:
+            race = races_df[pd.to_numeric(races_df["Round"], errors="coerce") == r].copy()
             if race.empty:
                 logger.warning(f"Round {r} has no race data; skipping.")
                 continue
 
+            if "Abbreviation" not in race.columns:
+                if "Driver" in race.columns:
+                    race["Abbreviation"] = race["Driver"]
+                else:
+                    raise ValueError("races_df must contain 'Abbreviation' or 'Driver' column.")
             race["Abbreviation"] = normalize_driver_series(race["Abbreviation"])
             race = filter_competing_drivers(race)
             drivers = race["Abbreviation"].dropna().unique().tolist()
@@ -640,6 +669,7 @@ class FeatureEngineer:
                     circuit_key=circuit_key,
                     session_weather_list=self._extract_weather_dataframes(weekend_sessions),
                     stage=stage or "after_qualifying",
+                    season_races_df=races_df[races_df["Round"] < r] if "Round" in races_df.columns else None,
                 )
                 if self.enable_weather
                 else pd.DataFrame()
@@ -728,9 +758,7 @@ class FeatureEngineer:
                     else np.nan
                 )
                 q_pos_val = q_dict.get("QualifyingPosition")
-                if q_pos_val is None or pd.isna(q_pos_val):
-                    q_pos_val = effective_grid
-                q_pos_val = float(q_pos_val) if pd.notna(q_pos_val) else np.nan
+                q_pos_val = float(q_pos_val) if (q_pos_val is not None and pd.notna(q_pos_val)) else np.nan
                 pen_places = (
                     float(max(0.0, effective_grid - q_pos_val))
                     if (is_pit == 0.0 and pd.notna(effective_grid) and pd.notna(q_pos_val))
@@ -823,7 +851,7 @@ class FeatureEngineer:
                     "recent_points": dfv.get("recent_points", 0.0),
                     "driver_finish_ewma": dfv.get("driver_finish_ewma", rookie_warm),
                     "driver_quali_ewma": dfv.get("driver_quali_ewma", rookie_quali_warm),
-                    "driver_dnf_rate": dfv.get("driver_dnf_rate", 0.0),
+                    "driver_dnf_rate": dfv.get("driver_dnf_rate_shrunk", dfv.get("driver_dnf_rate", 0.0)),
                     "driver_circuit_history_ewma": drv_circuit_hist_ewma,
 
                     "team_avg_finish": tfv.get("team_avg_finish", 12.0),
@@ -989,13 +1017,19 @@ class FeatureEngineer:
         has_actual_qualifying = (quali_df is not None and not quali_df.empty)
         if has_actual_qualifying:
             q_sess = quali_df.copy()
-            if "Abbreviation" not in q_sess.columns and "Driver" in q_sess.columns:
-                q_sess["Abbreviation"] = q_sess["Driver"]
+            if "Abbreviation" not in q_sess.columns:
+                if "Driver" in q_sess.columns:
+                    q_sess["Abbreviation"] = q_sess["Driver"]
+                else:
+                    raise ValueError("quali_df must contain 'Abbreviation' or 'Driver' column.")
             q_sess["Abbreviation"] = normalize_driver_series(q_sess["Abbreviation"])
         elif starting_grid_df is not None and not starting_grid_df.empty:
             q_sess = starting_grid_df.copy()
-            if "Abbreviation" not in q_sess.columns and "Driver" in q_sess.columns:
-                q_sess["Abbreviation"] = q_sess["Driver"]
+            if "Abbreviation" not in q_sess.columns:
+                if "Driver" in q_sess.columns:
+                    q_sess["Abbreviation"] = q_sess["Driver"]
+                else:
+                    raise ValueError("starting_grid_df must contain 'Abbreviation' or 'Driver' column.")
             q_sess["Abbreviation"] = normalize_driver_series(q_sess["Abbreviation"])
         elif weekend_only and filtered_sessions:
             # Build provisional lineup from stage-filtered weekend practice sessions when qualifying is unpublished
@@ -1071,10 +1105,14 @@ class FeatureEngineer:
 
         if starting_grid_df is not None and not starting_grid_df.empty:
             q_grid = starting_grid_df.copy()
-            if "Abbreviation" not in q_grid.columns and "Driver" in q_grid.columns:
-                q_grid["Abbreviation"] = q_grid["Driver"]
+            if "Abbreviation" not in q_grid.columns:
+                if "Driver" in q_grid.columns:
+                    q_grid["Abbreviation"] = q_grid["Driver"]
+                else:
+                    raise ValueError("starting_grid_df must contain 'Abbreviation' or 'Driver' column.")
             q_grid["Abbreviation"] = normalize_driver_series(q_grid["Abbreviation"])
             q_grid = filter_competing_drivers(q_grid)
+            q_grid = q_grid.dropna(subset=["Abbreviation"]).drop_duplicates(subset=["Abbreviation"])
         else:
             penalties = penalties or {}
             q_grid = resolve_fia_starting_grid(q, penalties=penalties, expected_grid_size=effective_expected_size)
@@ -1165,28 +1203,56 @@ class FeatureEngineer:
         circuit_features = self._circuit_feature_values(resolved_profile)
 
         circuit_hist_map: Dict[str, float] = {}
-        if not weekend_only and not prior_target_races.empty and "Abbreviation" in prior_target_races.columns:
+        if not weekend_only:
             from apexgrid.features.season_features import ewma as _ewma
-            c_col = next((c for c in ("Circuit", "Track", "EventName", "Race") if c in prior_target_races.columns), None)
-            if c_col is not None:
-                p_sorted = prior_target_races.sort_values("Round") if "Round" in prior_target_races.columns else prior_target_races
-                matched = p_sorted[
-                    p_sorted[c_col].astype(str).apply(lambda v: resolve_circuit_key(v, root_dir=self.root_dir) == canonical_key)
-                ]
-                for c_drv, c_grp in matched.groupby("Abbreviation"):
-                    fin_vals = pd.to_numeric(c_grp.get("Position"), errors="coerce").dropna().tolist()
-                    if "Status" in c_grp.columns:
-                        fin_vals = [
-                            float(p) for p, st in zip(
-                                pd.to_numeric(c_grp["Position"], errors="coerce"),
-                                c_grp["Status"],
-                            )
-                            if pd.notna(p) and classify_race_status(st) == "FINISHED"
-                        ]
-                    if fin_vals:
-                        circuit_hist_map[normalize_driver_series(pd.Series([c_drv])).iloc[0]] = float(
-                            _ewma(fin_vals, alpha=self.ewma_alpha)
-                        )
+            hist_frames: List[pd.DataFrame] = []
+            if not prior_target_races.empty and "Abbreviation" in prior_target_races.columns:
+                hist_frames.append(prior_target_races)
+            # When cross-season fallback is inactive (e.g., Round 5+), prior_target_races only has
+            # current-season rounds; supplement with prior seasons' race CSVs at canonical_key.
+            target_year_val = None
+            if season_races_df is not None and not season_races_df.empty and "Year" in season_races_df.columns:
+                yr_nums = pd.to_numeric(season_races_df["Year"], errors="coerce").dropna()
+                if not yr_nums.empty:
+                    target_year_val = int(yr_nums.max())
+            if target_year_val is not None and self.root_dir is not None:
+                season_base = Path(self.root_dir) / "data" / "raw" / "season"
+                for prev_y in range(target_year_val - 3, target_year_val):
+                    prev_dir = season_base / str(prev_y)
+                    if not prev_dir.exists():
+                        continue
+                    for csv_path in sorted(prev_dir.glob(f"{prev_y}_round_*_race.csv")):
+                        try:
+                            hist_frames.append(pd.read_csv(csv_path))
+                        except Exception:
+                            continue
+            if hist_frames:
+                combined_hist = pd.concat(hist_frames, ignore_index=True)
+                c_col = next((c for c in ("Circuit", "Track", "EventName", "Race") if c in combined_hist.columns), None)
+                if c_col is not None:
+                    sort_cols = [c for c in ("Year", "Round") if c in combined_hist.columns]
+                    p_sorted = combined_hist.sort_values(sort_cols) if sort_cols else combined_hist
+                    matched = p_sorted[
+                        p_sorted[c_col].astype(str).apply(lambda v: resolve_circuit_key(v, root_dir=self.root_dir) == canonical_key)
+                    ].copy()
+                    if "Abbreviation" not in matched.columns and "Driver" in matched.columns:
+                        matched["Abbreviation"] = matched["Driver"]
+                    if "Abbreviation" in matched.columns:
+                        matched["Abbreviation"] = normalize_driver_series(matched["Abbreviation"])
+                        for c_drv, c_grp in matched.groupby("Abbreviation"):
+                            fin_vals = pd.to_numeric(c_grp.get("Position"), errors="coerce").dropna().tolist()
+                            if "Status" in c_grp.columns:
+                                fin_vals = [
+                                    float(p) for p, st in zip(
+                                        pd.to_numeric(c_grp["Position"], errors="coerce"),
+                                        c_grp["Status"],
+                                    )
+                                    if pd.notna(p) and classify_race_status(st) == "FINISHED"
+                                ]
+                            if fin_vals:
+                                circuit_hist_map[str(c_drv)] = float(
+                                    _ewma(fin_vals, alpha=self.ewma_alpha)
+                                )
 
         # Capability 2: Tire Degradation Modeling
         td_target_tracker = TyreDegWarningTracker()
@@ -1228,6 +1294,11 @@ class FeatureEngineer:
                 circuit_key=canonical_key,
                 session_weather_list=self._extract_weather_dataframes(filtered_sessions),
                 stage=stage,
+                season_races_df=(
+                    season_races_df[season_races_df["Round"] < target_round]
+                    if season_races_df is not None and not season_races_df.empty and "Round" in season_races_df.columns
+                    else season_races_df
+                ),
             )
             if self.enable_weather
             else pd.DataFrame()
@@ -1269,9 +1340,11 @@ class FeatureEngineer:
             tfv = tform.get(team, {})
 
             g_info = grid_lookup.get(drv, {})
-            actual_grid = g_info.get("ActualStartingGrid")
-            sim_rank = g_info.get("simulation_start_rank")
+            actual_grid = g_info.get("ActualStartingGrid", g_info.get("GridPosition"))
+            sim_rank = g_info.get("simulation_start_rank", actual_grid)
             is_pit = float(g_info.get("is_pit_lane_start", 0))
+            if is_pit == 0.0 and pd.notna(actual_grid) and float(actual_grid) <= 0:
+                is_pit = 1.0
             raw_status = g_info.get("StartingGridStatus")
             status = (
                 str(raw_status)
@@ -1289,9 +1362,7 @@ class FeatureEngineer:
                 actual_grid_val = float(actual_grid)
 
             quali_pos = q_dict.get("QualifyingPosition")
-            if quali_pos is None or pd.isna(quali_pos):
-                quali_pos = effective_grid
-            quali_pos = float(quali_pos)
+            quali_pos = float(quali_pos) if (quali_pos is not None and pd.notna(quali_pos)) else np.nan
             conv_feat = get_conversion_features_for_grid(effective_grid, target_conv_map, expected_grid_size=effective_expected_size)
             grid_norm_val = (effective_grid - 1.0) / float(max(effective_expected_size - 1, 1))
 
@@ -1315,7 +1386,7 @@ class FeatureEngineer:
                 "grid_norm": grid_norm_val,
                 "expected_grid_finish": conv_feat["expected_grid_finish"],
                 "grid_retention_prob": conv_feat["grid_retention_prob"],
-                "QualifyingDataAvailable": 1 if has_actual_qualifying else 0,
+                "QualifyingDataAvailable": 1 if (has_actual_qualifying and not is_pre_qualifying) else 0,
                 "GridBasedComparisonAvailable": 1 if (starting_grid_df is not None and not starting_grid_df.empty) else 0,
 
                 "teammate_quali_gap_pct": float(tm_q_gap) if pd.notna(tm_q_gap) else np.nan,
@@ -1342,7 +1413,11 @@ class FeatureEngineer:
                 "fp3_gap_pct": p_dict.get("fp3_gap_pct", np.nan),
 
                 "QualifyingPosition": quali_pos,
-                "quali_pos_norm": (quali_pos - 1.0) / float(max(effective_expected_size - 1, 1)),
+                "quali_pos_norm": (
+                    (quali_pos - 1.0) / float(max(effective_expected_size - 1, 1))
+                    if pd.notna(quali_pos)
+                    else np.nan
+                ),
                 "quali_gap_pct": q_dict.get("quali_gap_pct", np.nan),
                 "quali_no_time": q_dict.get("quali_no_time", 1),
                 "q1_gap_pct": q_dict.get("q1_gap_pct", np.nan),
@@ -1358,7 +1433,7 @@ class FeatureEngineer:
                 "recent_points": dfv.get("recent_points", 0.0),
                 "driver_finish_ewma": dfv.get("driver_finish_ewma", min(22.0, float(tfv["team_finish_ewma"]) + 1.0) if "team_finish_ewma" in tfv else 12.0),
                 "driver_quali_ewma": dfv.get("driver_quali_ewma", min(22.0, float(tfv.get("team_quali_ewma", tfv["team_finish_ewma"])) + 1.0) if "team_finish_ewma" in tfv else 12.0),
-                "driver_dnf_rate": dfv.get("driver_dnf_rate", 0.0),
+                "driver_dnf_rate": dfv.get("driver_dnf_rate_shrunk", dfv.get("driver_dnf_rate", 0.0)),
                 "driver_circuit_history_ewma": circuit_hist_map.get(drv, np.nan),
 
                 "team_avg_finish": tfv.get("team_avg_finish", 12.0),
@@ -1469,8 +1544,17 @@ class FeatureEngineer:
         # (Preserves strict temporal stage mask on official GridPosition and QualifyingPosition)
         stage_clean = str(stage).lower().strip() if stage else ""
         if stage_clean in _PRE_QUALIFYING_STAGES:
-            prov_src = quali_df if (quali_df is not None and not quali_df.empty) else (
-                q_sess if (weekend_only and "provisional_grid_position" in q_sess.columns) else None
+            # Never leak actual qualifying session results (with Q1/Q2/Q3) into pre-qualifying stages;
+            # only accept provisional predictions or weekend-only practice rankings.
+            has_real_quali_cols = (
+                quali_df is not None
+                and not quali_df.empty
+                and any(c in quali_df.columns for c in ("Q1", "Q2", "Q3"))
+            )
+            prov_src = (
+                quali_df
+                if (quali_df is not None and not quali_df.empty and not has_real_quali_cols)
+                else (q_sess if (weekend_only and "provisional_grid_position" in q_sess.columns) else None)
             )
             if prov_src is not None and not prov_src.empty:
                 pos_col = (

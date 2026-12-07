@@ -110,6 +110,7 @@ class Predictor:
         stage: Optional[str] = None,
         overtaking_ease: Optional[float] = None,
         is_provisional: bool = False,
+        completed_season_rounds: Optional[int] = None,
     ) -> Tuple[float, float]:
         """
         Resolves ML and starting-grid blending weights.
@@ -140,9 +141,15 @@ class Predictor:
         if overtaking_ease is not None and np.isfinite(float(overtaking_ease)):
             ot_delta = (0.50 - float(overtaking_ease)) * 0.15
             grid_w = float(np.clip(base_grid_w + ot_delta, 0.20, 0.55))
-            return 1.0 - grid_w, grid_w
+        else:
+            grid_w = base_grid_w
 
-        return base_ml_w, base_grid_w
+        # Early-season ramp: lean more on current-weekend grid when < 8 current-season rounds exist.
+        if completed_season_rounds is not None and int(completed_season_rounds) < 8:
+            early_boost = 0.15 * max(0, 8 - int(completed_season_rounds)) / 8.0
+            grid_w = float(np.clip(grid_w + early_boost, 0.20, 0.65))
+
+        return 1.0 - grid_w, grid_w
 
     def predict_deterministic(
         self,
@@ -159,6 +166,7 @@ class Predictor:
         ml_weight: Optional[float] = None,
         model_mode: Optional[str] = None,
         stage: Optional[str] = None,
+        completed_season_rounds: Optional[int] = None,
     ) -> Tuple[pd.DataFrame, np.ndarray]:
         """
         Calculates deterministic finishing position expectations for each driver.
@@ -196,6 +204,19 @@ class Predictor:
         tuple of (results_df, blended_deterministic_scores)
         """
         target_df = target_df.copy()
+        if "Abbreviation" not in target_df.columns:
+            if "Driver" in target_df.columns:
+                target_df["Abbreviation"] = target_df["Driver"]
+            else:
+                raise ValueError("target_df must contain 'Abbreviation' or 'Driver' column.")
+        if target_df.empty:
+            empty_out = target_df[["Abbreviation"]].copy()
+            empty_out["TeamName"] = []
+            empty_out["GridPosition"] = []
+            empty_out["MLExpectedFinish"] = []
+            empty_out["DeterministicRank"] = []
+            return empty_out, np.empty(0, dtype=float)
+
         sel_cfg = self.config.get("model_selection", {})
         mode = str(model_mode or sel_cfg.get("mode", "fixed_ensemble")).lower().strip()
 
@@ -203,12 +224,24 @@ class Predictor:
             if col not in target_df.columns:
                 target_df[col] = np.nan
 
-        X = target_df[self.feature_cols].copy()
+        X = target_df[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
         X_imputed = imputer.transform(X)
 
         max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(target_df), 1))
         rf_pred = rf_model.predict(X_imputed) if rf_model is not None else None
-        xgb_pred = xgb_model.predict(X_imputed) if xgb_model is not None else None
+        if xgb_model is not None:
+            raw_xgb = xgb_model.predict(X_imputed)
+            is_ranker = "Ranker" in type(xgb_model).__name__ or str(getattr(xgb_model, "objective", "")).startswith("rank:")
+            if is_ranker:
+                s_min, s_max = float(np.min(raw_xgb)), float(np.max(raw_xgb))
+                if s_max - s_min > 1e-9:
+                    xgb_pred = 1.0 + ((s_max - raw_xgb) / (s_max - s_min)) * float(max(len(target_df) - 1, 1))
+                else:
+                    xgb_pred = np.full(len(target_df), float(max(len(target_df), 1)) / 2.0)
+            else:
+                xgb_pred = raw_xgb
+        else:
+            xgb_pred = None
         ridge_pred = (
             np.clip(ridge_model.predict(X_imputed), 1.0, max_grid)
             if ridge_model is not None
@@ -216,7 +249,7 @@ class Predictor:
         )
 
         # Determine ML prediction based on mode and weights
-        if mode == "ridge" or (ridge_weight is not None and ridge_weight >= 0.99):
+        if mode == "ridge":
             if ridge_pred is None:
                 raise ValueError("Requested model mode 'ridge' but ridge_model is None.")
             ml_pred = ridge_pred
@@ -358,6 +391,7 @@ class Predictor:
             stage=stage,
             overtaking_ease=eff_ot_ease,
             is_provisional=(grid_source_kind == "provisional"),
+            completed_season_rounds=completed_season_rounds,
         )
 
         if grid_series is not None and grid_series.notna().any():
