@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 __all__ = ["RacePredictionPipeline", "__version__"]
 
