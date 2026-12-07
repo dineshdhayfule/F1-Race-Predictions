@@ -18,7 +18,7 @@ from rich.panel import Panel
 from rich.table import Table
 
 if TYPE_CHECKING:
-    import pandas as pd
+    pass
 
 # Root Directory Anchoring — canonical project root (dev) or ~/.apexgrid (pip)
 _PACKAGE_PARENT = Path(__file__).resolve().parents[2]

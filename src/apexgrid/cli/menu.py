@@ -20,9 +20,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 if TYPE_CHECKING:
-    import numpy as np
     import pandas as pd
-    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+
+    from apexgrid.data.calendar_service import CalendarService
     from apexgrid.data.data_loader import DataLoader
     from apexgrid.data.data_manager import DataManager
     from apexgrid.data.data_validator import DataValidator
@@ -875,7 +875,6 @@ class InteractiveMenu:
     @staticmethod
     def _is_valid_session_dataset(df: Optional[pd.DataFrame], slug: str) -> bool:
         """Validate the minimum ApexGrid schema for one exported session type."""
-        import pandas as pd
         from apexgrid.data.session_validation import validate_session_dataframe
 
         valid, _ = validate_session_dataframe(df, slug)
@@ -1250,6 +1249,7 @@ class InteractiveMenu:
     def _display_prediction_results(self, results: Dict[str, Any], top_n: int = 10) -> None:
         """Formats and displays prediction tables to terminal."""
         import pandas as pd
+
         from apexgrid.features.grid_features import format_grid_provenance_display
 
         df = results["predictions"]
@@ -2243,6 +2243,7 @@ class InteractiveMenu:
         FastF1 cache presence alone NEVER produces YES.
         """
         import pandas as pd
+
         from apexgrid.data.calendar_service import CalendarUnavailableError
         from apexgrid.utils.circuit_mapping import resolve_circuit_key
 
@@ -2285,7 +2286,6 @@ class InteractiveMenu:
                 candidate_paths.append(base_dir / f"round_{round_num}_{alias}.csv")
 
         # 2. Track directory candidate files
-        from apexgrid.utils.circuit_mapping import resolve_circuit_key
         c_keys = []
         if circuit_key:
             c_keys.append(circuit_key)
@@ -2525,6 +2525,7 @@ class InteractiveMenu:
 
     def _evaluate_saved_prediction_file(self, pred_csv_path: Path) -> None:
         import pandas as pd
+
         from apexgrid.data.calendar_service import CalendarUnavailableError
 
         print_info(f"Loading forecast from {pred_csv_path.name}...")

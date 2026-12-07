@@ -307,7 +307,7 @@ class PitStrategySimulator:
             if pd.isna(drv) or not str(drv).strip():
                 raise ValueError("target_df rows must contain non-empty 'Abbreviation' or 'Driver'.")
 
-            def _safe_deg(col: str, default: float) -> float:
+            def _safe_deg(col: str, default: float, row: pd.Series = row) -> float:
                 v = pd.to_numeric(row.get(col), errors="coerce")
                 return max(0.0, float(v)) if (pd.notna(v) and np.isfinite(float(v))) else default
 

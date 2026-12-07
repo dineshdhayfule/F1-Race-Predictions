@@ -119,12 +119,11 @@ class Predictor:
         if custom_grid_weight is not None and custom_ml_weight is not None:
             return float(custom_ml_weight), float(custom_grid_weight)
 
-        base_ml_w, base_grid_w = float(self.ml_weight), float(self.grid_weight)
+        base_grid_w = float(self.grid_weight)
         if self.circuit_aware and circuit_type:
             c_key = str(circuit_type).lower().strip()
             if c_key in self.circuit_weights:
                 cw = self.circuit_weights[c_key]
-                base_ml_w = float(cw.get("ml_weight", self.ml_weight))
                 base_grid_w = float(cw.get("grid_weight", self.grid_weight))
 
         if is_provisional:
