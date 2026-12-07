@@ -100,6 +100,13 @@ def test_collect_track_discovers_years_up_to_active_season(isolated_root):
 
 
 def test_check_py_uses_active_season():
-    import check
+    import importlib.util
+    from pathlib import Path
+
+    check_path = Path(__file__).resolve().parents[1] / "check.py"
+    spec = importlib.util.spec_from_file_location("check", check_path)
+    assert spec is not None and spec.loader is not None
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
 
     assert check._default_active_year() == get_active_season()
