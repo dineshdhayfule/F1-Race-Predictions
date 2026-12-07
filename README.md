@@ -7,7 +7,7 @@
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-90%20total-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-97%20total-brightgreen.svg)](tests/)
 
 </div>
 
@@ -163,7 +163,7 @@ $$
 | Permanent | 0.35 | 0.65 | Spa, Monza, Silverstone |
 | Temporary | 0.45 | 0.55 | Melbourne, Montreal |
 
-Pre-qualifying runs mask grid data to `NaN` and apply a `0.5x` `provisional_grid_discount` to circuit grid weights when using `provisional_grid_position` (re-normalizing $w_{\text{ml}} = 1.0 - w_{\text{grid}}$, or disabling blending $w_{\text{grid}} = 0$, $w_{\text{ml}} = 1$ when no grid is available); verified pre-2018 starting grids use a `0.75 / 0.25` override.
+Pre-qualifying runs mask grid data to `NaN` and apply a `0.5x` `provisional_grid_discount` to circuit grid weights when using `provisional_grid_position` (re-normalizing $w_{\text{ml}} = 1.0 - w_{\text{grid}}$, or disabling blending $w_{\text{grid}} = 0$, $w_{\text{ml}} = 1$ when no grid is available); verified pre-2018 starting grids use a `0.75 / 0.25` override. For early-season rounds (`completed_season_rounds < 8`), $w_{\text{grid}}$ receives a linear boost of up to `+0.15` (capped at `0.65`) that decays to `0` by Round 9.
 
 ### Residual-Calibrated Pace Volatility
 
@@ -178,7 +178,8 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 ### Decoupled Modeling & Ranking
 
 - **Two-Stage Separation:** Regressors train only on classified finishers; DNF hazards are sampled via binomial draws in Monte Carlo.
-- **EWMA Form:** Driver and constructor form uses $\alpha = 0.30$ exponential decay.
+- **EWMA Form & Early-Season Shrinkage:** Driver and constructor form uses $\alpha = 0.30$ exponential decay; sparse early-season form (`< 3` classified finishes) shrinks toward constructor pace, DNF risk uses empirical Bayes shrinkage (`m = 4` toward `0.15`), and `driver_circuit_history_ewma` supplements current-season data with up to 3 prior seasons at the same circuit.
+- **Cross-Season Calibration:** When fewer than `8` current-season rounds are completed, up to `10` tail rounds from `year - 1` are prepended with a `0.30×` prior-year sample-weight discount.
 - **Dual-View Output:** Podium banner sorts by `Win%` ↓, `Top3%` ↓, `ExpectedFinish` ↑; full table sorts by DNF-adjusted `ExpectedFinish` (`+1000.0` penalty for non-finishers) alongside `ExpFinishClassified` (mean finish across non-DNF runs).
 - **Walk-Forward Guard:** Any failed validation fold transitions status to `BLOCKED` and clears residual arrays.
 
@@ -199,7 +200,7 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 
 ## Testing
 
-**90 tests** across 10 `test_*.py` modules (`85` fast tests + `5` `@pytest.mark.slow` tests):
+**97 tests** across the test suite (`92` fast tests + `5` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite
