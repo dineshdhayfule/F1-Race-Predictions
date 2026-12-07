@@ -36,12 +36,27 @@ def get_runtime_root() -> Path:
     return root
 
 
+def _validate_rel_subpath(value: str, base: Path) -> Path:
+    """Validate that a relative subpath does not escape ``base``."""
+    if not value or not isinstance(value, str):
+        raise ValueError(f"Invalid relative path: {value!r}")
+    rel = Path(value)
+    if rel.is_absolute() or ".." in rel.parts:
+        raise ValueError(f"Path traversal not allowed: {value!r}")
+    base_resolved = base.resolve()
+    resolved = (base_resolved / rel).resolve()
+    if not resolved.is_relative_to(base_resolved):
+        raise ValueError(f"Path traversal detected: {value!r}")
+    return resolved
+
+
 def get_config_path(filename: str) -> Path:
     """
     Resolve configuration files in priority:
     1. Bundled package config (apexgrid.config via importlib.resources)
     2. User home ~/.apexgrid/config/
     """
+    _validate_rel_subpath(filename, Path.home() / ".apexgrid" / "config")
     try:
         traversable = resources.files("apexgrid.config").joinpath(filename)
         if traversable.is_file():
@@ -176,6 +191,6 @@ def get_workspace_dir(category: str) -> Path:
     In standalone mode: returns ~/.apexgrid / category.
     Automatically creates the directory if it does not exist.
     """
-    path = get_runtime_root() / category
+    path = _validate_rel_subpath(category, get_runtime_root())
     path.mkdir(parents=True, exist_ok=True)
     return path

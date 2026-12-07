@@ -6,7 +6,7 @@ completed same-season rounds, practice/sprint telemetry, and Monte Carlo simulat
 """
 
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
@@ -28,7 +28,11 @@ from apexgrid.models.train import create_feature_imputer
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.driver_mapping import normalize_driver_series
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
+from apexgrid.utils.season_utils import (
+    MissingSessionTelemetryError,
+    get_active_season,
+    load_cross_season_training_context,
+)
 
 logger = get_logger("qualifying_pipeline")
 
@@ -78,6 +82,8 @@ class QualifyingPredictor:
         preloaded_qualis_df: Optional[pd.DataFrame] = None,
         preloaded_sessions_by_round: Optional[Dict[int, Dict[str, pd.DataFrame]]] = None,
         preloaded_train_features: Optional[pd.DataFrame] = None,
+        preloaded_train_rounds: Optional[List[int]] = None,
+        preloaded_effective_target_round: Optional[int] = None,
         model: str = "ensemble",
     ) -> Dict[str, Any]:
         """Predicts Race Qualifying outcome when qualifying has not yet occurred."""
@@ -142,26 +148,59 @@ class QualifyingPredictor:
                 "Stage 'after_qualifying' strictly requires actual observed qualifying results."
             )
 
-        train_rounds = [r for r in range(1, target_round)]
-        if target_round <= 1 or not train_rounds:
-            raise ValueError(
-                f"Cannot generate qualifying prediction for Round {target_round} ({track_name} {year}): "
-                "No prior same-season historical rounds exist to train qualifying models. "
-                "The qualifying prediction pipeline requires at least 1 completed round."
-            )
         if preloaded_races_df is not None:
             races_df = preloaded_races_df
             qualis_df = preloaded_qualis_df if preloaded_qualis_df is not None else pd.DataFrame()
+            sessions_by_round = preloaded_sessions_by_round
+            if preloaded_train_rounds is not None:
+                train_rounds = list(preloaded_train_rounds)
+            elif "Round" in races_df.columns:
+                train_rounds = sorted(
+                    pd.to_numeric(races_df["Round"], errors="coerce").dropna().astype(int).unique().tolist()
+                )
+            else:
+                train_rounds = [r for r in range(1, target_round)]
+            effective_target_round = (
+                int(preloaded_effective_target_round)
+                if preloaded_effective_target_round is not None
+                else (max(train_rounds) + 1 if train_rounds else target_round)
+            )
+            if not train_rounds:
+                raise ValueError(
+                    f"Cannot generate qualifying prediction for Round {target_round} ({track_name} {year}): "
+                    "No prior historical rounds exist to train qualifying models. "
+                    "The qualifying prediction pipeline requires at least 1 completed round."
+                )
         else:
-            races_df, qualis_df = self.data_loader.load_season_rounds(year, train_rounds)
-            qualis_df = qualis_df if qualis_df is not None else pd.DataFrame()
+            (
+                races_df,
+                qualis_df,
+                sessions_by_round,
+                train_rounds,
+                effective_target_round,
+                used_cross_season,
+            ) = load_cross_season_training_context(self.data_loader, year, target_round)
+            if used_cross_season:
+                logger.info(
+                    "Cross-season fallback active for qualifying %s Round %s: prepended %s rounds.",
+                    year,
+                    target_round,
+                    year - 1,
+                )
 
         if preloaded_train_features is not None:
             train_features = preloaded_train_features.copy()
+            if "Round" in train_features.columns:
+                train_features["Round"] = pd.to_numeric(train_features["Round"], errors="coerce")
+                train_features = train_features.dropna(subset=["Round"]).copy()
+                train_features["Round"] = train_features["Round"].astype(int)
+                train_features = train_features[train_features["Round"] < effective_target_round].copy()
+            if "Abbreviation" in train_features.columns:
+                train_features["Abbreviation"] = normalize_driver_series(train_features["Abbreviation"])
         else:
             sessions_by_round = (
-                preloaded_sessions_by_round
-                if preloaded_sessions_by_round is not None
+                sessions_by_round
+                if sessions_by_round is not None
                 else self.data_loader.load_all_practice_sessions(year, train_rounds)
             )
             train_features = self.feature_engineer.build_training_dataset(
@@ -178,17 +217,20 @@ class QualifyingPredictor:
         quali_target_map = {}
         if qualis_df is not None and not qualis_df.empty and "Round" in qualis_df.columns and "Abbreviation" in qualis_df.columns:
             q_norm = qualis_df.copy()
+            q_norm["Round"] = pd.to_numeric(q_norm["Round"], errors="coerce")
+            q_norm = q_norm.dropna(subset=["Round"]).copy()
             q_norm["Abbreviation"] = normalize_driver_series(q_norm["Abbreviation"])
             pos_col = "Position" if "Position" in q_norm.columns else "QualifyingPosition"
             if pos_col in q_norm.columns:
                 for _, row in q_norm.iterrows():
                     qp = pd.to_numeric(row.get(pos_col), errors="coerce")
-                    if pd.notna(qp):
+                    if pd.notna(qp) and np.isfinite(float(qp)) and float(qp) > 0:
                         quali_target_map[(int(row["Round"]), row["Abbreviation"])] = float(qp)
 
+        train_rounds_num = pd.to_numeric(train_features["Round"], errors="coerce")
         train_features["TargetQualifyingPosition"] = [
-            quali_target_map.get((int(r_val), drv), np.nan)
-            for r_val, drv in zip(train_features["Round"], train_features["Abbreviation"])
+            quali_target_map.get((int(r_val), drv), np.nan) if pd.notna(r_val) else np.nan
+            for r_val, drv in zip(train_rounds_num, train_features["Abbreviation"])
         ]
         train_features = train_features.dropna(subset=["TargetQualifyingPosition"]).copy()
         if train_features.empty:
@@ -207,7 +249,12 @@ class QualifyingPredictor:
         weekend_sessions = weekend_sessions or {}
 
         from apexgrid.data.roster_resolver import RosterResolver
-        expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round)
+        obs_dfs = list(weekend_sessions.values()) if weekend_sessions else []
+        if races_df is not None and not races_df.empty and "Round" in races_df.columns:
+            latest_r = pd.to_numeric(races_df["Round"], errors="coerce").max()
+            if pd.notna(latest_r):
+                obs_dfs.append(races_df[races_df["Round"] == latest_r])
+        expected_grid_size = RosterResolver.get_expected_grid_size(year, target_round, observed_dfs=obs_dfs)
         roster_resolver = RosterResolver(self.root_dir)
         roster_df = roster_resolver.resolve_roster(
             year=year,
@@ -230,10 +277,11 @@ class QualifyingPredictor:
             raise MissingSessionTelemetryError(year=year, round_num=target_round)
 
         dform, tform = build_season_form(
-            target_round, races_df, qualis_df, alpha=self.feature_engineer.ewma_alpha
+            effective_target_round, races_df, qualis_df, alpha=self.feature_engineer.ewma_alpha
         )
+        races_round_num = pd.to_numeric(races_df["Round"], errors="coerce") if "Round" in races_df.columns else pd.Series(dtype=float)
         tm_h2h = compute_rolling_teammate_h2h(
-            races_df[races_df["Round"] < target_round],
+            races_df[races_round_num < effective_target_round] if "Round" in races_df.columns else races_df,
             driver_teams_df,
         )
 

@@ -16,7 +16,9 @@ from apexgrid.utils.driver_mapping import (
     filter_competing_drivers,
     is_course_vehicle,
     normalize_driver_code,
+    register_drivers_from_df,
 )
+from apexgrid.utils.team_mapping import register_teams_from_df
 
 logger = logging.getLogger("apexgrid.roster_resolver")
 
@@ -37,15 +39,40 @@ class RosterResolver:
         self.root_dir = Path(root_dir) if root_dir else get_runtime_root()
 
     @staticmethod
-    def get_expected_grid_size(year: int, target_round: Optional[int] = None) -> int:
+    def get_expected_grid_size(
+        year: int,
+        target_round: Optional[int] = None,
+        observed_dfs: Optional[List[Optional[pd.DataFrame]]] = None,
+    ) -> int:
         """
-        Determines the regulation grid size for a given championship season.
+        Determines the grid size for a championship season.
+        Infers dynamically from observed entry lists / session DataFrames when available
+        (>= 10 competing drivers), falling back to regulation defaults:
         - 2026+: 22 cars (11 teams, including Cadillac)
         - 2017-2025: 20 cars (10 teams)
         - 2010-2012: 24 cars (12 teams)
         - 2013-2016: 22 cars (11 teams)
         - Earlier eras: 20 cars default
         """
+        if observed_dfs:
+            for df in observed_dfs:
+                if df is None or not isinstance(df, pd.DataFrame) or df.empty:
+                    continue
+                cleaned = filter_competing_drivers(df)
+                if cleaned.empty:
+                    continue
+                abbr_col = next(
+                    (c for c in ("Abbreviation", "Driver", "DriverId") if c in cleaned.columns),
+                    None,
+                )
+                count = (
+                    int(cleaned[abbr_col].dropna().astype(str).str.strip().nunique())
+                    if abbr_col
+                    else len(cleaned)
+                )
+                if count >= 10:
+                    return count
+
         if year >= 2026:
             return 22
         elif 2017 <= year <= 2025:
@@ -83,7 +110,14 @@ class RosterResolver:
           - Confidence ("verified", "high", "provisional", "fallback")
         """
         if expected_grid_size is None or expected_grid_size <= 0:
-            expected_grid_size = self.get_expected_grid_size(year, round_num)
+            obs_candidates: List[Optional[pd.DataFrame]] = [entry_list_df, starting_grid_df, quali_df]
+            if weekend_sessions:
+                obs_candidates.extend(weekend_sessions.values())
+            if season_races_df is not None and not season_races_df.empty and "Round" in season_races_df.columns:
+                latest_r = pd.to_numeric(season_races_df["Round"], errors="coerce").max()
+                if pd.notna(latest_r):
+                    obs_candidates.append(season_races_df[season_races_df["Round"] == latest_r])
+            expected_grid_size = self.get_expected_grid_size(year, round_num, observed_dfs=obs_candidates)
 
         stage_clean = str(stage).lower().strip()
         if stage_clean == "after_sprint":
@@ -214,6 +248,8 @@ class RosterResolver:
         clean_df = filter_competing_drivers(df.copy())
         if clean_df.empty:
             return pd.DataFrame()
+        register_drivers_from_df(clean_df)
+        register_teams_from_df(clean_df)
 
         abbr_col = "Abbreviation" if "Abbreviation" in clean_df.columns else (
             "Driver" if "Driver" in clean_df.columns else "DriverId"

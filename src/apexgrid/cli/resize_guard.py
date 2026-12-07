@@ -138,6 +138,8 @@ class ResizeMonitor:
             time_provider=time_provider,
         )
         self._stop_event = threading.Event()
+        self._render_lock = threading.Lock()
+        self._active = False
         self._thread: Optional[threading.Thread] = None
 
     @property
@@ -147,16 +149,21 @@ class ResizeMonitor:
 
     def _run_loop(self) -> None:
         while not self._stop_event.wait(self.watcher.poll_interval):
-            try:
-                self.watcher.poll_once()
-            except Exception:
-                # Never crash a background UI helper thread.
-                pass
+            with self._render_lock:
+                if not self._active or self._stop_event.is_set():
+                    return
+                try:
+                    self.watcher.poll_once()
+                except Exception:
+                    # Never crash a background UI helper thread.
+                    pass
 
     def __enter__(self) -> "ResizeMonitor":
         tty_ok = is_interactive_tty() if self.force_tty is None else bool(self.force_tty)
         if tty_ok and self.on_resize is not None:
             self._stop_event.clear()
+            with self._render_lock:
+                self._active = True
             self._thread = threading.Thread(
                 target=self._run_loop,
                 name="apexgrid-resize-monitor",
@@ -167,6 +174,8 @@ class ResizeMonitor:
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         self._stop_event.set()
+        with self._render_lock:
+            self._active = False
         if self._thread is not None:
-            self._thread.join(timeout=0.5)
+            self._thread.join(timeout=2.0)
             self._thread = None

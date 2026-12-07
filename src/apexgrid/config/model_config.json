@@ -67,10 +67,10 @@
   },
   "capabilities": {
     "race_pace_intelligence": true,
-    "tire_degradation_modeling": false,
-    "pit_strategy_simulator": false,
+    "tire_degradation_modeling": true,
+    "pit_strategy_simulator": true,
     "race_control_model": true,
-    "weather_aware_prediction": false
+    "weather_aware_prediction": true
   },
   "features": [
     "circuit_overtaking_ease",

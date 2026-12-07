@@ -133,8 +133,8 @@ class CalendarService:
 
     @staticmethod
     def _has_contiguous_rounds(events: List[CalendarEvent]) -> bool:
-        rounds = sorted(event.round_number for event in events)
-        return bool(rounds) and rounds == list(range(1, len(rounds) + 1))
+        rounds = [event.round_number for event in events]
+        return bool(rounds) and len(rounds) == len(set(rounds)) and all(r > 0 for r in rounds)
 
     def _write_schedule_cache(self, year: int, events: List[CalendarEvent]) -> None:
         write_json_cache(
@@ -433,15 +433,15 @@ class CalendarService:
             if key:
                 return key
 
-        # 5. Fuzzy match against tracks.json display_name and event_name_patterns
+        # 5. Word-boundary match against tracks.json display_name and event_name_patterns
         search_corpus = f"{event_name} {official_name} {location} {country}".lower()
         for k, info in tracks_cfg.items():
-            disp = str(info.get("display_name", "")).lower()
-            if disp and disp in search_corpus:
+            disp = str(info.get("display_name", "")).lower().strip()
+            if disp and re.search(rf"\b{re.escape(disp)}\b", search_corpus):
                 return k
             for pat in info.get("event_name_patterns", []):
-                pat_str = str(pat).lower()
-                if pat_str and pat_str in search_corpus:
+                pat_str = str(pat).lower().strip()
+                if pat_str and re.search(rf"\b{re.escape(pat_str)}\b", search_corpus):
                     return k
 
         return None

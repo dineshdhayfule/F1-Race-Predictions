@@ -34,7 +34,8 @@ def build_practice_features(
         DataFrame with practice timing, lap counts, rank, and percentage gaps.
     """
     session_dfs = session_dfs or {}
-    output = pd.DataFrame({"Abbreviation": list(drivers)})
+    norm_drivers = normalize_driver_series(pd.Series(list(drivers))).tolist() if drivers else []
+    output = pd.DataFrame({"Abbreviation": norm_drivers})
 
     for session in ("fp1", "fp2", "fp3"):
         df = session_dfs.get(session)
@@ -192,9 +193,9 @@ def build_qualifying_features(
     )
 
     pole = q["best_quali_lap"].min()
-    q1_pole = q["Q1_s"].min()
-    q2_pole = q["Q2_s"].min()
-    q3_pole = q["Q3_s"].min()
+    q1_pole = q.loc[q["Q1_s"] > 50.0, "Q1_s"].min()
+    q2_pole = q.loc[q["Q2_s"] > 50.0, "Q2_s"].min()
+    q3_pole = q.loc[q["Q3_s"] > 50.0, "Q3_s"].min()
 
     q["QualifyingPosition"] = q["Position"]
     n_drivers = len(drivers) if len(drivers) > 1 else 22

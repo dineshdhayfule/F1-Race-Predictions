@@ -21,6 +21,7 @@ try:
     from rich.box import DOUBLE_EDGE, HORIZONTALS, ROUNDED, SIMPLE, SIMPLE_HEAVY
     from rich.columns import Columns
     from rich.console import Console
+    from rich.markup import escape as rich_escape
     from rich.panel import Panel
     from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
     from rich.rule import Rule
@@ -273,7 +274,7 @@ def print_success(message: str) -> None:
     """Prints an operation success status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #00D084]✓ READY[/]  {message}")
+        console.print(f" [bold #00D084]✓ READY[/]  {rich_escape(str(message))}")
     else:
         print(f" {Colors.GREEN}[OK]{Colors.RESET} {message}")
 
@@ -282,7 +283,7 @@ def print_warning(message: str) -> None:
     """Prints an operation warning status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #FFB800]▲ WARN[/]   {message}")
+        console.print(f" [bold #FFB800]▲ WARN[/]   {rich_escape(str(message))}")
     else:
         print(f" {Colors.YELLOW}[WARN]{Colors.RESET} {message}")
 
@@ -291,7 +292,7 @@ def print_error(message: str) -> None:
     """Prints an operation error status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #E10600]✖ ERROR[/]  {message}")
+        console.print(f" [bold #E10600]✖ ERROR[/]  {rich_escape(str(message))}")
     else:
         print(f" {Colors.RED}[ERROR]{Colors.RESET} {message}")
 
@@ -300,7 +301,7 @@ def print_info(message: str) -> None:
     """Prints an informational status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #00B4D8]INFO[/]   {message}")
+        console.print(f" [bold #00B4D8]INFO[/]   {rich_escape(str(message))}")
     else:
         print(f" {Colors.BLUE}[INFO]{Colors.RESET} {message}")
 
@@ -742,13 +743,28 @@ def _normalize_team_key(team_name: Any) -> str:
     for alias, canon in _TEAM_ALIASES.items():
         if re.search(rf"\b{re.escape(alias)}\b", cleaned):
             return canon
-    return ""
+    return re.sub(r"[^a-z0-9]+", "_", stripped or cleaned).strip("_")
+
+
+_FALLBACK_TEAM_PALETTE: Tuple[Tuple[str, str], ...] = (
+    ("#00B4D8", "#0077B6"),
+    ("#9D4EDD", "#6A28A8"),
+    ("#00D26A", "#008A45"),
+    ("#FFCC00", "#B38F00"),
+    ("#FF6B6B", "#B34242"),
+    ("#8A8A93", "#4F4F56"),
+)
 
 
 def get_team_colors(team_name: Any) -> Optional[Tuple[str, str]]:
-    """Returns (primary_hex, secondary_hex) for a constructor, or None if unknown."""
+    """Returns (primary_hex, secondary_hex) for any constructor, with deterministic fallback."""
     key = _normalize_team_key(team_name)
-    return TEAM_COLORS.get(key)
+    if not key:
+        return None
+    if key in TEAM_COLORS:
+        return TEAM_COLORS[key]
+    idx = sum(ord(ch) for ch in key) % len(_FALLBACK_TEAM_PALETTE)
+    return _FALLBACK_TEAM_PALETTE[idx]
 
 
 def render_probability_bar(

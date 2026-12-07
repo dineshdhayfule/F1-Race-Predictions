@@ -65,6 +65,7 @@ class MonteCarloSimulator:
         n_simulations: Optional[int] | _UseConfiguredSimulationCount = _USE_CONFIGURED_SIMULATION_COUNT,
         pace_sigma: Optional[float] = None,
         team_residuals: Optional[Dict[str, np.ndarray]] = None,
+        seed: Optional[int] = None,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """
         Executes Monte Carlo simulations incorporating strategic, race control, and weather factors.
@@ -112,6 +113,9 @@ class MonteCarloSimulator:
             raise ValueError("n_simulations must be a positive integer.") from exc
         if num_sims <= 0 or not np.isfinite(requested_as_float) or num_sims != requested_as_float:
             raise ValueError("n_simulations must be greater than zero.")
+        max_simulations = int(self.config.get("simulation", {}).get("max_simulations", 250_000))
+        if num_sims > max_simulations:
+            raise ValueError(f"n_simulations ({num_sims}) exceeds configured max_simulations ({max_simulations}).")
 
         scores = np.asarray(deterministic_scores, dtype=float)
         if scores.ndim != 1 or len(scores) != len(target_df):
@@ -122,7 +126,7 @@ class MonteCarloSimulator:
         if not np.isfinite(scores).all():
             raise ValueError("deterministic_scores must contain only finite values.")
 
-        rng = np.random.default_rng(self.random_state)
+        rng = np.random.default_rng(self.random_state if seed is None else int(seed))
 
         # Calibrate sigma using MAD (robust standard deviation) if residuals available
         if pace_sigma is not None:
@@ -204,7 +208,7 @@ class MonteCarloSimulator:
             calibrated_sigma = max(calibrated_sigma * (n / 20.0), 1.2)
             logger.info(f"Scaled pace sigma for {n}-car field: {calibrated_sigma:.4f}")
 
-        global_sigma = calibrated_sigma
+        global_sigma = max(float(calibrated_sigma), 1.20)
         driver_sigmas = np.full(n, global_sigma, dtype=float)
         shrunk_team_sigmas: Dict[str, float] = {}
         if team_residuals and n > 0:
@@ -218,7 +222,8 @@ class MonteCarloSimulator:
                         team_sigma = float(median_abs_deviation(t_arr) * 1.4826)
                         n_t = len(t_arr)
                         w_team = n_t / (n_t + 10.0)
-                        shrunk = float(np.clip(w_team * team_sigma + (1.0 - w_team) * global_sigma, 1.20, 1.60 * global_sigma))
+                        upper_team = max(1.20, 1.60 * global_sigma)
+                        shrunk = float(np.clip(w_team * team_sigma + (1.0 - w_team) * global_sigma, 1.20, upper_team))
                         driver_sigmas[idx] = shrunk
                         shrunk_team_sigmas[team_name] = round(shrunk, 4)
         if shrunk_team_sigmas:
@@ -239,7 +244,8 @@ class MonteCarloSimulator:
                         mult = 1.0 + scale
                     else:
                         mult = 1.0 + 0.5 * scale
-                    driver_sigmas[idx] = float(np.clip(driver_sigmas[idx] * mult, 1.20, 1.5 * global_sigma))
+                    upper_tier = max(1.20, 1.5 * global_sigma)
+                    driver_sigmas[idx] = float(np.clip(driver_sigmas[idx] * mult, 1.20, upper_tier))
 
         # Vectorized batch simulation over (S, N)
         if n == 0:
@@ -276,11 +282,18 @@ class MonteCarloSimulator:
             # Extract rain probability
             rain_prob = float(active_df["rain_probability"].iloc[0]) if "rain_probability" in active_df.columns and pd.notna(active_df["rain_probability"].iloc[0]) else 0.15
 
-            # Vector of wet skill bonuses
-            wet_skill_bonuses = np.array(
-                [self.weather_model.driver_wet_bonuses.get(str(drv).upper(), 0.0) for drv in active_df["Abbreviation"]],
-                dtype=float,
-            )
+            # Vector of wet skill bonuses (data-driven column first, falling back to config map)
+            if "wet_skill_bonus" in active_df.columns:
+                wet_skill_bonuses = (
+                    pd.to_numeric(active_df["wet_skill_bonus"], errors="coerce")
+                    .fillna(0.0)
+                    .to_numpy(dtype=float)
+                )
+            else:
+                wet_skill_bonuses = np.array(
+                    [self.weather_model.driver_wet_bonuses.get(str(drv).upper(), 0.0) for drv in active_df["Abbreviation"]],
+                    dtype=float,
+                )
 
             # Vector of strategy time loss deltas (damped & capped finishing-position score deficit)
             strat_time_loss = np.zeros(n, dtype=float)
@@ -300,7 +313,7 @@ class MonteCarloSimulator:
             sigma_mat = np.where(is_wet, driver_sigmas[None, :] * 1.35, driver_sigmas[None, :])
             if per_driver_probs is not None:
                 base_dnf = per_driver_probs[None, :]
-                wet_dnf = np.clip(base_dnf + 0.05, 0.0, 0.35)
+                wet_dnf = np.maximum(base_dnf, np.clip(base_dnf + 0.05, 0.0, 0.35))
             else:
                 base_dnf = np.full((1, n), dnf_prob, dtype=float)
                 wet_dnf = np.clip(base_dnf + 0.05, 0.0, 0.35)

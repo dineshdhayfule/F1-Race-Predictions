@@ -56,9 +56,13 @@ class SeasonDiscovery:
     def get_season_dir(self, year: int) -> Optional[Path]:
         """Returns the existing raw or processed directory for a season, or None."""
         raw_p = self.raw_season_dir / str(year)
+        proc_p = self.proc_season_dir / str(year)
+        if raw_p.exists() and raw_p.is_dir() and any(raw_p.glob("*.csv")):
+            return raw_p
+        if proc_p.exists() and proc_p.is_dir() and any(proc_p.glob("*.csv")):
+            return proc_p
         if raw_p.exists() and raw_p.is_dir():
             return raw_p
-        proc_p = self.proc_season_dir / str(year)
         if proc_p.exists() and proc_p.is_dir():
             return proc_p
         return None

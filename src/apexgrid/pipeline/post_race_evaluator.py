@@ -36,7 +36,10 @@ class PostRaceEvaluator:
         status_col = "Status" if "Status" in act.columns else "RaceStatus"
 
         act["NumericFinish"] = pd.to_numeric(act[pos_col], errors="coerce")
-        act["RawStatus"] = act[status_col].astype(str).str.strip() if status_col in act.columns else ""
+        if status_col in act.columns:
+            act["RawStatus"] = act[status_col].astype(str).str.strip()
+        else:
+            act["RawStatus"] = np.where(act["NumericFinish"].notna(), "Finished", "")
 
         merged = pd.merge(
             sim_results,
@@ -124,7 +127,11 @@ class PostRaceEvaluator:
             dnf_brier_score = float(np.mean((p_pred_dnf - y_actual_dnf) ** 2))
             dnf_accuracy = float(np.mean((p_pred_dnf >= 0.5) == y_actual_dnf))
 
-        retiring_top_predicted = retirements[retirements["PredictedPosition"] <= 3]["Abbreviation"].tolist()
+        if "PredictedPosition" in retirements.columns:
+            ret_pred_pos = pd.to_numeric(retirements["PredictedPosition"], errors="coerce")
+            retiring_top_predicted = retirements.loc[ret_pred_pos <= 3, "Abbreviation"].tolist()
+        else:
+            retiring_top_predicted = []
 
         return {
             "mae_expected": mae_exp,

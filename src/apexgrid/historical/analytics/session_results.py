@@ -8,7 +8,7 @@ sprint classifications, and practice session timings across Formula 1 history (1
 import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
@@ -72,6 +72,14 @@ def _format_lap_str(val: Any) -> Optional[str]:
     return s
 
 
+def _validate_season_round(season: int, round_num: int) -> Tuple[int, int]:
+    if isinstance(season, bool) or not isinstance(season, int) or season < 1950 or season > 2100:
+        raise ValueError(f"Invalid season: {season!r}")
+    if isinstance(round_num, bool) or not isinstance(round_num, int) or round_num < 1 or round_num > 100:
+        raise ValueError(f"Invalid round_num: {round_num!r}")
+    return season, round_num
+
+
 class SessionResultsService:
     """Service for retrieving official session finishing classifications and telemetry."""
 
@@ -94,6 +102,7 @@ class SessionResultsService:
         Sprint weekends exist strictly from 2021 onwards.
         Checks local season ground truth files first, then DataLoader, then API.
         """
+        season, round_num = _validate_season_round(season, round_num)
         if season < 2021:
             return False
 
@@ -143,6 +152,7 @@ class SessionResultsService:
         Retrieves official Grand Prix race finishing classification.
         Falls back to local season CSV files if provider API returns empty.
         """
+        season, round_num = _validate_season_round(season, round_num)
         results = self.classification_service.get_race_classification(season, round_num)
         if results:
             return results
@@ -162,6 +172,7 @@ class SessionResultsService:
         Retrieves official qualifying results.
         Falls back to local season CSV files if provider API returns empty.
         """
+        season, round_num = _validate_season_round(season, round_num)
         results = self.qualifying_service.get_round_qualifying(season, round_num)
         if results:
             return results
@@ -262,6 +273,7 @@ class SessionResultsService:
         Retrieves local sprint qualifying (SQ / Shootout) classifications.
         The provider API does not expose a supported sprint-qualifying endpoint.
         """
+        season, round_num = _validate_season_round(season, round_num)
         if season < 2021:
             return []
 
@@ -295,7 +307,10 @@ class SessionResultsService:
         Retrieves practice session classification for modern seasons (2018–2026).
         Returns list of driver lap classifications (fastest lap, lap count, delta).
         """
+        season, round_num = _validate_season_round(season, round_num)
         stype = str(session_type).lower().strip()
+        if stype not in {"fp1", "fp2", "fp3"}:
+            raise ValueError(f"Invalid practice session_type: {session_type!r}")
         if season < 2018:
             return []
 

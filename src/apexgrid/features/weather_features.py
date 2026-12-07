@@ -83,10 +83,52 @@ class WeatherModel:
             self.config = {}
 
         self.wet_cfg = self.config.get("wet_weather", {})
-        self.driver_wet_bonuses = self.wet_cfg.get("driver_wet_skill_bonuses", {
-            "VER": -0.65, "HAM": -0.55, "NOR": -0.45, "ALO": -0.40,
-            "LEC": -0.30, "RUS": -0.30, "PIA": -0.25, "SAI": -0.20,
-        })
+        self.driver_wet_bonuses: Dict[str, float] = dict(
+            self.wet_cfg.get("driver_wet_skill_bonuses", {})
+        )
+
+    @staticmethod
+    def compute_driver_wet_bonuses(
+        races_df: Optional[pd.DataFrame],
+        shrinkage_k: float = 3.0,
+    ) -> Dict[str, float]:
+        """
+        Computes empirical wet-weather pace bonuses from historical race results.
+        Negative values represent faster/better wet performance (positions gained vs. dry).
+        """
+        if races_df is None or races_df.empty or "Abbreviation" not in races_df.columns:
+            return {}
+
+        df = races_df.copy()
+        wet_col = next(
+            (c for c in ("rain_detected", "IsWet", "wet_conditions_indicator", "rain_fraction", "Rainfall") if c in df.columns),
+            None,
+        )
+        pos_col = next((c for c in ("Position", "FinishPosition", "ClassifiedPosition") if c in df.columns), None)
+        grid_col = next((c for c in ("GridPosition", "ActualStartingGrid", "QualifyingPosition") if c in df.columns), None)
+        if not wet_col or not pos_col or not grid_col:
+            return {}
+
+        df["_pos"] = pd.to_numeric(df[pos_col], errors="coerce")
+        df["_grid"] = pd.to_numeric(df[grid_col], errors="coerce")
+        df["_wet"] = pd.to_numeric(df[wet_col], errors="coerce").fillna(0.0) > 0.25
+        df = df.dropna(subset=["_pos", "_grid"]).copy()
+        if df.empty or not df["_wet"].any():
+            return {}
+
+        df["_delta"] = df["_pos"] - df["_grid"]
+        bonuses: Dict[str, float] = {}
+        for abbr, grp in df.groupby(df["Abbreviation"].astype(str).str.strip().str.upper()):
+            wet_grp = grp[grp["_wet"]]
+            if wet_grp.empty:
+                continue
+            dry_grp = grp[~grp["_wet"]]
+            wet_mean = float(wet_grp["_delta"].mean())
+            baseline = float(dry_grp["_delta"].mean()) if not dry_grp.empty else 0.0
+            n_wet = float(len(wet_grp))
+            shrunk = (wet_mean - baseline) * 0.15 * (n_wet / (n_wet + shrinkage_k))
+            bonuses[abbr] = round(float(np.clip(shrunk, -0.80, 0.40)), 3)
+        return bonuses
 
     def get_circuit_climate_default(self, circuit_key: Optional[str] = None) -> Dict[str, float]:
         """Provides default seasonal climate metrics for a circuit if live weather is unobserved."""
@@ -137,6 +179,7 @@ class WeatherModel:
         circuit_key: Optional[str] = None,
         observed_weather_list: Optional[List[pd.DataFrame]] = None,
         stage: str = "after_qualifying",
+        season_races_df: Optional[pd.DataFrame] = None,
     ) -> pd.DataFrame:
         """
         Builds driver-level weather features respecting prediction stage boundaries.
@@ -183,9 +226,12 @@ class WeatherModel:
                 confidence = 0.85
 
         wet_indicator = 1.0 if rain_prob >= 0.50 else (0.5 if rain_prob >= 0.25 else 0.0)
+        empirical_bonuses = self.compute_driver_wet_bonuses(season_races_df)
 
         rows = []
         for drv in drivers:
+            drv_key = str(drv).strip().upper()
+            wet_bonus = empirical_bonuses.get(drv_key, self.driver_wet_bonuses.get(drv_key, 0.0))
             rows.append({
                 "Abbreviation": drv,
                 "air_temperature": round(air_temp, 1),
@@ -195,6 +241,7 @@ class WeatherModel:
                 "rain_probability": round(rain_prob, 2),
                 "wet_conditions_indicator": wet_indicator,
                 "weather_confidence": round(confidence, 2),
+                "wet_skill_bonus": float(wet_bonus),
             })
 
         return pd.DataFrame(rows)
@@ -206,6 +253,7 @@ def build_weather_features(
     session_weather_list: Optional[List[pd.DataFrame]] = None,
     stage: str = "after_qualifying",
     root_dir: Optional[Path] = None,
+    season_races_df: Optional[pd.DataFrame] = None,
 ) -> pd.DataFrame:
     """Unified entry point for weather feature extraction."""
     model = WeatherModel(root_dir=root_dir)
@@ -214,5 +262,6 @@ def build_weather_features(
         circuit_key=circuit_key,
         observed_weather_list=session_weather_list,
         stage=stage,
+        season_races_df=season_races_df,
     )
 

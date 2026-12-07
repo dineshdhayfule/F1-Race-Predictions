@@ -14,11 +14,12 @@ Enforces:
 import http.client
 import json
 import math
+import re
 import time
 import urllib.error
 import urllib.request
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 from apexgrid.historical.in_memory_cache import InMemoryTTLCache
 from apexgrid.historical.rate_limiter import RateLimiter
@@ -57,6 +58,9 @@ class HistoricalAPIClient:
         timeout_seconds: float = 10.0,
         max_retries: int = 3,
     ):
+        parsed = urlparse(base_url)
+        if parsed.scheme not in ("https", "http") or not parsed.netloc:
+            raise ValueError(f"Invalid base_url: {base_url!r}")
         self.base_url = base_url.rstrip("/")
         self.user_agent = user_agent
         self.cache = cache if cache is not None else _SHARED_CACHE
@@ -72,6 +76,8 @@ class HistoricalAPIClient:
     def _build_url(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> str:
         """Constructs full URL with normalized query parameters."""
         endpoint = endpoint.strip("/")
+        if not endpoint or ".." in endpoint.split("/") or not re.fullmatch(r"[A-Za-z0-9_./-]+", endpoint):
+            raise ValueError(f"Invalid API endpoint: {endpoint!r}")
         if not endpoint.endswith(".json"):
             endpoint = f"{endpoint}.json"
 
@@ -128,10 +134,17 @@ class HistoricalAPIClient:
             # Respect Jolpica rate limiter
             self.rate_limiter.wait_for_slot()
 
+            parsed_url = urlparse(url)
+            if parsed_url.scheme not in ("https", "http"):
+                raise HistoricalAPIError(f"Blocked non-HTTP(S) URL scheme: {parsed_url.scheme!r}")
+
             req = urllib.request.Request(url, headers=headers)
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout) as response:
-                    raw_bytes = response.read()
+                    max_bytes = 20 * 1024 * 1024
+                    raw_bytes = response.read(max_bytes + 1)
+                    if len(raw_bytes) > max_bytes:
+                        raise HistoricalAPIError(f"Response from {url} exceeded {max_bytes} byte limit.")
                     data = json.loads(raw_bytes.decode("utf-8"))
                     if not isinstance(data, dict):
                         raise HistoricalAPIError(f"Expected a JSON object from {url}, received {type(data).__name__}.")
@@ -215,10 +228,15 @@ class HistoricalAPIClient:
 
         all_items: List[Dict[str, Any]] = []
         offset = 0
+        pages_fetched = 0
+        max_pages = 500
         req_params = dict(params or {})
         req_params["limit"] = page_size
 
         while True:
+            pages_fetched += 1
+            if pages_fetched > max_pages:
+                raise HistoricalAPIError(f"Pagination exceeded max_pages ({max_pages}) for {endpoint}.")
             req_params["offset"] = offset
             response = self.get_json(
                 endpoint,

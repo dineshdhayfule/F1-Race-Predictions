@@ -227,8 +227,8 @@ class SeasonAnalyticsService:
                             dns=driver_dns.get(d_id, 0),
                         )
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to fetch official driver standings for %s; falling back to race aggregation: %s", year, exc)
 
         # Fallback to computing from classified race results if standings endpoint was empty
         if not full_drivers_standings and driver_points:
@@ -301,8 +301,8 @@ class SeasonAnalyticsService:
                             podiums=constructor_podiums.get(c_name, 0),
                         )
                     )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Failed to fetch official constructor standings for %s; falling back to race aggregation: %s", year, exc)
 
         if not full_constructors_standings and constructor_points:
             sorted_constructors = sorted(constructor_points.items(), key=lambda x: (x[1], constructor_wins[x[0]]), reverse=True)

@@ -4,6 +4,7 @@ Enforces information cutoffs based on prediction stage.
 """
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
 
@@ -176,9 +177,44 @@ class DataLoader:
 
     def get_track_info(self, track_id: str) -> Dict:
         track_key = self._normalize_track_id(track_id, root_dir=self.root_dir)
-        if track_key not in self.tracks_config:
-            raise KeyError(f"Track '{track_id}' not found in tracks.json. Available: {list(self.tracks_config.keys())}")
-        return self.tracks_config[track_key]
+        if track_key in self.tracks_config:
+            return self.tracks_config[track_key]
+
+        from apexgrid.features.track_profile_resolver import TrackProfileResolver
+
+        profile = TrackProfileResolver.get_profile(track_id, root_dir=self.root_dir)
+        display_name = profile.display_name
+        circuit_name = profile.display_name
+        country = ""
+        try:
+            from apexgrid.data.calendar_service import CalendarService
+            from apexgrid.utils.season_utils import get_active_season
+
+            event = CalendarService(root_dir=self.root_dir).get_event_by_circuit(
+                get_active_season(), track_key or track_id
+            )
+            if event is not None:
+                display_name = event.event_name or display_name
+                circuit_name = event.circuit_name or circuit_name
+                country = event.country or ""
+        except Exception:
+            pass
+
+        return {
+            "display_name": display_name,
+            "circuit_name": circuit_name,
+            "country": country,
+            "circuit_type": profile.circuit_type,
+            "track_length_km": profile.track_length_km,
+            "laps": profile.laps,
+            "turns": profile.turns,
+            "overtaking_ease": profile.overtaking_ease,
+            "straightness": 0.50,
+            "speed_bias": 0.50,
+            "historical_data_available": True,
+            "historical_years": [],
+            "is_synthetic": profile.is_synthetic,
+        }
 
     @staticmethod
     def _normalize_track_id(
@@ -189,7 +225,10 @@ class DataLoader:
 
         raw_track = str(track_id or "").strip()
         normalized = raw_track.lower().replace("-", "_").replace(" ", "_")
-        return resolve_circuit_key(raw_track, fallback=normalized, root_dir=root_dir) or normalized
+        resolved = resolve_circuit_key(raw_track, fallback=normalized, root_dir=root_dir) or normalized
+        if not resolved or not re.fullmatch(r"[a-z0-9_-]+", resolved):
+            raise ValueError(f"Invalid track_id: {track_id!r}")
+        return resolved
 
     def get_supported_seasons(self, workflow: str = "prediction") -> list:
         """
@@ -319,7 +358,13 @@ class DataLoader:
             return pd.DataFrame(), pd.DataFrame()
 
         # Find all round race/qualifying files (strictly excluding sprint races)
-        race_files = sorted(season_dir.glob(f"{year}_round_*_race.csv"))
+        def _round_sort_key(p: Path) -> int:
+            parts = p.stem.split("_")
+            if len(parts) >= 3 and parts[2].isascii() and parts[2].isdigit():
+                return int(parts[2])
+            return 10**9
+
+        race_files = sorted(season_dir.glob(f"{year}_round_*_race.csv"), key=_round_sort_key)
         for rf in race_files:
             name = rf.stem
             # Strict DEF-02 protection: exclude sprint race files from grand prix race loading
@@ -451,7 +496,7 @@ class DataLoader:
             for base_dir in candidate_dirs:
                 for fname in filenames:
                     cand = base_dir / fname
-                    if cand.exists():
+                    if cand.is_file() and cand.stat().st_size > 0:
                         return cand
             return None
 

@@ -3,9 +3,12 @@ Driver normalization and identification mapping.
 Maintains canonical 3-letter abbreviation, number, and full name mappings.
 """
 
+import threading
 from typing import Optional
 
 import pandas as pd
+
+_CATALOG_LOCK = threading.RLock()
 
 # Active-era and historical driver catalog (numbers are active-era defaults and may collide across eras)
 DRIVER_CATALOG = {
@@ -195,7 +198,69 @@ def normalize_driver(df):
 
     out["Abbreviation"] = resolved_abbr.map(_map_identifier)
     out = filter_competing_drivers(out)
+    register_drivers_from_df(out)
     return out
+
+
+def register_drivers_from_df(df: Optional[pd.DataFrame]) -> int:
+    """
+    Dynamically registers unseen drivers from a FastF1/OpenF1 session or entry DataFrame
+    into the runtime driver catalog and name lookup maps without requiring manual edits.
+    """
+    if df is None or df.empty:
+        return 0
+
+    added = 0
+    abbr_col = "Abbreviation" if "Abbreviation" in df.columns else ("Driver" if "Driver" in df.columns else None)
+    if not abbr_col:
+        return 0
+
+    name_col = "FullName" if "FullName" in df.columns else ("BroadcastName" if "BroadcastName" in df.columns else None)
+    team_col = "TeamName" if "TeamName" in df.columns else ("Team" if "Team" in df.columns else None)
+    num_col = "DriverNumber" if "DriverNumber" in df.columns else ("Number" if "Number" in df.columns else None)
+
+    with _CATALOG_LOCK:
+        for _, row in df.iterrows():
+            raw_code = row.get(abbr_col)
+            if pd.isna(raw_code):
+                continue
+            code = str(raw_code).strip().upper()
+            if not code or code in {"NAN", "NONE", "NULL"} or is_course_vehicle(code):
+                continue
+
+            full_name = str(row.get(name_col, "")).strip() if name_col and pd.notna(row.get(name_col)) else ""
+            team_name = str(row.get(team_col, "")).strip() if team_col and pd.notna(row.get(team_col)) else ""
+            if team_name.lower() in {"nan", "none", "null", ""}:
+                team_name = "Unknown"
+            num_val = row.get(num_col) if num_col else None
+            try:
+                number = int(float(num_val)) if num_val is not None and pd.notna(num_val) else None
+            except (ValueError, TypeError):
+                number = None
+
+            if code not in DRIVER_CATALOG:
+                DRIVER_CATALOG[code] = {
+                    "full_name": full_name or code,
+                    "number": number,
+                    "default_team": team_name,
+                }
+                added += 1
+            elif team_name != "Unknown" and DRIVER_CATALOG[code].get("default_team") in {None, "", "Unknown"}:
+                DRIVER_CATALOG[code]["default_team"] = team_name
+
+            EXACT_NAME_TO_CODE.setdefault(code, code)
+            NAME_TO_CODE.setdefault(code, code)
+            if full_name and full_name.upper() not in {"NAN", "NONE", "NONE NONE"}:
+                upper_full = full_name.upper()
+                EXACT_NAME_TO_CODE.setdefault(upper_full, code)
+                NAME_TO_CODE.setdefault(upper_full, code)
+                parts = upper_full.split()
+                if len(parts) >= 2:
+                    surname = parts[-1]
+                    if surname in SURNAME_TO_CODE and SURNAME_TO_CODE[surname] != code:
+                        SURNAME_TO_CODE.pop(surname, None)
+
+    return added
 
 
 def normalize_driver_code(val: str) -> str:

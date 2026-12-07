@@ -152,7 +152,12 @@ class ModelEvaluator:
             if pd.notna(mean_val):
                 empirical_dnf_rate = float(mean_val)
 
-        rounds = sorted([int(r) for r in training_df["Round"].dropna().unique()]) if (training_df is not None and not training_df.empty and "Round" in training_df.columns) else []
+        if training_df is not None and not training_df.empty and "Round" in training_df.columns:
+            training_df = training_df.copy()
+            training_df["Round"] = pd.to_numeric(training_df["Round"], errors="coerce")
+            rounds = sorted([int(r) for r in training_df["Round"].dropna().unique()])
+        else:
+            rounds = []
 
         if not rounds:
             return {
@@ -437,8 +442,10 @@ class ModelEvaluator:
                 test = apply_stage_feature_mask(test, stage)
 
             imputer = create_feature_imputer(strategy="median")
-            X_train = imputer.fit_transform(train[self.feature_cols])
-            X_test = imputer.transform(test[self.feature_cols])
+            X_train_df = train[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_test_df = test[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_train = imputer.fit_transform(X_train_df)
+            X_test = imputer.transform(X_test_df)
 
             y_train = train["ActualFinish"].values
             y_test = test["ActualFinish"].values
@@ -729,7 +736,7 @@ class ModelEvaluator:
                 "mae": round(mae, 4),
                 "medae": round(medae, 4),
                 "rmse": round(rmse, 4),
-                "spearman": round(spearman_corr, 4),
+                "spearman": round(spearman_corr, 4) if np.isfinite(spearman_corr) else None,
                 "pairwise_accuracy": round(pairwise_acc, 4) if np.isfinite(pairwise_acc) else None,
             })
 
@@ -749,7 +756,7 @@ class ModelEvaluator:
             "mae": round(ridge_mae, 4),
             "medae": round(ridge_medae, 4),
             "rmse": round(ridge_rmse, 4),
-            "spearman": round(ridge_spearman, 4),
+            "spearman": round(ridge_spearman, 4) if np.isfinite(ridge_spearman) else None,
             "pairwise_accuracy": round(ridge_pairwise, 4) if np.isfinite(ridge_pairwise) else None,
         })
 
@@ -768,7 +775,7 @@ class ModelEvaluator:
             "mae": round(multi_mae, 4),
             "medae": round(multi_medae, 4),
             "rmse": round(multi_rmse, 4),
-            "spearman": round(multi_spearman, 4),
+            "spearman": round(multi_spearman, 4) if np.isfinite(multi_spearman) else None,
             "pairwise_accuracy": round(multi_pairwise, 4) if np.isfinite(multi_pairwise) else None,
         })
 
@@ -964,7 +971,7 @@ class ModelEvaluator:
                     "delta_mae": round(mae - pure_ml_mae, 4),
                     "medae": round(medae, 4),
                     "rmse": round(rmse, 4),
-                    "spearman": round(spearman_corr, 4),
+                    "spearman": round(spearman_corr, 4) if np.isfinite(spearman_corr) else None,
                 })
 
             sweep_results[m_name] = model_evals
@@ -1081,10 +1088,13 @@ class ModelEvaluator:
                 test = apply_stage_feature_mask(test, stage)
 
             imputer = create_feature_imputer(strategy="median")
-            X_train = imputer.fit_transform(train[self.feature_cols])
-            X_test = imputer.transform(test[self.feature_cols])
+            X_train_df = train[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_test_df = test[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_train = imputer.fit_transform(X_train_df)
+            X_test = imputer.transform(X_test_df)
             y_train = train["ActualFinish"].values
             y_test = test["ActualFinish"].values
+            cal_sample_weights = compute_race_sample_weights(train)
 
             rf_cfg = self.model_cfg.get("random_forest", {})
             rf = RandomForestRegressor(
@@ -1094,7 +1104,7 @@ class ModelEvaluator:
                 random_state=self.random_state,
                 n_jobs=int(rf_cfg.get("n_jobs", -1)),
             )
-            rf.fit(X_train, y_train)
+            rf.fit(X_train, y_train, sample_weight=cal_sample_weights)
 
             xgb_cfg = self.model_cfg.get("xgboost", {})
             if bool(xgb_cfg.get("use_ranker", False)) and "Round" in train.columns:
@@ -1137,7 +1147,7 @@ class ModelEvaluator:
                     random_state=self.random_state,
                     objective="reg:squarederror",
                 )
-                model_xgb.fit(X_train, y_train)
+                model_xgb.fit(X_train, y_train, sample_weight=cal_sample_weights)
                 xgb_pred_cal = model_xgb.predict(X_test)
 
             ridge_cfg = self.model_cfg.get("ridge", {})
@@ -1146,7 +1156,7 @@ class ModelEvaluator:
                 ("scaler", StandardScaler()),
                 ("ridge", Ridge(alpha=float(ridge_cfg.get("alpha", 100.0)), random_state=ridge_random_state)),
             ])
-            ridge_pipe.fit(X_train, y_train)
+            ridge_pipe.fit(X_train, y_train, ridge__sample_weight=cal_sample_weights)
 
             p_rf, p_xgb, p_ridge = resolve_stage_ensemble_weights(self.config, stage=stage)
             max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
@@ -1163,12 +1173,15 @@ class ModelEvaluator:
             if "Abbreviation" not in target_sim_df.columns:
                 target_sim_df["Abbreviation"] = [f"D{i}" for i in range(len(target_sim_df))]
             target_sim_df["__actual_finish"] = y_test
+            c_key, _ = self._resolve_circuit_info(test, r)
 
             sim_df, _ = simulator.simulate(
                 target_sim_df,
                 preds,
                 residuals=res_arr,
+                circuit_key=c_key,
                 n_simulations=n_simulations,
+                seed=self.random_state + int(r),
             )
             merged = pd.merge(
                 sim_df,
@@ -1177,33 +1190,52 @@ class ModelEvaluator:
                 how="inner",
             )
             y_act = merged["__actual_finish"].to_numpy(dtype=float)
-            win_b = float(np.mean((merged["WinProbability"].to_numpy() / 100.0 - (y_act == 1).astype(float)) ** 2))
-            top3_b = float(np.mean((merged["Top3Probability"].to_numpy() / 100.0 - (y_act <= 3).astype(float)) ** 2))
-            pts_b = float(np.mean((merged["PointsProbability"].to_numpy() / 100.0 - (y_act <= 10).astype(float)) ** 2))
+            finite_act = np.isfinite(y_act)
+            if finite_act.any():
+                y_act_f = y_act[finite_act]
+                win_b = float(np.mean((merged.loc[finite_act, "WinProbability"].to_numpy() / 100.0 - (y_act_f == 1).astype(float)) ** 2))
+                top3_b = float(np.mean((merged.loc[finite_act, "Top3Probability"].to_numpy() / 100.0 - (y_act_f <= 3).astype(float)) ** 2))
+                pts_b = float(np.mean((merged.loc[finite_act, "PointsProbability"].to_numpy() / 100.0 - (y_act_f <= 10).astype(float)) ** 2))
+            else:
+                win_b = top3_b = pts_b = float("nan")
 
-            # Align simulated rank columns to target_sim_df row order for exact RPS
+            # Align simulated rank columns to active target_sim_df rows for exact RPS
             sim_finishes = getattr(simulator, "last_sim_finishes", None)
+            if "StartingGridStatus" in target_sim_df.columns:
+                active_mask = ~target_sim_df["StartingGridStatus"].astype(str).str.upper().isin({"DNS", "DSQ"})
+            else:
+                active_mask = pd.Series(True, index=target_sim_df.index)
+            y_test_active = y_test[active_mask.to_numpy()]
             rps = (
-                self.compute_ranked_probability_score(sim_finishes, y_test, n_positions=len(y_test))
-                if sim_finishes is not None and sim_finishes.shape[1] == len(y_test)
+                self.compute_ranked_probability_score(sim_finishes, y_test_active, n_positions=len(y_test_active))
+                if sim_finishes is not None and len(y_test_active) > 0 and sim_finishes.shape[1] == len(y_test_active)
                 else float("nan")
             )
 
-            win_briers.append(win_b)
-            top3_briers.append(top3_b)
-            points_briers.append(pts_b)
+            if np.isfinite(win_b):
+                win_briers.append(win_b)
+            if np.isfinite(top3_b):
+                top3_briers.append(top3_b)
+            if np.isfinite(pts_b):
+                points_briers.append(pts_b)
             if np.isfinite(rps):
                 rps_scores.append(rps)
 
             fold_summaries.append({
                 "round": r,
-                "win_brier_score": round(win_b, 4),
-                "top3_brier_score": round(top3_b, 4),
-                "points_brier_score": round(pts_b, 4),
+                "win_brier_score": round(win_b, 4) if np.isfinite(win_b) else None,
+                "top3_brier_score": round(top3_b, 4) if np.isfinite(top3_b) else None,
+                "points_brier_score": round(pts_b, 4) if np.isfinite(pts_b) else None,
                 "ranked_probability_score": round(rps, 4) if np.isfinite(rps) else None,
             })
 
-            prior_residuals.extend((y_test - preds)[np.isfinite(y_test)].tolist())
+            if "PaceEligible" in test.columns:
+                pace_mask = pd.to_numeric(test["PaceEligible"], errors="coerce").fillna(0).to_numpy() == 1
+            elif "DNFTarget" in test.columns:
+                pace_mask = pd.to_numeric(test["DNFTarget"], errors="coerce").fillna(0).to_numpy() == 0
+            else:
+                pace_mask = np.ones(len(y_test), dtype=bool)
+            prior_residuals.extend((y_test - preds)[np.isfinite(y_test) & pace_mask].tolist())
 
         if not fold_summaries:
             return {

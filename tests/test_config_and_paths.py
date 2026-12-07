@@ -12,8 +12,8 @@ from apexgrid.features.track_profile_resolver import (
     TrackProfileResolver,
     resolve_circuit_prior,
 )
-from apexgrid.utils.circuit_mapping import resolve_circuit_key, resolve_ergast_circuit_id
 from apexgrid.utils import paths as paths_mod
+from apexgrid.utils.circuit_mapping import resolve_circuit_key, resolve_ergast_circuit_id
 from apexgrid.utils.paths import (
     enable_fastf1_cache,
     get_cache_dir,

@@ -5,16 +5,20 @@ Fast, modern, app-like terminal interface powered by Typer and Rich.
 Tagline: Predicting the Race Beyond the Grid.
 """
 
+import math
 import sys
 import traceback
 from pathlib import Path
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
-import pandas as pd
 import typer
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.panel import Panel
 from rich.table import Table
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 # Root Directory Anchoring — canonical project root (dev) or ~/.apexgrid (pip)
 _PACKAGE_PARENT = Path(__file__).resolve().parents[2]
@@ -55,9 +59,9 @@ app.add_typer(history_app, name="history")
 
 def print_error(message: str, exc: Optional[Exception] = None, debug: bool = False) -> None:
     """Displays formatted motorsport error alert."""
-    console.print(f"[bold {APEX_RED}]Error:[/] [white]{message}[/]")
+    console.print(f"[bold {APEX_RED}]Error:[/] [white]{rich_escape(str(message))}[/]")
     if debug and exc is not None:
-        console.print(f"\n[dim]{traceback.format_exc()}[/dim]")
+        console.print(f"\n[dim]{rich_escape(traceback.format_exc())}[/dim]")
 
 
 def render_probability_bar(
@@ -68,7 +72,7 @@ def render_probability_bar(
     podium_pct: Optional[float] = None,
 ) -> str:
     """Renders visual horizontal probability bar with sub-block precision."""
-    if pd.isna(prob_pct):
+    if prob_pct is None or (isinstance(prob_pct, float) and math.isnan(prob_pct)):
         return "N/A"
     from apexgrid.cli.terminal_ui import render_probability_bar as _render_ui_bar
     return _render_ui_bar(
@@ -160,6 +164,8 @@ def cmd_predict_quali(
     table.add_column("Top 3 %", justify="right")
     table.add_column("Top 5 %", justify="right")
     table.add_column("Range", justify="center")
+
+    import pandas as pd
 
     for _, row in df.iterrows():
         raw_pos = row.get("PredictedPosition")
@@ -278,6 +284,8 @@ def cmd_predict(
         except Exception as e:
             print_error(f"Prediction pipeline halted: {e}", exc=e, debug=debug)
             raise typer.Exit(code=1)
+
+    import pandas as pd
 
     df: pd.DataFrame = results["predictions"]
     track_name = results["track_name"].upper()
@@ -770,16 +778,13 @@ def cmd_clean(
 
     req_phrase = plan.get("required_confirmation_phrase")
     entered_phrase = None
-    if not force:
-        if req_phrase:
-            entered_phrase = typer.prompt(f"Type '{req_phrase}' to confirm permanent deletion")
-        else:
-            confirm = typer.confirm(f"Are you sure you want to permanently delete these {plan['file_count']} files?")
-            if not confirm:
-                console.print("[yellow]Operation cancelled by user. No files were deleted.[/yellow]\n")
-                return
-    else:
-        entered_phrase = req_phrase
+    if req_phrase:
+        entered_phrase = typer.prompt(f"Type '{req_phrase}' to confirm permanent deletion")
+    elif not force:
+        confirm = typer.confirm(f"Are you sure you want to permanently delete these {plan['file_count']} files?")
+        if not confirm:
+            console.print("[yellow]Operation cancelled by user. No files were deleted.[/yellow]\n")
+            return
 
     res = dm.execute_deletion_plan(plan, confirmed=True, confirmation_phrase=entered_phrase)
     if res.get("status") != "COMPLETED":

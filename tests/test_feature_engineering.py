@@ -1,7 +1,5 @@
 """Tests for stage-gated feature engineering, leakage prevention, and domain feature builders."""
 
-import json
-
 import numpy as np
 import pandas as pd
 import pytest

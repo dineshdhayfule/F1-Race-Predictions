@@ -10,15 +10,23 @@ Provides complete guided workflows for:
 6. Configuration & Supported Circuits
 """
 
+from __future__ import annotations
+
 import json
 import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import numpy as np
-import pandas as pd
+if TYPE_CHECKING:
+    import numpy as np
+    import pandas as pd
+    from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+    from apexgrid.data.data_loader import DataLoader
+    from apexgrid.data.data_manager import DataManager
+    from apexgrid.data.data_validator import DataValidator
+    from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 
 try:
     from dotenv import load_dotenv
@@ -56,14 +64,6 @@ from apexgrid.cli.terminal_ui import (
     prompt_str,
     render_probability_bar,
 )
-from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
-from apexgrid.data.data_loader import DataLoader
-from apexgrid.data.data_manager import DataManager
-from apexgrid.data.data_validator import DataValidator
-from apexgrid.features.build_features import PRE_QUALI_STAGES
-from apexgrid.features.grid_features import format_grid_provenance_display
-from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
-from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
 from apexgrid.utils.network import is_internet_available
 from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
@@ -78,16 +78,66 @@ class InteractiveMenu:
 
     def __init__(self, root_dir: Optional[Path] = None):
         self.root_dir = root_dir or ROOT
-        self.loader = DataLoader(root_dir=self.root_dir)
-        self.validator = DataValidator()
+        self._loader: Optional[DataLoader] = None
+        self._validator: Optional[DataValidator] = None
         self.tracks_cfg = self._load_tracks_config()
         self.model_cfg = self._load_model_config()
         self.pipeline: Optional[RacePredictionPipeline] = None
-        self.data_manager = DataManager(root_dir=self.root_dir)
-        self.calendar_service = CalendarService(root_dir=self.root_dir)
+        self._data_manager: Optional[DataManager] = None
+        self._calendar_service: Optional[CalendarService] = None
+
+    @property
+    def loader(self) -> DataLoader:
+        if self._loader is None:
+            from apexgrid.data.data_loader import DataLoader
+
+            self._loader = DataLoader(root_dir=self.root_dir)
+        return self._loader
+
+    @loader.setter
+    def loader(self, value: Optional[DataLoader]) -> None:
+        self._loader = value
+
+    @property
+    def validator(self) -> DataValidator:
+        if self._validator is None:
+            from apexgrid.data.data_validator import DataValidator
+
+            self._validator = DataValidator()
+        return self._validator
+
+    @validator.setter
+    def validator(self, value: Optional[DataValidator]) -> None:
+        self._validator = value
+
+    @property
+    def data_manager(self) -> DataManager:
+        if self._data_manager is None:
+            from apexgrid.data.data_manager import DataManager
+
+            self._data_manager = DataManager(root_dir=self.root_dir)
+        return self._data_manager
+
+    @data_manager.setter
+    def data_manager(self, value: Optional[DataManager]) -> None:
+        self._data_manager = value
+
+    @property
+    def calendar_service(self) -> CalendarService:
+        if self._calendar_service is None:
+            from apexgrid.data.calendar_service import CalendarService
+
+            self._calendar_service = CalendarService(root_dir=self.root_dir)
+        return self._calendar_service
+
+    @calendar_service.setter
+    def calendar_service(self, value: Optional[CalendarService]) -> None:
+        self._calendar_service = value
 
     def _get_pipeline(self) -> RacePredictionPipeline:
         if self.pipeline is None:
+            from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
+
             self.pipeline = RacePredictionPipeline(root_dir=self.root_dir)
         return self.pipeline
 
@@ -221,6 +271,8 @@ class InteractiveMenu:
 
     def _prompt_forecast_mode(self, year: int, round_num: int, track_display: str, stage: str) -> Optional[str]:
         """Prompts for Full Weekend vs Qualifying & Pole Only when stage is pre-qualifying."""
+        from apexgrid.features.build_features import PRE_QUALI_STAGES
+
         stage_clean = str(stage or "").lower().strip()
         if stage_clean not in PRE_QUALI_STAGES:
             return "full"
@@ -253,6 +305,8 @@ class InteractiveMenu:
         meta: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Renders Qualifying & Pole Position predictions with Rich panels and tables."""
+        import pandas as pd
+
         if quali_df is None or quali_df.empty:
             print_warning("No qualifying prediction rows available.")
             return
@@ -319,6 +373,8 @@ class InteractiveMenu:
         print_table(headers, rows, align_right=[True, False, False, True, True, True, True, False])
 
     def menu_predict_race(self) -> None:
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
         default = get_active_season()
         step = 1
         year = default
@@ -783,6 +839,8 @@ class InteractiveMenu:
 
     def _historical_round_is_future(self, year: int, round_num: int) -> Optional[bool]:
         """Return whether the calendar places a prior round in the future, or None if unverified."""
+        import pandas as pd
+
         try:
             event = next(
                 (ev for ev in self.calendar_service.get_calendar(year) if ev.round_number == round_num),
@@ -817,6 +875,7 @@ class InteractiveMenu:
     @staticmethod
     def _is_valid_session_dataset(df: Optional[pd.DataFrame], slug: str) -> bool:
         """Validate the minimum ApexGrid schema for one exported session type."""
+        import pandas as pd
         from apexgrid.data.session_validation import validate_session_dataframe
 
         valid, _ = validate_session_dataframe(df, slug)
@@ -872,6 +931,8 @@ class InteractiveMenu:
         Enriches get_available_stages_for_event(year, is_sprint) with live local-cache,
         UTC schedule timing, and online/offline availability metadata.
         """
+        import pandas as pd
+
         base_stages = get_available_stages_for_event(year, is_sprint=is_sprint)
         event_name = getattr(selected_event, "event_name", "") if selected_event is not None else ""
         circuit_name = getattr(selected_event, "circuit_name", "") if selected_event is not None else ""
@@ -1188,6 +1249,9 @@ class InteractiveMenu:
 
     def _display_prediction_results(self, results: Dict[str, Any], top_n: int = 10) -> None:
         """Formats and displays prediction tables to terminal."""
+        import pandas as pd
+        from apexgrid.features.grid_features import format_grid_provenance_display
+
         df = results["predictions"]
         track_name = results["track_name"]
         year = results["year"]
@@ -1307,6 +1371,8 @@ class InteractiveMenu:
 
     def _handle_post_prediction_actions(self, results: Dict[str, Any]) -> None:
         """Offers actions after prediction generation."""
+        import pandas as pd
+
         out_dir = Path(results["output_dir"])
         track_key = results["track_key"]
         year = results["year"]
@@ -1389,6 +1455,9 @@ class InteractiveMenu:
         stage: str,
     ) -> None:
         """Displays walk-forward model comparison metrics (MAE, MedAE, RMSE, Spearman)."""
+        import numpy as np
+        import pandas as pd
+
         if comp_df is None or comp_df.empty:
             print_warning("Walk-forward model comparison data is unavailable.")
             return
@@ -1413,6 +1482,9 @@ class InteractiveMenu:
 
     def _show_grid_comparison(self, results: Dict[str, Any]) -> None:
         """Displays driver-by-driver Predicted vs Actual Grid and Race Finish comparison."""
+        import numpy as np
+        import pandas as pd
+
         df_pred = results.get("predictions")
         if df_pred is None or len(df_pred) == 0:
             print_warning("Prediction data is unavailable.")
@@ -1636,6 +1708,8 @@ class InteractiveMenu:
         return "full"
 
     def _inspect_data_inventory(self) -> None:
+        import pandas as pd
+
         clear_screen()
         print_header("Dataset Inventory")
         active_year = get_active_season()
@@ -1886,6 +1960,9 @@ class InteractiveMenu:
         prompt_str("Press [Enter] to continue", allow_empty=True)
 
     def _audit_data_integrity(self) -> None:
+        from apexgrid.data.calendar_service import CalendarUnavailableError
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
         print_header("Dataset Integrity & Anti-Leakage Audit")
         active_year = get_active_season()
         def_k, def_r = self._get_default_circuit_for_season(active_year)
@@ -2047,6 +2124,8 @@ class InteractiveMenu:
         Returns 'back' to the circuit list, 'another_circuit' to select another event,
         or 'main_menu' to return to the menu.
         """
+        import pandas as pd
+
         clear_screen()
         print_banner(season=year)
         ev_title = (ev.event_name or ev.circuit_name or f"Round {ev.round_number}").upper()
@@ -2163,6 +2242,10 @@ class InteractiveMenu:
         - NO: Session is in the past, but dataset is missing, 0 bytes, or empty/corrupt.
         FastF1 cache presence alone NEVER produces YES.
         """
+        import pandas as pd
+        from apexgrid.data.calendar_service import CalendarUnavailableError
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
         s_clean = session_name.lower().strip()
         if s_clean in ("practice 1", "fp1", "practice"):
             slug = "fp1"
@@ -2272,6 +2355,8 @@ class InteractiveMenu:
         Retrieves normalized CalendarEvent objects for the given year.
         Uses CalendarService; it never synthesizes a season schedule from venue profiles.
         """
+        from apexgrid.data.calendar_service import CalendarUnavailableError
+
         try:
             return self.calendar_service.get_season_schedule(year)
         except CalendarUnavailableError as exc:
@@ -2394,6 +2479,8 @@ class InteractiveMenu:
                 prompt_str("Press [Enter] to return", allow_empty=True)
 
     def _view_csv_file(self, path: Path) -> None:
+        import pandas as pd
+
         try:
             df = pd.read_csv(path)
             print_header(f"Table Preview: {path.name}", f"{len(df)} rows, {len(df.columns)} columns")
@@ -2401,7 +2488,7 @@ class InteractiveMenu:
             cols = [c for c in ["PredictedPosition", "Position", "Abbreviation", "TeamName", "ActualStartingGrid", "ExpectedFinish", "WinProbability", "Top3Probability", "PointsProbability", "ActualFinish"] if c in df.columns]
             if not cols:
                 cols = list(df.columns[:7])
-            sub = df[cols].head(22)
+            sub = df[cols]
             rows = sub.values.tolist()
             print_table(cols, rows)
         except Exception as e:
@@ -2437,6 +2524,9 @@ class InteractiveMenu:
         self._evaluate_saved_prediction_file(target_csv)
 
     def _evaluate_saved_prediction_file(self, pred_csv_path: Path) -> None:
+        import pandas as pd
+        from apexgrid.data.calendar_service import CalendarUnavailableError
+
         print_info(f"Loading forecast from {pred_csv_path.name}...")
         try:
             pred_df = pd.read_csv(pred_csv_path)
@@ -2615,6 +2705,8 @@ class InteractiveMenu:
     # OPTION 7: CONFIGURATION & SUPPORTED CIRCUITS
     # =========================================================================
     def menu_configuration(self) -> None:
+        from apexgrid.data.calendar_service import CalendarUnavailableError
+
         clear_screen()
         print_banner(season=get_active_season())
         print_header(f"System Configuration & {get_active_season()} Circuit Registry")
@@ -3092,6 +3184,8 @@ class InteractiveMenu:
 
     def _view_deletion_audit_log(self) -> None:
         """Displays persistent deletion audit records from logs/deletion_audit.jsonl."""
+        from apexgrid.data.data_manager import DataManager
+
         clear_screen()
         print_banner(season=get_active_season(), status_text="Audit Trail")
         print(f"{Colors.BOLD}Deletion Audit Trail{Colors.RESET}")

@@ -5,10 +5,22 @@ Extracted from apexgrid.cli.menu to keep UI presentation and selection
 helpers modular while preserving backward-compatible re-exports.
 """
 
+import math
 import sys
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
+
+
+def _is_notna(val: Any) -> bool:
+    if val is None:
+        return False
+    if isinstance(val, float) and math.isnan(val):
+        return False
+    if type(val).__name__ in {"NAType", "NaTType"}:
+        return False
+    return True
 
 
 def get_available_stages_for_event(year: int, is_sprint: bool = False) -> List[Tuple[str, str, str]]:
@@ -56,21 +68,31 @@ def format_grid_display(
     3) Valid provisional_grid_position -> '~P<number>'
     4) Neither -> '-'
     """
-    is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
+    try:
+        pit_val = float(raw_pit)
+        is_pit = _is_notna(raw_pit) and math.isfinite(pit_val) and int(round(pit_val)) == 1
+    except (ValueError, TypeError, OverflowError):
+        is_pit = False
     if is_pit:
         return "PL"
-    if pd.notna(grid_raw):
+    if _is_notna(grid_raw):
         try:
-            return f"P{int(round(float(grid_raw)))}"
-        except (ValueError, TypeError):
-            s = str(grid_raw).strip()
-            return s if s.startswith("P") else f"P{s}"
-    if pd.notna(prov_raw):
+            val = float(grid_raw)
+            if math.isfinite(val):
+                return f"P{int(round(val))}"
+        except (ValueError, TypeError, OverflowError):
+            pass
+        s = str(grid_raw).strip()
+        return s if s.startswith("P") else f"P{s}"
+    if _is_notna(prov_raw):
         try:
-            return f"~P{int(round(float(prov_raw)))}"
-        except (ValueError, TypeError):
-            s = str(prov_raw).strip()
-            return s if s.startswith("~P") else f"~P{s}"
+            val = float(prov_raw)
+            if math.isfinite(val):
+                return f"~P{int(round(val))}"
+        except (ValueError, TypeError, OverflowError):
+            pass
+        s = str(prov_raw).strip()
+        return s if s.startswith("~P") else f"~P{s}"
     return "-"
 
 
@@ -86,22 +108,26 @@ def compute_grid_position_delta(
     Returns None for pit-lane starts or when either grid or predicted position is unavailable.
     """
     try:
-        is_pit = pd.notna(raw_pit) and int(round(float(raw_pit))) == 1
-    except (ValueError, TypeError):
+        pit_val = float(raw_pit)
+        is_pit = _is_notna(raw_pit) and math.isfinite(pit_val) and int(round(pit_val)) == 1
+    except (ValueError, TypeError, OverflowError):
         is_pit = False
-    if is_pit or pd.isna(pred_pos):
+    if is_pit or not _is_notna(pred_pos):
         return None
     try:
-        pos_num = int(round(float(pred_pos)))
-    except (ValueError, TypeError):
+        pred_val = float(pred_pos)
+        if not math.isfinite(pred_val):
+            return None
+        pos_num = int(round(pred_val))
+    except (ValueError, TypeError, OverflowError):
         return None
 
     grid_num: Optional[int] = None
     for candidate in (grid_raw, prov_raw):
-        if pd.notna(candidate):
+        if _is_notna(candidate):
             try:
                 val = float(candidate)
-                if pd.notna(val) and float("-inf") < val < float("inf"):
+                if _is_notna(val) and float("-inf") < val < float("inf"):
                     grid_num = int(round(val))
                     break
             except (ValueError, TypeError):
@@ -112,7 +138,7 @@ def compute_grid_position_delta(
     return grid_num - pos_num
 
 
-def select_probability_podium(df: pd.DataFrame) -> List[Dict[str, Any]]:
+def select_probability_podium(df: "pd.DataFrame") -> List[Dict[str, Any]]:
     """
     Selects top 3 drivers for podium display based strictly on:
     1. Win probability descending (WinProbability)

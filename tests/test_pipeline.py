@@ -16,6 +16,8 @@ def test_pipeline_restores_state_on_failure_and_clears_dnf_in_weekend_only(isola
     pipeline = RacePredictionPipeline(root_dir=isolated_root)
     orig_cols = list(pipeline.model_trainer.feature_cols)
     orig_grid_size = pipeline.feature_engineer.expected_grid_size
+    orig_tire_deg = pipeline.feature_engineer.enable_tire_degradation
+    orig_pit_strategy = pipeline.feature_engineer.enable_pit_strategy
 
     event = SimpleNamespace(
         round_number=5, circuit_key="monza", event_name="Italian Grand Prix", is_sprint=False
@@ -29,11 +31,14 @@ def test_pipeline_restores_state_on_failure_and_clears_dnf_in_weekend_only(isola
                 track_key="monza",
                 year=2026,
                 round_num=5,
-                capabilities={"tire_degradation_modeling": True, "pit_strategy_simulator": True},
+                capabilities={
+                    "tire_degradation_modeling": not orig_tire_deg,
+                    "pit_strategy_simulator": not orig_pit_strategy,
+                },
             )
 
-    assert pipeline.feature_engineer.enable_tire_degradation is False
-    assert pipeline.feature_engineer.enable_pit_strategy is False
+    assert pipeline.feature_engineer.enable_tire_degradation is orig_tire_deg
+    assert pipeline.feature_engineer.enable_pit_strategy is orig_pit_strategy
     assert pipeline.feature_engineer.expected_grid_size == orig_grid_size
     assert list(pipeline.model_trainer.feature_cols) == orig_cols
 

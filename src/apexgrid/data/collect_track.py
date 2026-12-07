@@ -228,12 +228,25 @@ def collect_historical_track_data(
             "failures": failures,
         }
 
-    # Determine years to collect
+    # Determine years to collect dynamically up to the active championship season
     if years is None:
-        hist_avail = info.get("historical_data_available", False)
-        configured_years = info.get("historical_years", [])
-        if not hist_avail or not configured_years:
-            msg = f"No historical years configured for {display_name} (historical_data_available: {hist_avail})."
+        from apexgrid.utils.season_utils import get_active_season
+
+        active_year = get_active_season()
+        hist_avail = info.get("historical_data_available", True)
+        configured_years = sorted(
+            {int(y) for y in info.get("historical_years", []) if int(y) >= 2018}
+        )
+        if configured_years:
+            last_cfg = max(configured_years)
+            if active_year > last_cfg:
+                configured_years.extend(range(last_cfg + 1, active_year + 1))
+            years = [y for y in configured_years if y <= active_year]
+        elif hist_avail:
+            start_year = max(2018, int(info.get("first_gp_year") or 2018))
+            years = list(range(start_year, active_year + 1))
+        else:
+            msg = f"Historical collection disabled for {display_name} (historical_data_available: {hist_avail})."
             skips.append(msg)
             logger.info(f"  [SKIP] {msg}")
             return {
@@ -243,7 +256,6 @@ def collect_historical_track_data(
                 "skips": skips,
                 "failures": failures,
             }
-        years = configured_years
 
     # Target directory setup
     from apexgrid.utils.paths import enable_fastf1_cache, resolve_config_file

@@ -51,7 +51,7 @@ class RateLimiter:
         """
         while True:
             with self._lock:
-                now = time.time()
+                now = time.monotonic()
 
                 # 1. Check if we are in an external 429 backoff
                 if now < self._backoff_until:
@@ -113,13 +113,14 @@ class RateLimiter:
                     backoff_sec = 5.0
 
         with self._lock:
-            self._backoff_until = max(self._backoff_until, time.time() + min(backoff_sec, 30.0))
+            if backoff_sec <= 30.0:
+                self._backoff_until = max(self._backoff_until, time.monotonic() + backoff_sec)
         return backoff_sec
 
     def get_status(self) -> dict:
         """Returns current rate limiter statistics."""
         with self._lock:
-            now = time.time()
+            now = time.monotonic()
             one_hour_ago = now - 3600.0
             recent_count = sum(1 for t in self._hourly_requests if t >= one_hour_ago)
             return {

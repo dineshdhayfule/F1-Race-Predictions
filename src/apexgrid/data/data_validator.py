@@ -40,6 +40,8 @@ class DataValidator:
         Ensures target features contains ZERO post-race information.
         """
         errors = []
+        if target_df is None:
+            return False, ["Target dataset is None."]
         if stage != "post_race":
             for col in DataValidator._post_race_columns(target_df.columns):
                 errors.append(f"LEAKAGE ERROR: Post-race column '{col}' detected in pre-race target dataset.")
@@ -57,6 +59,13 @@ class DataValidator:
         Comprehensive audit checking both training and target datasets for future or post-race leakage.
         """
         violations = []
+        if target_df is None:
+            return {
+                "is_clean": False,
+                "violations": ["Target dataset is None."],
+                "training_samples": len(training_df) if training_df is not None else 0,
+                "target_drivers": 0,
+            }
 
         from apexgrid.features.build_features import (
             STAGE_UNAVAILABLE_FEATURES,
@@ -97,16 +106,20 @@ class DataValidator:
         # 2. Training dataset cannot contain target round or future rounds
         if training_df is not None and not training_df.empty:
             if "Round" in training_df.columns:
-                training_rounds = training_df["Round"].dropna().unique()
-                if target_round in training_rounds:
-                    violations.append(f"LEAKAGE: Target Round {target_round} found in training dataset.")
-                future_rounds = [r for r in training_rounds if r > target_round]
+                round_s = pd.to_numeric(training_df["Round"], errors="coerce")
+                training_rounds = round_s.dropna().astype(int).unique()
+                target_r_int = int(target_round)
+                if target_r_int in training_rounds:
+                    violations.append(f"LEAKAGE: Target Round {target_r_int} found in training dataset.")
+                future_rounds = [int(r) for r in training_rounds if r > target_r_int]
                 if future_rounds:
                     violations.append(f"LEAKAGE: Future rounds {future_rounds} found in training dataset.")
 
             # 3. Rolling history cannot exceed prior rounds
             if "Round" in training_df.columns and "races_completed" in training_df.columns:
-                invalid = training_df[training_df["races_completed"] > training_df["Round"] - 1]
+                round_s = pd.to_numeric(training_df["Round"], errors="coerce")
+                races_s = pd.to_numeric(training_df["races_completed"], errors="coerce")
+                invalid = training_df[races_s > round_s - 1]
                 if not invalid.empty:
                     violations.append(
                         f"LEAKAGE: {len(invalid)} rows have races_completed exceeding prior completed rounds."
@@ -126,7 +139,7 @@ class DataValidator:
         Validates historical training dataset integrity.
         """
         errors = []
-        if df.empty:
+        if df is None or df.empty:
             return False, ["Training dataset is completely empty."]
 
         required = ["Round", "Abbreviation", "ActualFinish", "GridPosition"]
@@ -135,7 +148,9 @@ class DataValidator:
                 errors.append(f"Missing essential column '{col}' in training dataset.")
 
         if "Round" in df.columns and "races_completed" in df.columns:
-            invalid_form = df[df["races_completed"] > df["Round"] - 1]
+            round_s = pd.to_numeric(df["Round"], errors="coerce")
+            races_s = pd.to_numeric(df["races_completed"], errors="coerce")
+            invalid_form = df[races_s > round_s - 1]
             if not invalid_form.empty:
                 errors.append(f"LEAKAGE ERROR: {len(invalid_form)} rows have races_completed exceeding prior completed rounds.")
 

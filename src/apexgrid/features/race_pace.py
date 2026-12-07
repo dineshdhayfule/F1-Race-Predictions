@@ -113,6 +113,8 @@ def extract_stints_from_laps(
     stints = []
 
     # Group by driver, session (if available), stint number, and compound
+    if "Session" in df.columns:
+        df["Session"] = df["Session"].fillna("")
     group_cols = ["Abbreviation", "Session", "Stint", "Compound"] if "Session" in df.columns else ["Abbreviation", "Stint", "Compound"]
     for group_key, group in df.groupby(group_cols):
         if "Session" in df.columns:
@@ -148,6 +150,8 @@ def extract_stints_from_laps(
 
         raw_times = valid_laps["LapTimeSeconds"].values
         n_laps = len(raw_times)
+        lap_indices = np.arange(n_laps)
+        fuel_adj_times = raw_times + (fuel_correction_per_lap * lap_indices)
 
         # Clean-air subset: exclude non-green TrackStatus and slow traffic-affected laps (> 1.035 * median)
         ca_mask = pd.Series(True, index=valid_laps.index)
@@ -159,18 +163,11 @@ def extract_stints_from_laps(
             if int(acc_mask.sum()) >= 2:
                 ca_mask = acc_mask
         ca_mask &= valid_laps["LapTimeSeconds"] <= med_lap * 1.035
-        ca_laps = valid_laps.loc[ca_mask]
-        if len(ca_laps) >= 2:
-            ca_raw = ca_laps["LapTimeSeconds"].values
-            ca_fuel_adj = ca_raw + (fuel_correction_per_lap * np.arange(len(ca_raw)))
-            ca_fuel_adj_mean = float(np.mean(ca_fuel_adj))
+        ca_bool_mask = ca_mask.to_numpy(dtype=bool)
+        if int(ca_bool_mask.sum()) >= 2:
+            ca_fuel_adj_mean = float(np.mean(fuel_adj_times[ca_bool_mask]))
         else:
             ca_fuel_adj_mean = None
-
-        # Estimated fuel-load correction: later laps are lighter/faster, so add fuel burn back
-        # to normalize all laps in the stint to the start-of-stint fuel load
-        lap_indices = np.arange(n_laps)
-        fuel_adj_times = raw_times + (fuel_correction_per_lap * lap_indices)
 
         # Robust linear degradation slope (seconds per lap increase)
         if n_laps >= 4:

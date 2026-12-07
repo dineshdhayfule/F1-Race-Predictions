@@ -31,7 +31,10 @@ GRID_BUCKETS = {
 
 def get_grid_bucket(grid_pos: float) -> str:
     """Classifies starting grid into standard competitive tiers."""
-    pos = int(round(float(grid_pos)))
+    num_grid = pd.to_numeric(grid_pos, errors="coerce")
+    if num_grid is None or pd.isna(num_grid) or not np.isfinite(num_grid):
+        return "backmarkers"
+    pos = int(round(float(num_grid)))
     if pos <= 0:
         return "backmarkers"
     elif pos <= 2:
@@ -197,12 +200,13 @@ def get_conversion_features_for_grid(
     expected_grid_size: int = 22
 ) -> Dict[str, float]:
     """Helper to safely fetch or interpolate conversion features for a driver."""
-    if grid_pos is None or pd.isna(grid_pos):
+    num_grid = pd.to_numeric(grid_pos, errors="coerce")
+    if num_grid is None or pd.isna(num_grid) or not np.isfinite(num_grid):
         return {
             "expected_grid_finish": float((expected_grid_size + 1) / 2),
             "grid_retention_prob": 0.50,
         }
-    pos = int(np.clip(round(float(grid_pos)), 1, expected_grid_size))
+    pos = int(np.clip(round(float(num_grid)), 1, expected_grid_size))
     if pos in conversion_map:
         return conversion_map[pos]
     return {

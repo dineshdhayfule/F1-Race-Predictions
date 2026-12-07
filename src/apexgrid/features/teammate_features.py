@@ -66,6 +66,7 @@ def compute_teammate_quali_gap(
         axis=1
     )
 
+    q = q.drop_duplicates(subset=["Abbreviation"])
     gaps = {}
     for team, group in q.groupby(team_col):
         drvs = group["Abbreviation"].tolist()
@@ -128,6 +129,7 @@ def compute_teammate_grid_delta(
         master["teammate_grid_delta"] = np.nan
         return master
 
+    gdf = gdf.drop_duplicates(subset=["Abbreviation"])
     deltas = {}
     for team, group in gdf.groupby(team_col):
         drvs = group["Abbreviation"].tolist()
@@ -197,7 +199,11 @@ def compute_rolling_teammate_h2h(
         return {drv: 0.50 for drv in all_drivers}
 
     pdf = prior_races_df.copy()
+    if "Abbreviation" not in pdf.columns and "Driver" in pdf.columns:
+        pdf["Abbreviation"] = pdf["Driver"]
     pdf["Abbreviation"] = normalize_driver_series(pdf["Abbreviation"])
+    if "Round" in pdf.columns:
+        pdf = pdf.drop_duplicates(subset=["Round", "Abbreviation"])
     p_team_col = "TeamName" if "TeamName" in pdf.columns else ("Team" if "Team" in pdf.columns else None)
 
     for drv in all_drivers:

@@ -389,7 +389,9 @@ def resolve_fia_starting_grid(
                             race_dsq_drivers.append(drv_clean)
 
     # Exclude DNS and Race DSQ from the starting grid computation
-    excluded_drivers = set(dns_drivers + race_dsq_drivers)
+    all_drivers = out["Abbreviation"].tolist()
+    all_drivers_set = set(all_drivers)
+    excluded_drivers = set(dns_drivers + race_dsq_drivers) & all_drivers_set
 
     # Sort helper function for qualifying order (respects official position and Q3/Q2/Q1 lap times)
     def get_sort_key(drv: str):
@@ -400,9 +402,13 @@ def resolve_fia_starting_grid(
         return (pos_val, t_val)
 
     # Filter physical grid drivers (must not be excluded, must not be pit-lane, must not be quali DSQ permitted)
-    all_drivers = out["Abbreviation"].tolist()
     eligible_drivers = [d for d in all_drivers if d not in excluded_drivers]
-    non_pit_drivers = [d for d in eligible_drivers if d not in pit_lane_drivers and d not in quali_dsq_permitted_drivers]
+    pit_set = set(pit_lane_drivers)
+    quali_dsq_permitted_drivers = [
+        d for d in quali_dsq_permitted_drivers
+        if d in eligible_drivers and d not in pit_set
+    ]
+    non_pit_drivers = [d for d in eligible_drivers if d not in pit_set and d not in quali_dsq_permitted_drivers]
 
     # Partition non-pit drivers into:
     # 1. Back of grid (>= 15 places or explicit back-of-grid)
@@ -499,7 +505,7 @@ def resolve_fia_starting_grid(
         if pen_places > 0 or drv in bog_set or drv in quali_dsq_permitted_drivers:
             status = StartingGridStatus.PENALIZED.value
 
-        net_delta = int(pos - q_pos) if pd.notna(q_pos) else 0
+        net_delta = int(pos - q_pos) if (pd.notna(q_pos) and np.isfinite(q_pos)) else 0
 
         # Preserve team name if available
         team = row_data.get("TeamName", row_data.get("Team", "Unknown"))
@@ -539,7 +545,7 @@ def resolve_fia_starting_grid(
             "StartingGridStatus": StartingGridStatus.PIT_LANE.value,
             "GridPenalty": int(pen_places),
             "grid_penalty_places": int(pen_places),
-            "grid_vs_quali_delta": int(sim_rank - q_pos) if pd.notna(q_pos) else 0,
+            "grid_vs_quali_delta": int(sim_rank - q_pos) if (pd.notna(q_pos) and np.isfinite(q_pos)) else 0,
             "grid_norm": (sim_rank - 1.0) / float(max(total_starters - 1, 1)),
         }
         records.append(rec)

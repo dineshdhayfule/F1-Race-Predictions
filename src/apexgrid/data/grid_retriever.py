@@ -12,6 +12,7 @@ Supports:
 - Full end-to-end metadata preservation (provenance, publication status, document reference).
 """
 
+import http.client
 import json
 import re
 from datetime import datetime, timezone
@@ -33,6 +34,16 @@ from apexgrid.utils.json_cache import read_json_cache, write_json_cache
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("grid_retriever")
+
+MAX_HTTP_RESPONSE_BYTES = 10 * 1024 * 1024  # 10 MiB cap for external grid fetches
+
+
+def _read_bounded_response(resp: Any, max_bytes: int = MAX_HTTP_RESPONSE_BYTES) -> bytes:
+    """Read an HTTP response up to ``max_bytes``, raising ValueError if exceeded."""
+    data = resp.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise ValueError(f"HTTP response exceeded {max_bytes} byte limit.")
+    return data
 
 GRID_CACHE_TTL_SECONDS = 30 * 60
 GRID_CACHE_SCHEMA_VERSION = 1
@@ -67,6 +78,10 @@ class StartingGridRetriever:
 
     def get_manifest_path(self, year: int, round_num: int) -> Path:
         """Returns the canonical path for an official starting grid manifest."""
+        if isinstance(year, bool) or not isinstance(year, int) or year < 1950 or year > 2100:
+            raise ValueError(f"Invalid year: {year!r}")
+        if isinstance(round_num, bool) or not isinstance(round_num, int) or round_num < 1 or round_num > 100:
+            raise ValueError(f"Invalid round_num: {round_num!r}")
         return self.grids_dir / str(year) / f"{year}_round_{round_num}_starting_grid.json"
 
     @staticmethod
@@ -377,12 +392,14 @@ class StartingGridRetriever:
                 errors.append(f"Pit-lane starter {r['Abbreviation']} has non-null ActualStartingGrid: {r['ActualStartingGrid']}")
 
         # Simulation start ranks contiguity
+        if df["simulation_start_rank"].isna().any():
+            errors.append("Missing simulation_start_rank values detected in starting grid.")
         sim_ranks = df["simulation_start_rank"].dropna().tolist()
         try:
             sorted_sim = sorted([int(r) for r in sim_ranks])
-            expected_sim = list(range(1, len(sim_ranks) + 1))
+            expected_sim = list(range(1, len(df) + 1))
             if sorted_sim != expected_sim:
-                errors.append(f"Simulation start ranks are not contiguous 1..{len(sim_ranks)}: {sorted_sim}")
+                errors.append(f"Simulation start ranks are not contiguous 1..{len(df)}: {sorted_sim}")
         except (ValueError, TypeError) as e:
             errors.append(f"Non-integer simulation start ranks detected: {e}")
 
@@ -708,8 +725,8 @@ class StartingGridRetriever:
         try:
             req = urllib.request.Request(index_url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                html = resp.read().decode("utf-8", errors="ignore")
-        except (OSError, TimeoutError, ValueError, re.error) as e:
+                html = _read_bounded_response(resp).decode("utf-8", errors="ignore")
+        except (OSError, TimeoutError, ValueError, re.error, http.client.HTTPException) as e:
             logger.warning(f"Error fetching season race index from {index_url}: {e}")
             return None
 
@@ -753,8 +770,8 @@ class StartingGridRetriever:
         try:
             req = urllib.request.Request(grid_url, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                grid_html = resp.read().decode("utf-8", errors="ignore")
-        except (OSError, TimeoutError, ValueError, re.error) as e:
+                grid_html = _read_bounded_response(resp).decode("utf-8", errors="ignore")
+        except (OSError, TimeoutError, ValueError, re.error, http.client.HTTPException) as e:
             logger.warning(f"Error fetching starting grid from {grid_url}: {e}")
             return None
 
@@ -1125,8 +1142,8 @@ class StartingGridRetriever:
             url_meetings = f"https://api.openf1.org/v1/meetings?year={year}"
             req = urllib.request.Request(url_meetings, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                meetings = json.loads(resp.read().decode())
-        except (URLError, HTTPError, TimeoutError, json.JSONDecodeError) as e:
+                meetings = json.loads(_read_bounded_response(resp).decode())
+        except (URLError, HTTPError, TimeoutError, json.JSONDecodeError, ValueError, http.client.HTTPException) as e:
             logger.info(f"OpenF1 meetings query failed ({e}). Continuing to next source.")
             return None
 
@@ -1143,8 +1160,8 @@ class StartingGridRetriever:
             url_sessions = f"https://api.openf1.org/v1/sessions?meeting_key={m_key}"
             req = urllib.request.Request(url_sessions, headers=headers)
             with urllib.request.urlopen(req, timeout=timeout) as resp:
-                sessions = json.loads(resp.read().decode())
-        except (URLError, HTTPError, TimeoutError, json.JSONDecodeError) as e:
+                sessions = json.loads(_read_bounded_response(resp).decode())
+        except (URLError, HTTPError, TimeoutError, json.JSONDecodeError, ValueError, http.client.HTTPException) as e:
             logger.info(f"OpenF1 sessions query failed ({e}). Continuing to next source.")
             return None
 
@@ -1163,11 +1180,11 @@ class StartingGridRetriever:
                 g_url = f"https://api.openf1.org/v1/starting_grid?session_key={r_key}"
                 req = urllib.request.Request(g_url, headers=headers)
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    res = json.loads(resp.read().decode())
+                    res = json.loads(_read_bounded_response(resp).decode())
                     if res and isinstance(res, list) and len(res) > 0:
                         grid_records = res
                         target_session_key = r_key
-            except (OSError, ValueError, KeyError, TypeError) as e:
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
                 logger.warning(f"OpenF1 grid lookup failed for {year} R{round_num}: {e}")
 
         if not grid_records:
@@ -1176,11 +1193,11 @@ class StartingGridRetriever:
                 g_url = f"https://api.openf1.org/v1/starting_grid?meeting_key={m_key}"
                 req = urllib.request.Request(g_url, headers=headers)
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    res = json.loads(resp.read().decode())
+                    res = json.loads(_read_bounded_response(resp).decode())
                     if res and isinstance(res, list) and len(res) > 0:
                         grid_records = res
                         target_session_key = res[0].get("session_key", race_sess.get("session_key") if race_sess else None)
-            except (OSError, ValueError, KeyError, TypeError) as e:
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
                 logger.warning(f"OpenF1 position lookup failed for {year} R{round_num}: {e}")
 
         if not grid_records:
@@ -1193,8 +1210,8 @@ class StartingGridRetriever:
                 d_url = f"https://api.openf1.org/v1/drivers?session_key={target_session_key}"
                 req = urllib.request.Request(d_url, headers=headers)
                 with urllib.request.urlopen(req, timeout=timeout) as resp:
-                    drivers_data = json.loads(resp.read().decode())
-            except (OSError, ValueError, KeyError, TypeError) as e:
+                    drivers_data = json.loads(_read_bounded_response(resp).decode())
+            except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as e:
                 logger.warning(f"OpenF1 driver roster lookup failed for session {target_session_key}: {e}")
 
         return {
@@ -1462,6 +1479,8 @@ class StartingGridRetriever:
             return None, {}
 
         tk = track_key.lower().strip()
+        if not tk or not re.fullmatch(r"[a-z0-9_-]+", tk):
+            raise ValueError(f"Invalid track_key: {track_key!r}")
         raw_root = self.raw_data_dir
         race_candidates = [
             raw_root / "season" / str(year) / f"{year}_round_{round_num}_race.csv",

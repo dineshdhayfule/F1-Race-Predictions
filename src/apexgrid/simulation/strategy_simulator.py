@@ -37,11 +37,18 @@ class PitStrategySimulator:
         self.default_nominal_lap = float(self.config.get("default_nominal_lap_seconds", 85.0))
         self.reference_speed_kph = float(self.config.get("reference_speed_kph", 215.0))
         self.fuel_effect = self.config.get("fuel_effect_seconds_per_lap", 0.035)
-        self.compounds = self.config.get("compounds", {
+        default_compounds = {
             "SOFT": {"base_deg_rate_sec_per_lap": 0.110, "pace_delta_sec": -0.65, "max_usable_laps": 22},
             "MEDIUM": {"base_deg_rate_sec_per_lap": 0.065, "pace_delta_sec": 0.0, "max_usable_laps": 35},
             "HARD": {"base_deg_rate_sec_per_lap": 0.038, "pace_delta_sec": 0.55, "max_usable_laps": 48},
-        })
+            "INTERMEDIATE": {"base_deg_rate_sec_per_lap": 0.055, "pace_delta_sec": 4.5, "max_usable_laps": 40},
+        }
+        loaded_compounds = self.config.get("compounds", {})
+        if isinstance(loaded_compounds, dict):
+            for k, v in loaded_compounds.items():
+                if isinstance(v, dict):
+                    default_compounds[k.upper()] = {**default_compounds.get(k.upper(), {}), **v}
+        self.compounds = default_compounds
         self.circuit_priors = self.config.get("circuit_priors", {})
 
     def get_circuit_pit_loss(
@@ -296,14 +303,21 @@ class PitStrategySimulator:
 
         driver_candidates = []
         for _, row in target_df.iterrows():
-            drv = row["Abbreviation"]
-            # Extract driver-specific compound degradation if available
+            drv = row.get("Abbreviation", row.get("Driver"))
+            if pd.isna(drv) or not str(drv).strip():
+                raise ValueError("target_df rows must contain non-empty 'Abbreviation' or 'Driver'.")
+
+            def _safe_deg(col: str, default: float) -> float:
+                v = pd.to_numeric(row.get(col), errors="coerce")
+                return max(0.0, float(v)) if (pd.notna(v) and np.isfinite(float(v))) else default
+
             d_deg = {
-                "SOFT": float(row.get("soft_tyre_deg_rate", 0.110)) if pd.notna(row.get("soft_tyre_deg_rate")) else 0.110,
-                "MEDIUM": float(row.get("medium_tyre_deg_rate", 0.065)) if pd.notna(row.get("medium_tyre_deg_rate")) else 0.065,
-                "HARD": float(row.get("hard_tyre_deg_rate", 0.038)) if pd.notna(row.get("hard_tyre_deg_rate")) else 0.038,
+                "SOFT": _safe_deg("soft_tyre_deg_rate", self.compounds["SOFT"]["base_deg_rate_sec_per_lap"]),
+                "MEDIUM": _safe_deg("medium_tyre_deg_rate", self.compounds["MEDIUM"]["base_deg_rate_sec_per_lap"]),
+                "HARD": _safe_deg("hard_tyre_deg_rate", self.compounds["HARD"]["base_deg_rate_sec_per_lap"]),
             }
-            conf = float(row.get("tyre_deg_confidence", 0.50)) if pd.notna(row.get("tyre_deg_confidence")) else 0.50
+            conf_raw = pd.to_numeric(row.get("tyre_deg_confidence"), errors="coerce")
+            conf = float(np.clip(conf_raw, 0.0, 1.0)) if (pd.notna(conf_raw) and np.isfinite(float(conf_raw))) else 0.50
 
             # Decouple strategy evaluation from qualifying position so lower qualifiers are not penalized twice
             drv_base_pace = base_nominal_pace
