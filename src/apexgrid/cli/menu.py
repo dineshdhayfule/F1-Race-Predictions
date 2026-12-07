@@ -1020,7 +1020,7 @@ class InteractiveMenu:
 
     def _audit_prediction_readiness(
         self, track_key: str, year: int, round_num: int, stage: str, is_sprint: bool, weekend_only: bool = False
-    ) -> (bool, List[tuple]):
+    ) -> Tuple[bool, List[tuple]]:
         """Inspects disk files and validates schemas to determine if the pipeline is ready to run."""
         from apexgrid.data.roster_resolver import RosterResolver
         expected_grid_size = RosterResolver.get_expected_grid_size(year, round_num)
