@@ -6,6 +6,7 @@ import os
 import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -14,6 +15,48 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("json_cache")
 
 CACHE_ENTRY_VERSION = 2
+
+
+@lru_cache(maxsize=32)
+def _read_static_json_by_mtime(resolved_path: str, mtime_ns: int) -> Any:
+    with open(resolved_path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def read_static_json_cached(path: Path) -> Dict[str, Any]:
+    """Read and cache a static JSON config file keyed by (resolved_path, mtime_ns)."""
+    if not path.exists():
+        return {}
+    try:
+        mtime_ns = path.stat().st_mtime_ns
+        data = _read_static_json_by_mtime(str(path.resolve()), mtime_ns)
+        return dict(data) if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError) as exc:
+        logger.warning("Failed to read static JSON %s: %s", path, exc)
+        return {}
+
+
+def atomic_write_csv(df: Any, dest: Path) -> None:
+    """Atomically write a DataFrame to CSV via a same-directory temp file + os.replace."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Optional[Path] = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=dest.parent,
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_f:
+            tmp_path = Path(tmp_f.name)
+            df.to_csv(tmp_f, index=False)
+        os.replace(tmp_path, dest)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
 
 
 @dataclass(frozen=True)

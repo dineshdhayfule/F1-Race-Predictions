@@ -20,10 +20,9 @@ def test_monte_carlo_defaults_and_input_validation(fast_mc_config, synthetic_gri
     assert sim.incident_scale == pytest.approx(1.5)
 
     for bad_n in (None, 0, -1):
-        sim.last_sim_finishes = np.array([[1, 2]])
         with pytest.raises(ValueError, match="n_simulations"):
             sim.simulate(synthetic_grid_20.iloc[:2], np.array([1.0, 2.0]), n_simulations=bad_n)
-        assert sim.last_sim_finishes.shape == (0, 0)
+        assert not hasattr(sim, "last_sim_finishes")
 
     for bad_scores in (np.array([1.0]), np.array([1.0, np.nan]), np.array([1.0, np.inf])):
         with pytest.raises(ValueError, match="deterministic_scores"):
@@ -120,13 +119,14 @@ def test_constructor_shrinkage_and_intra_team_correlation(fast_mc_config, synthe
         empirical_dnf_rate=0.0,
         n_simulations=400,
         team_residuals=team_residuals,
+        return_finish_matrix=True,
     )
     assert "ExpFinishClassified" in res.columns
     assert res["ExpFinishClassified"].notna().all()
     assert meta["calibrated_sigma"] == pytest.approx(2.5)
 
     # Verify rho=0.35 intra-team correlation produces higher teammate finish correlation than non-teammates
-    finishes = sim.last_sim_finishes
+    finishes = meta["sim_finishes"]
     teammate_corrs = [
         np.corrcoef(finishes[:, i], finishes[:, i + 1])[0, 1]
         for i in range(0, 20, 2)

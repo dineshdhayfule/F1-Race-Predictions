@@ -388,7 +388,9 @@ def collect_historical_track_data(
                 logger.warning(f"Could not read race CSV {rf}: {e}")
         if dfs:
             combined_r = pd.concat(dfs, ignore_index=True)
-            combined_r.to_csv(combined_r_file, index=False)
+            from apexgrid.utils.json_cache import atomic_write_csv
+
+            atomic_write_csv(combined_r, combined_r_file)
             logger.info(f"  [OK] Updated {combined_r_file.name}: {len(combined_r)} rows across {len(dfs)} seasons.")
 
     if newly_saved_quali or not combined_q_file.exists() or force:
@@ -404,7 +406,9 @@ def collect_historical_track_data(
                 logger.warning(f"Could not read qualifying CSV {qf}: {e}")
         if dfs:
             combined_q = pd.concat(dfs, ignore_index=True)
-            combined_q.to_csv(combined_q_file, index=False)
+            from apexgrid.utils.json_cache import atomic_write_csv
+
+            atomic_write_csv(combined_q, combined_q_file)
             logger.info(f"  [OK] Updated {combined_q_file.name}: {len(combined_q)} rows across {len(dfs)} seasons.")
 
     return {

@@ -3,7 +3,7 @@ Automated data and feature validator with strict zero-leakage enforcement.
 """
 
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -161,15 +161,27 @@ class DataValidator:
             if (grid_s < 0).any() or (grid_s > max_allowed).any():
                 errors.append(f"GridPosition out of expected range 0..{max_allowed}.")
 
+        if "ActualFinish" in df.columns:
+            fin_s = pd.to_numeric(df["ActualFinish"], errors="coerce")
+            if not np.isfinite(fin_s).any():
+                errors.append("Training dataset contains no finite numeric ActualFinish values.")
+
+        if "Round" in df.columns:
+            rnd_s = pd.to_numeric(df["Round"], errors="coerce")
+            if rnd_s.isna().any() or not np.isfinite(rnd_s).all():
+                errors.append("Training dataset contains missing or non-finite Round values.")
+
         return len(errors) == 0, errors
 
     @staticmethod
-    def validate_target_grid(df: pd.DataFrame, expected_grid_size: int = 22) -> Tuple[bool, List[str]]:
+    def validate_target_grid(df: Optional[pd.DataFrame], expected_grid_size: int = 22) -> Tuple[bool, List[str]]:
         """
         Validates that the target grid has <= expected_grid_size unique drivers, valid physical/pit-lane
         starting positions, and contiguous simulation_start_rank (when present).
         """
         errors = []
+        if df is None:
+            return False, ["Target grid DataFrame is None."]
         if df.empty or len(df) > expected_grid_size:
             errors.append(f"Driver count is {len(df)}, expected 1..{expected_grid_size}.")
 

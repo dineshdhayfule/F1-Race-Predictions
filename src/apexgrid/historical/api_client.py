@@ -28,6 +28,7 @@ from apexgrid.utils.logging_utils import get_logger
 logger = get_logger("historical_api_client")
 
 _SHARED_CACHE = InMemoryTTLCache()
+_SHARED_RATE_LIMITER = RateLimiter()
 
 DEFAULT_USER_AGENT = "ApexGrid-F1/1.0 (Motorsport Intelligence Platform; fetch-only)"
 DEFAULT_BASE_URL = "https://api.jolpi.ca/ergast/f1"
@@ -64,7 +65,7 @@ class HistoricalAPIClient:
         self.base_url = base_url.rstrip("/")
         self.user_agent = user_agent
         self.cache = cache if cache is not None else _SHARED_CACHE
-        self.rate_limiter = rate_limiter or RateLimiter()
+        self.rate_limiter = rate_limiter if rate_limiter is not None else _SHARED_RATE_LIMITER
         self.timeout = float(timeout_seconds)
         self.max_retries = int(max_retries)
 

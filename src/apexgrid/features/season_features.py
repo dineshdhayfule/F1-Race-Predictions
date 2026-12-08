@@ -148,7 +148,8 @@ def compute_season_driver_stats(
     prior_races_df: pd.DataFrame,
     prior_qualis_df: Optional[pd.DataFrame] = None,
     alpha: float = 0.3,
-    default_pos: float = 12.0
+    default_pos: float = 12.0,
+    target_year: Optional[int] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     Computes rolling driver form and status-specific outcome rates up to target round.
@@ -202,12 +203,18 @@ def compute_season_driver_stats(
     has_status = "Status" in prior.columns
 
     for drv, grp in prior.groupby("Abbreviation"):
-        grp = grp.sort_values("Round") if "Round" in grp.columns else grp
+        sort_cols = [c for c in ("Year", "Round") if c in grp.columns]
+        grp = grp.sort_values(sort_cols) if sort_cols else grp
+        q_sort_cols = [c for c in ("Year", "Round") if not prior_q.empty and c in prior_q.columns]
         qgrp = (
-            prior_q[prior_q["Abbreviation"] == drv].sort_values("Round")
+            prior_q[prior_q["Abbreviation"] == drv].sort_values(q_sort_cols)
             if (not prior_q.empty and "Round" in prior_q.columns and "Abbreviation" in prior_q.columns)
             else pd.DataFrame()
         )
+        if target_year is not None and "Year" in grp.columns:
+            grp_curr_year = grp[pd.to_numeric(grp["Year"], errors="coerce") == int(target_year)]
+        else:
+            grp_curr_year = grp
 
         finishes = []
         for _, row in grp.iterrows():
@@ -224,9 +231,9 @@ def compute_season_driver_stats(
         grid_series = grid_series.where(grid_series.isna() | (grid_series > 0), float(default_pos * 1.5))
         grids = grid_series.dropna().tolist()
         points = (
-            pd.to_numeric(grp["Points"], errors="coerce").fillna(0).tolist()
-            if "Points" in grp.columns
-            else [0.0] * len(grp)
+            pd.to_numeric(grp_curr_year["Points"], errors="coerce").fillna(0).tolist()
+            if "Points" in grp_curr_year.columns
+            else [0.0] * len(grp_curr_year)
         )
         qvals = (
             pd.to_numeric(qgrp["Position"], errors="coerce").dropna().tolist()
@@ -235,6 +242,7 @@ def compute_season_driver_stats(
         )
 
         total_races = len(grp)
+        season_races_completed = len(grp_curr_year)
 
         if has_status:
             statuses = grp["Status"].apply(classify_race_status)
@@ -274,7 +282,7 @@ def compute_season_driver_stats(
             "avg_finish": float(np.mean(finishes)) if finishes else default_pos,
             "avg_grid": float(np.mean(grids)) if grids else default_pos,
             "total_points": float(sum(points)),
-            "races_completed": int(total_races),
+            "races_completed": int(season_races_completed),
             "classified_finishes": int(len(finishes)),
             "last_team": last_team,
             "recent_finish": float(finishes[-1]) if finishes else default_pos,
@@ -303,7 +311,8 @@ def build_season_form(
     races_df: pd.DataFrame,
     qualis_df: Optional[pd.DataFrame] = None,
     alpha: float = 0.3,
-    default_pos: float = 12.0
+    default_pos: float = 12.0,
+    target_year: Optional[int] = None,
 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
     """
     Computes driver and team form metrics strictly from completed rounds where Round < target_round.
@@ -339,11 +348,17 @@ def build_season_form(
     if "is_dnf" not in prior.columns and "Status" in prior.columns:
         prior["is_dnf"] = prior["Status"].apply(is_dnf)
 
+    if target_year is None and "Year" in races_df.columns:
+        yr_vals = pd.to_numeric(races_df["Year"], errors="coerce").dropna()
+        if not yr_vals.empty:
+            target_year = int(yr_vals.max())
+
     driver_stats = compute_season_driver_stats(
         prior_races_df=prior,
         prior_qualis_df=prior_q,
         alpha=alpha,
-        default_pos=default_pos
+        default_pos=default_pos,
+        target_year=target_year,
     )
 
     team_stats: Dict[str, Dict[str, Any]] = {}
@@ -351,7 +366,12 @@ def build_season_form(
         team_col = "TeamName" if "TeamName" in prior.columns else "Team"
         if team_col in prior.columns:
             for team, grp in prior.groupby(team_col):
-                grp = grp.sort_values("Round").copy()
+                sort_cols = [c for c in ("Year", "Round") if c in grp.columns]
+                grp = grp.sort_values(sort_cols).copy() if sort_cols else grp.copy()
+                if target_year is not None and "Year" in grp.columns:
+                    grp_curr_year = grp[pd.to_numeric(grp["Year"], errors="coerce") == int(target_year)]
+                else:
+                    grp_curr_year = grp
                 grp["_pos_num"] = pd.to_numeric(grp["Position"], errors="coerce")
                 if "Status" in grp.columns:
                     st_series = grp["Status"].apply(classify_race_status)
@@ -359,12 +379,13 @@ def build_season_form(
                         grp["_pos_num"].isna() & st_series.isin({"RETIRED", "NC", "DSQ"}),
                         "_pos_num",
                     ] = float(default_pos * 1.5)
-                round_means = grp.groupby("Round", sort=True)["_pos_num"].mean().dropna().tolist()
+                group_keys = [c for c in ("Year", "Round") if c in grp.columns] or ["Round"]
+                round_means = grp.groupby(group_keys, sort=True)["_pos_num"].mean().dropna().tolist()
                 finishes = grp["_pos_num"].dropna().tolist()
                 points = (
-                    pd.to_numeric(grp["Points"], errors="coerce").fillna(0).tolist()
-                    if "Points" in grp.columns
-                    else [0.0] * len(grp)
+                    pd.to_numeric(grp_curr_year["Points"], errors="coerce").fillna(0).tolist()
+                    if "Points" in grp_curr_year.columns
+                    else [0.0] * len(grp_curr_year)
                 )
                 team_finish_ewma = float(ewma(round_means, alpha=alpha)) if round_means else default_pos
                 team_quali_ewma = team_finish_ewma
@@ -374,9 +395,10 @@ def build_season_form(
                         q_tgrp = prior_q[prior_q[q_team_col] == team].copy()
                         if not q_tgrp.empty:
                             q_tgrp["_qpos"] = pd.to_numeric(q_tgrp["Position"], errors="coerce")
+                            q_group_keys = [c for c in ("Year", "Round") if c in q_tgrp.columns]
                             q_round_means = (
-                                q_tgrp.groupby("Round", sort=True)["_qpos"].mean().dropna().tolist()
-                                if "Round" in q_tgrp.columns
+                                q_tgrp.groupby(q_group_keys, sort=True)["_qpos"].mean().dropna().tolist()
+                                if q_group_keys
                                 else q_tgrp["_qpos"].dropna().tolist()
                             )
                             if q_round_means:
@@ -387,7 +409,7 @@ def build_season_form(
                     "team_finish_ewma": team_finish_ewma,
                     "team_quali_ewma": team_quali_ewma,
                     "team_points": float(sum(points)),
-                    "team_points_rate": float(sum(points) / max(len(grp), 1)),
+                    "team_points_rate": float(sum(points) / max(len(grp_curr_year), 1)),
                 }
 
     # Warm-start zero-classified-finish drivers from their constructor's baseline + 1.0 rookie offset,

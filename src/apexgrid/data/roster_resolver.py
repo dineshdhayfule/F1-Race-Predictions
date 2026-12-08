@@ -16,9 +16,7 @@ from apexgrid.utils.driver_mapping import (
     filter_competing_drivers,
     is_course_vehicle,
     normalize_driver_code,
-    register_drivers_from_df,
 )
-from apexgrid.utils.team_mapping import register_teams_from_df
 
 logger = logging.getLogger("apexgrid.roster_resolver")
 
@@ -248,8 +246,13 @@ class RosterResolver:
         clean_df = filter_competing_drivers(df.copy())
         if clean_df.empty:
             return pd.DataFrame()
-        register_drivers_from_df(clean_df)
-        register_teams_from_df(clean_df)
+        from apexgrid.utils.driver_mapping import DriverRegistry
+        from apexgrid.utils.team_mapping import TeamRegistry
+
+        driver_registry = DriverRegistry()
+        team_registry = TeamRegistry()
+        driver_registry.register_from_df(clean_df)
+        team_registry.register_from_df(clean_df)
 
         abbr_col = "Abbreviation" if "Abbreviation" in clean_df.columns else (
             "Driver" if "Driver" in clean_df.columns else "DriverId"
@@ -267,12 +270,12 @@ class RosterResolver:
         rows = []
         for _, r in clean_df.iterrows():
             raw_abbr = str(r.get(abbr_col, "")).strip().upper()
-            abbr = normalize_driver_code(raw_abbr)
+            abbr = driver_registry.normalize_code(raw_abbr)
             if not abbr or is_course_vehicle(abbr):
                 continue
 
-            cat_info = DRIVER_CATALOG.get(abbr, {})
-            team = str(r.get(team_col, "")).strip() if team_col and pd.notna(r.get(team_col)) else cat_info.get("default_team", "Unknown")
+            cat_info = driver_registry.get_metadata(abbr)
+            team = team_registry.normalize(r.get(team_col, "")) if team_col and pd.notna(r.get(team_col)) else cat_info.get("default_team", "Unknown")
             if team in ["nan", "None", "", "null"]:
                 team = cat_info.get("default_team", "Unknown")
 

@@ -42,7 +42,7 @@ def test_pipeline_restores_state_on_failure_and_clears_dnf_in_weekend_only(isola
     assert pipeline.feature_engineer.expected_grid_size == orig_grid_size
     assert list(pipeline.model_trainer.feature_cols) == orig_cols
 
-    pipeline.dnf_hazard_model = object()
+    assert not hasattr(pipeline, "dnf_hazard_model")
     ctx = {
         "year": 2026,
         "stage": "after_qualifying",
@@ -57,8 +57,10 @@ def test_pipeline_restores_state_on_failure_and_clears_dnf_in_weekend_only(isola
         "target_features": pd.DataFrame([{"Abbreviation": "VER", "TeamName": "Red Bull", "GridPosition": 1}]),
         "effective_features": ["GridPosition"],
     }
-    pipeline._fit_and_evaluate_models(ctx, data_ctx)
-    assert pipeline.dnf_hazard_model is None
+    model_ctx = pipeline._fit_and_evaluate_models(ctx, data_ctx)
+    assert model_ctx["driver_dnf_probs"] is None
+    assert model_ctx["dnf_model_status"] == "DEFAULT_FALLBACK"
+    assert not hasattr(pipeline, "dnf_hazard_model")
 
 
 def test_hybrid_mode_uses_own_residuals_not_winner_residuals(isolated_root):

@@ -188,17 +188,17 @@ def normalize_driver(df):
         if not val or val.upper() in ["NAN", "NONE"]:
             return ""
         text = str(val).strip().upper()
-        # Match exact code or full name first before single-token surname fallback
-        if text in EXACT_NAME_TO_CODE:
-            return EXACT_NAME_TO_CODE[text]
-        if " " not in text and text in SURNAME_TO_CODE:
-            return SURNAME_TO_CODE[text]
+        with _CATALOG_LOCK:
+            # Match exact code or full name first before single-token surname fallback
+            if text in EXACT_NAME_TO_CODE:
+                return EXACT_NAME_TO_CODE[text]
+            if " " not in text and text in SURNAME_TO_CODE:
+                return SURNAME_TO_CODE[text]
         # Otherwise keep the stable uppercase identifier without inventing conflicting codes
         return text
 
     out["Abbreviation"] = resolved_abbr.map(_map_identifier)
     out = filter_competing_drivers(out)
-    register_drivers_from_df(out)
     return out
 
 
@@ -263,30 +263,43 @@ def register_drivers_from_df(df: Optional[pd.DataFrame]) -> int:
     return added
 
 
-def normalize_driver_code(val: str) -> str:
+def normalize_driver_code(val: str, registry: Optional["DriverRegistry"] = None) -> str:
     """Normalizes a single driver name/abbreviation string to canonical 3-letter code."""
+    if registry is not None:
+        return registry.normalize_code(val)
     if pd.isna(val) or val is None:
         return ""
     text = str(val).strip().upper()
-    if text in EXACT_NAME_TO_CODE:
-        return EXACT_NAME_TO_CODE[text]
-    if " " not in text and text in SURNAME_TO_CODE:
-        return SURNAME_TO_CODE[text]
+    with _CATALOG_LOCK:
+        if text in EXACT_NAME_TO_CODE:
+            return EXACT_NAME_TO_CODE[text]
+        if " " not in text and text in SURNAME_TO_CODE:
+            return SURNAME_TO_CODE[text]
     return text
 
 
-def normalize_driver_series(series: pd.Series) -> pd.Series:
+def normalize_driver_series(series: pd.Series, registry: Optional["DriverRegistry"] = None) -> pd.Series:
     """Normalizes a pandas Series of driver identifiers to uppercase canonical 3-letter codes."""
+    if registry is not None:
+        return series.map(registry.normalize_code)
     return series.map(normalize_driver_code)
 
 
-def resolve_driver_metadata(abbr: str, session_df: Optional[pd.DataFrame] = None) -> dict:
+def resolve_driver_metadata(
+    abbr: str,
+    session_df: Optional[pd.DataFrame] = None,
+    registry: Optional["DriverRegistry"] = None,
+) -> dict:
     """
     Resolves driver metadata (full_name, number, default_team) dynamically from
     the provided session/season DataFrame first, falling back to DRIVER_CATALOG.
     """
-    code = normalize_driver_code(abbr)
-    fallback = DRIVER_CATALOG.get(code, {"full_name": code, "number": None, "default_team": "Unknown"})
+    code = normalize_driver_code(abbr, registry=registry)
+    if registry is not None:
+        fallback = registry.get_metadata(code)
+    else:
+        with _CATALOG_LOCK:
+            fallback = dict(DRIVER_CATALOG.get(code, {"full_name": code, "number": None, "default_team": "Unknown"}))
     if session_df is not None and not session_df.empty and "Abbreviation" in session_df.columns:
         match = session_df[session_df["Abbreviation"].astype(str).str.strip().str.upper() == code]
         if not match.empty:
@@ -306,4 +319,81 @@ def resolve_driver_metadata(abbr: str, session_df: Optional[pd.DataFrame] = None
                 "default_team": team_name,
             }
     return dict(fallback)
+
+
+class DriverRegistry:
+    """Thread-safe, run-scoped driver normalization and metadata overlay."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        with _CATALOG_LOCK:
+            self._catalog: dict = {k: dict(v) for k, v in DRIVER_CATALOG.items()}
+            self._exact: dict = dict(EXACT_NAME_TO_CODE)
+            self._surname: dict = dict(SURNAME_TO_CODE)
+
+    def normalize_code(self, val: object) -> str:
+        if val is None or pd.isna(val):
+            return ""
+        text = str(val).strip().upper()
+        with self._lock:
+            if text in self._exact:
+                return self._exact[text]
+            if " " not in text and text in self._surname:
+                return self._surname[text]
+        return text
+
+    def register_from_df(self, df: Optional[pd.DataFrame]) -> int:
+        if df is None or df.empty:
+            return 0
+        abbr_col = "Abbreviation" if "Abbreviation" in df.columns else ("Driver" if "Driver" in df.columns else None)
+        if not abbr_col:
+            return 0
+        name_col = "FullName" if "FullName" in df.columns else ("BroadcastName" if "BroadcastName" in df.columns else None)
+        team_col = "TeamName" if "TeamName" in df.columns else ("Team" if "Team" in df.columns else None)
+        num_col = "DriverNumber" if "DriverNumber" in df.columns else ("Number" if "Number" in df.columns else None)
+
+        added = 0
+        with self._lock:
+            for _, row in df.iterrows():
+                raw_code = row.get(abbr_col)
+                if pd.isna(raw_code):
+                    continue
+                code = str(raw_code).strip().upper()
+                if not code or code in {"NAN", "NONE", "NULL"} or is_course_vehicle(code):
+                    continue
+                full_name = str(row.get(name_col, "")).strip() if name_col and pd.notna(row.get(name_col)) else ""
+                team_name = str(row.get(team_col, "")).strip() if team_col and pd.notna(row.get(team_col)) else ""
+                if team_name.lower() in {"nan", "none", "null", ""}:
+                    team_name = "Unknown"
+                num_val = row.get(num_col) if num_col else None
+                try:
+                    number = int(float(num_val)) if num_val is not None and pd.notna(num_val) else None
+                except (ValueError, TypeError):
+                    number = None
+
+                if code not in self._catalog:
+                    self._catalog[code] = {
+                        "full_name": full_name or code,
+                        "number": number,
+                        "default_team": team_name,
+                    }
+                    added += 1
+                elif team_name != "Unknown" and self._catalog[code].get("default_team") in {None, "", "Unknown"}:
+                    self._catalog[code]["default_team"] = team_name
+
+                self._exact.setdefault(code, code)
+                if full_name and full_name.upper() not in {"NAN", "NONE", "NONE NONE"}:
+                    upper_full = full_name.upper()
+                    self._exact.setdefault(upper_full, code)
+                    parts = upper_full.split()
+                    if len(parts) >= 2:
+                        surname = parts[-1]
+                        if surname in self._surname and self._surname[surname] != code:
+                            self._surname.pop(surname, None)
+        return added
+
+    def get_metadata(self, code: str) -> dict:
+        norm = self.normalize_code(code)
+        with self._lock:
+            return dict(self._catalog.get(norm, {"full_name": norm, "number": None, "default_team": "Unknown"}))
 

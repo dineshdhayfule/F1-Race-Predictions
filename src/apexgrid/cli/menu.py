@@ -28,12 +28,6 @@ if TYPE_CHECKING:
     from apexgrid.data.data_validator import DataValidator
     from apexgrid.pipeline.race_prediction_pipeline import RacePredictionPipeline
 
-try:
-    from dotenv import load_dotenv
-    load_dotenv()
-except (ImportError, OSError):
-    pass
-
 from apexgrid.cli.menu_helpers import (
     ReadinessAuditResult,
     format_grid_display,
@@ -930,92 +924,43 @@ class InteractiveMenu:
         Enriches get_available_stages_for_event(year, is_sprint) with live local-cache,
         UTC schedule timing, and online/offline availability metadata.
         """
-        import pandas as pd
+        from apexgrid.services.stage_availability import StageAvailabilityService
 
-        base_stages = get_available_stages_for_event(year, is_sprint=is_sprint)
-        event_name = getattr(selected_event, "event_name", "") if selected_event is not None else ""
-        circuit_name = getattr(selected_event, "circuit_name", "") if selected_event is not None else ""
-        event_date_raw = getattr(selected_event, "event_date", None) if selected_event is not None else None
-        now_utc = datetime.now(timezone.utc)
-
+        svc = StageAvailabilityService(
+            availability_checker=self._check_session_dataset_availability,
+            timestamp_lookup=self._lookup_session_timestamp,
+        )
+        dtos = svc.get_stages(
+            selected_event=selected_event,
+            year=year,
+            round_num=round_num,
+            track_key=track_key,
+            is_sprint=is_sprint,
+            is_online=is_online,
+            base_stages=get_available_stages_for_event(year, is_sprint=is_sprint),
+        )
+        badge_map = {
+            "READY": "[bold green][READY][/bold green]",
+            "YES": "[bold cyan][CACHED][/bold cyan]",
+            "RECENT_DELAY": "[yellow][RECENT / INGEST LAG][/yellow]",
+            "FUTURE": "[dim yellow][FUTURE][/dim yellow]",
+        }
         enriched: List[Dict[str, Any]] = []
-        for num, stage_key, desc in base_stages:
-            session_slug = self._STAGE_TO_SESSION_SLUG.get(stage_key)
-            if session_slug is None:
-                enriched.append({
-                    "num": num,
-                    "key": stage_key,
-                    "desc": desc,
-                    "status": "READY",
-                    "session_slug": None,
-                    "badge": "[bold green][READY][/bold green]",
-                    "selectable": True,
-                    "block_reason": None,
-                })
-                continue
-
-            session_date_raw = self._lookup_session_timestamp(selected_event, session_slug)
-            avail = self._check_session_dataset_availability(
-                year=year,
-                round_num=round_num,
-                circuit_key=track_key,
-                event_name=event_name,
-                circuit_name=circuit_name,
-                session_name=session_slug,
-                session_date_raw=session_date_raw,
-                event_date_raw=event_date_raw,
-            )
-
-            parsed_dt = None
-            date_eval = session_date_raw if session_date_raw is not None else event_date_raw
-            if date_eval is not None and str(date_eval).strip() not in ("", "None", "nan", "NaT"):
-                try:
-                    ts = pd.to_datetime(date_eval)
-                    if pd.notna(ts):
-                        parsed_dt = ts.tz_convert(timezone.utc) if ts.tzinfo is not None else ts.tz_localize(timezone.utc)
-                except (ValueError, TypeError):
-                    parsed_dt = None
-
-            status = avail
-            selectable = True
-            block_reason = None
-            badge = "[dim][UNVERIFIED][/dim]"
-
-            if avail == "YES":
-                badge = "[bold cyan][CACHED][/bold cyan]"
-                selectable = True
-            elif parsed_dt is not None and 0 <= (now_utc - parsed_dt).total_seconds() <= 5400:
-                status = "RECENT_DELAY"
-                badge = "[yellow][RECENT / INGEST LAG][/yellow]"
-                selectable = True
-            elif avail == "FUTURE":
-                start_str = parsed_dt.strftime("%Y-%m-%d %H:%M UTC") if parsed_dt is not None else "TBD"
-                badge = "[dim yellow][FUTURE][/dim yellow]"
-                selectable = False
-                block_reason = f"Session has not started yet (Scheduled: {start_str}). Telemetry cannot be observed."
-            elif avail == "NO":
-                if is_online:
-                    badge = "[bold blue][ONLINE][/bold blue]"
-                    selectable = True
-                else:
-                    badge = "[bold red][OFFLINE - NO DATA][/bold red]"
-                    selectable = False
-                    block_reason = "Session is finished, but local dataset is missing and system is offline."
+        for dto in dtos:
+            if dto.status == "NO":
+                badge = "[bold blue][ONLINE][/bold blue]" if is_online else "[bold red][OFFLINE - NO DATA][/bold red]"
             else:
-                badge = "[dim][UNVERIFIED][/dim]"
-                selectable = True
-
+                badge = badge_map.get(dto.status, "[dim][UNVERIFIED][/dim]")
             enriched.append({
-                "num": num,
-                "key": stage_key,
-                "desc": desc,
-                "status": status,
-                "session_slug": session_slug,
+                "num": dto.num,
+                "key": dto.key,
+                "desc": dto.desc,
+                "status": dto.status,
+                "session_slug": dto.session_slug,
                 "badge": badge,
-                "selectable": selectable,
-                "block_reason": block_reason,
+                "selectable": dto.selectable,
+                "block_reason": dto.block_reason,
             })
-
         return enriched
 
     def _audit_prediction_readiness(
@@ -1742,7 +1687,7 @@ class InteractiveMenu:
 
     def _run_full_season_collector(self) -> None:
         print_header("Collect Entire Season (FastF1)")
-        default = datetime.now().year
+        default = get_active_season()
         year = prompt_int("Enter Season Year", min_val=1950, max_val=default, default=default)
         if year is None:
             return
@@ -1768,7 +1713,7 @@ class InteractiveMenu:
             prompt_str("Press [Enter] to return", allow_empty=True)
             return
 
-        default = datetime.now().year
+        default = get_active_season()
         year = prompt_int("Enter Year", min_val=1950, max_val=default, default=default)
         if year is None:
             return
@@ -1789,7 +1734,7 @@ class InteractiveMenu:
 
     def _run_season_collector(self) -> None:
         print_header("Collect Season Rounds (FastF1)")
-        default = datetime.now().year
+        default = get_active_season()
         year = prompt_int("Enter Year", min_val=1950, max_val=default, default=default)
         if year is None:
             return
@@ -2590,8 +2535,9 @@ class InteractiveMenu:
         if missing_in_pred:
             print_warning(f"Drivers present in actual race but missing from forecast: {sorted(missing_in_pred)}")
 
-        pipeline = self._get_pipeline()
-        metrics = pipeline._evaluate_race_predictions(pred_df, actual_df)
+        from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
+
+        metrics = PostRaceEvaluator().evaluate(pred_df, actual_df)
 
         print("\n" + "=" * 76)
         print(Colors.BOLD + Colors.CYAN + f" OUT-OF-SAMPLE EVALUATION: {track_folder.upper()} {year}" + Colors.RESET)
@@ -2794,7 +2740,8 @@ class InteractiveMenu:
         print("  3. Delete Prediction Outputs (Generated reports, Monte Carlo CSVs, charts)")
         print("  4. Delete Grand Prix Data (Isolate by season and circuit / round)")
         print("  5. Delete All Project-Generated Data (Comprehensive cleanup with safety guards)")
-        print("  6. View Deletion Audit Log (Review past deletion operations)")
+        print("  6. Delete Historical Circuit Data (Previous years' track quali & race CSVs)")
+        print("  7. View Deletion Audit Log (Review past deletion operations)")
         print("\n  0. Back to Main Menu\n")
 
     def menu_data_management(self) -> None:
@@ -2803,7 +2750,7 @@ class InteractiveMenu:
             self._render_data_management_menu()
             choice = prompt_choice(
                 "Select an operation",
-                ["1", "2", "3", "4", "5", "6", "0"],
+                ["1", "2", "3", "4", "5", "6", "7", "0"],
                 default="0",
                 on_resize=lambda _size: self._render_data_management_menu(),
             )
@@ -2821,6 +2768,8 @@ class InteractiveMenu:
             elif choice == "5":
                 self._handle_delete_all_generated_data()
             elif choice == "6":
+                self._handle_delete_historical_circuit_data()
+            elif choice == "7":
                 self._view_deletion_audit_log()
 
     def _render_deletion_preview(self, plan: Dict[str, Any]) -> None:
@@ -3071,7 +3020,7 @@ class InteractiveMenu:
         print(f"{Colors.BOLD}Delete Grand Prix Event Data{Colors.RESET}")
         print(f"{Colors.DIM}Isolates and removes cache, raw sessions, and outputs for a single Grand Prix.{Colors.RESET}\n")
 
-        default = datetime.now().year
+        default = get_active_season()
         year = prompt_int("Enter championship season year", min_val=2015, max_val=default, default=default)
         if year is None:
             return
@@ -3183,6 +3132,91 @@ class InteractiveMenu:
             result = self.data_manager.execute_deletion_plan(plan, confirmed=False)
             self._render_deletion_summary(result)
 
+    def _handle_delete_historical_circuit_data(self) -> None:
+        """Handles deletion of previous-years' track qualifying and race CSVs under tracks/<track>/history/."""
+        clear_screen()
+        print_banner(season=get_active_season(), status_text="Historical Circuit Data Management")
+        print(f"{Colors.BOLD}Delete Historical Circuit Data (Previous Years Quali & Race){Colors.RESET}\n")
+
+        all_hist = self.data_manager.discover_historical_circuit_data()
+        total_found = sum(len(v) for v in all_hist.values())
+        if total_found == 0:
+            print_info("No historical circuit qualifying/race datasets found on disk under data/raw/tracks/.")
+            prompt_str("Press [Enter] to return", allow_empty=True)
+            return
+
+        tracks_root = self.data_manager.raw_data_dir / "tracks"
+        available_tracks: List[Tuple[str, str, int]] = []
+        if tracks_root.exists():
+            for t_dir in sorted(p for p in tracks_root.iterdir() if p.is_dir()):
+                t_files = self.data_manager.discover_historical_circuit_data(track_key=t_dir.name)
+                count = sum(len(v) for v in t_files.values())
+                if count > 0:
+                    disp = self.tracks_cfg.get(t_dir.name, {}).get("display_name", t_dir.name.replace("_", " ").title())
+                    available_tracks.append((t_dir.name, disp, count))
+
+        print("  0. All Circuits with Historical Data")
+        for idx, (t_key, disp, count) in enumerate(available_tracks, start=1):
+            print(f"  {idx}. {disp:<30} ({t_key}: {count} files)")
+        print("\n  c. Cancel / Back\n")
+
+        valid_choices = ["0", "c"] + [str(i) for i in range(1, len(available_tracks) + 1)]
+        t_choice = prompt_choice("Select circuit", valid_choices, default="c").lower()
+        if t_choice == "c":
+            return
+
+        if t_choice == "0":
+            sel_track_key = None
+            sel_track_label = "All Circuits"
+        else:
+            sel_track_key, sel_track_label, _ = available_tracks[int(t_choice) - 1]
+
+        print(f"\n{Colors.BOLD}Select Historical Session Category:{Colors.RESET}")
+        print("  1. All Historical Circuit Data (Qualifying + Race + Practice)")
+        print("  2. Qualifying Only")
+        print("  3. Race Only")
+        print("  0. Cancel / Back\n")
+
+        cat_choice = prompt_choice("Select category", ["1", "2", "3", "0"], default="1")
+        if cat_choice == "0":
+            return
+
+        cats_map = {
+            "1": ["qualifying", "race", "practice"],
+            "2": ["qualifying"],
+            "3": ["race"],
+        }
+        selected_cats = cats_map[cat_choice]
+        cat_dict = self.data_manager.discover_historical_circuit_data(
+            track_key=sel_track_key,
+            categories=selected_cats,
+        )
+        flat_files = [f for flist in cat_dict.values() for f in flist]
+        op_label = f"Delete Historical Circuit Data ({sel_track_label})"
+        plan = self.data_manager.build_deletion_preview(
+            flat_files,
+            operation_name=op_label,
+            include_historical=True,
+            operation_type="historical_circuit",
+        )
+
+        self._render_deletion_preview(plan)
+        if plan.get("file_count", 0) == 0:
+            prompt_str("Press [Enter] to return", allow_empty=True)
+            return
+
+        print(f"{Colors.YELLOW}[SECURITY REQUIREMENT]{Colors.RESET} Historical circuit datasets are protected training data.")
+        typed = prompt_str("Type 'DELETE HISTORICAL DATA' to proceed (or press Enter to cancel): ", allow_empty=True)
+        confirmation_phrase = typed.strip()
+        confirmed = (confirmation_phrase == "DELETE HISTORICAL DATA")
+
+        result = self.data_manager.execute_deletion_plan(
+            plan,
+            confirmed=confirmed,
+            confirmation_phrase=confirmation_phrase,
+        )
+        self._render_deletion_summary(result)
+
     def _view_deletion_audit_log(self) -> None:
         """Displays persistent deletion audit records from logs/deletion_audit.jsonl."""
         from apexgrid.data.data_manager import DataManager
@@ -3206,7 +3240,7 @@ class InteractiveMenu:
             color_status = Colors.GREEN if status == "COMPLETED" else (Colors.YELLOW if status == "CANCELLED" else Colors.RED)
             del_count = str(r.get("files_deleted_count", len(r.get("files_deleted", []))))
             bytes_val = r.get("storage_reclaimed_bytes", 0)
-            reclaimed = DataManager._format_size(bytes_val)
+            reclaimed = DataManager.format_size(bytes_val)
             hist = "Yes" if r.get("historical_data_included") else "No"
             rows.append([ts, op[:32], f"{color_status}{status}{Colors.RESET}", del_count, reclaimed, hist])
 

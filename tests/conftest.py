@@ -52,6 +52,36 @@ def _block_live_network(monkeypatch: pytest.MonkeyPatch) -> None:
         pass
 
 
+@pytest.fixture(autouse=True)
+def _isolate_global_registries() -> Any:
+    """Snapshot and restore global driver/team registries around every test."""
+    from apexgrid.utils import driver_mapping, team_mapping
+
+    with driver_mapping._CATALOG_LOCK:
+        snap_catalog = copy.deepcopy(driver_mapping.DRIVER_CATALOG)
+        snap_exact = dict(driver_mapping.EXACT_NAME_TO_CODE)
+        snap_surname = dict(driver_mapping.SURNAME_TO_CODE)
+        snap_name = dict(driver_mapping.NAME_TO_CODE)
+    with team_mapping._TEAM_LOCK:
+        snap_teams = dict(team_mapping.TEAM_ALIASES)
+
+    try:
+        yield
+    finally:
+        with driver_mapping._CATALOG_LOCK:
+            driver_mapping.DRIVER_CATALOG.clear()
+            driver_mapping.DRIVER_CATALOG.update(snap_catalog)
+            driver_mapping.EXACT_NAME_TO_CODE.clear()
+            driver_mapping.EXACT_NAME_TO_CODE.update(snap_exact)
+            driver_mapping.SURNAME_TO_CODE.clear()
+            driver_mapping.SURNAME_TO_CODE.update(snap_surname)
+            driver_mapping.NAME_TO_CODE.clear()
+            driver_mapping.NAME_TO_CODE.update(snap_name)
+        with team_mapping._TEAM_LOCK:
+            team_mapping.TEAM_ALIASES.clear()
+            team_mapping.TEAM_ALIASES.update(snap_teams)
+
+
 @pytest.fixture
 def isolated_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Create an isolated temporary workspace root with config and cache directories."""

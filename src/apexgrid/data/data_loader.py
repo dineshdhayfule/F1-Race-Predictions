@@ -3,7 +3,6 @@ Unified Stage-Aware Data Loader.
 Enforces information cutoffs based on prediction stage.
 """
 
-import json
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
@@ -136,17 +135,20 @@ class DataLoader:
         "post_race",
     ]
 
-    def __init__(self, root_dir: Optional[Path] = None):
+    def __init__(
+        self,
+        root_dir: Optional[Path] = None,
+        calendar_service: Optional[Any] = None,
+        grid_retriever: Optional[Any] = None,
+    ):
+        from apexgrid.utils.json_cache import read_static_json_cached
         from apexgrid.utils.paths import get_cache_dir, get_runtime_root, resolve_config_file
         self._explicit_root = root_dir is not None
         provided = Path(root_dir) if root_dir else get_runtime_root()
         settings_path = resolve_config_file("settings.json", provided if self._explicit_root else None)
-        paths_cfg: Dict[str, str] = {}
-        if settings_path.exists():
-            try:
-                paths_cfg = json.loads(settings_path.read_text(encoding="utf-8")).get("paths", {})
-            except (OSError, json.JSONDecodeError):
-                paths_cfg = {}
+        paths_cfg: Dict[str, str] = read_static_json_cached(settings_path).get("paths", {})
+        if not isinstance(paths_cfg, dict):
+            paths_cfg = {}
         raw_rel = paths_cfg.get("raw_data_dir") or paths_cfg.get("data_raw") or "data/raw"
         proc_rel = paths_cfg.get("processed_data_dir") or "data/processed"
 
@@ -165,15 +167,32 @@ class DataLoader:
             self.raw_data_dir = raw_path if raw_path.is_absolute() else (self.root_dir / raw_path)
             self.processed_data_dir = proc_path if proc_path.is_absolute() else (self.root_dir / proc_path)
         self.cache_dir = get_cache_dir(self.root_dir)
+        self._calendar_service = calendar_service
+        self._grid_retriever = grid_retriever
         self.tracks_config = self._load_tracks_config()
 
+    @property
+    def calendar_service(self) -> Any:
+        if self._calendar_service is None:
+            from apexgrid.data.calendar_service import CalendarService
+
+            self._calendar_service = CalendarService(root_dir=self.root_dir)
+        return self._calendar_service
+
+    @property
+    def grid_retriever(self) -> Any:
+        if self._grid_retriever is None:
+            from apexgrid.data.grid_retriever import StartingGridRetriever
+
+            self._grid_retriever = StartingGridRetriever(self.root_dir)
+        return self._grid_retriever
+
     def _load_tracks_config(self) -> Dict:
+        from apexgrid.utils.json_cache import read_static_json_cached
         from apexgrid.utils.paths import resolve_config_file
         config_path = resolve_config_file("tracks.json", self.root_dir if self._explicit_root else None)
-        if not config_path.exists():
-            return {}
-        with open(config_path, "r", encoding="utf-8") as f:
-            return json.load(f).get("tracks", {})
+        tracks = read_static_json_cached(config_path).get("tracks", {})
+        return tracks if isinstance(tracks, dict) else {}
 
     def get_track_info(self, track_id: str) -> Dict:
         track_key = self._normalize_track_id(track_id, root_dir=self.root_dir)
@@ -187,10 +206,9 @@ class DataLoader:
         circuit_name = profile.display_name
         country = ""
         try:
-            from apexgrid.data.calendar_service import CalendarService
             from apexgrid.utils.season_utils import get_active_season
 
-            event = CalendarService(root_dir=self.root_dir).get_event_by_circuit(
+            event = self.calendar_service.get_event_by_circuit(
                 get_active_season(), track_key or track_id
             )
             if event is not None:
@@ -306,9 +324,8 @@ class DataLoader:
         """
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
-        from apexgrid.data.calendar_service import CalendarService
 
-        service = CalendarService(root_dir=self.root_dir)
+        service = self.calendar_service
         if round_num is not None:
             event = service.get_event_by_round(year, round_num)
         elif track_id:
@@ -385,13 +402,19 @@ class DataLoader:
 
             df_r = self.safe_read_csv(rf, normalize=True, strict=True)
             if df_r is not None and not df_r.empty:
+                from apexgrid.data.schemas import INGEST_RACE_SCHEMA
+
                 df_r["Round"] = r_num
+                df_r = INGEST_RACE_SCHEMA.validate(df_r)
                 races.append(df_r)
 
             if qf.exists():
                 df_q = self.safe_read_csv(qf, normalize=True, strict=True)
                 if df_q is not None and not df_q.empty:
+                    from apexgrid.data.schemas import INGEST_QUALI_SCHEMA
+
                     df_q["Round"] = r_num
+                    df_q = INGEST_QUALI_SCHEMA.validate(df_q)
                     qualis.append(df_q)
 
         race_df = pd.concat(races, ignore_index=True) if races else pd.DataFrame()
@@ -406,10 +429,10 @@ class DataLoader:
         proc_season_dir = self.processed_data_dir / "season" / str(year)
         season_dir = raw_season_dir if raw_season_dir.exists() else proc_season_dir
 
-        from apexgrid.data.calendar_service import CalendarService, CalendarUnavailableError
+        from apexgrid.data.calendar_service import CalendarUnavailableError
 
         try:
-            calendar_events = CalendarService(root_dir=self.root_dir).get_season_schedule(year)
+            calendar_events = self.calendar_service.get_season_schedule(year)
             events_by_round = {event.round_number: event for event in calendar_events}
         except CalendarUnavailableError as exc:
             logger.warning(
@@ -458,13 +481,19 @@ class DataLoader:
             if rf.exists():
                 df_r = self.safe_read_csv(rf, normalize=True, strict=True)
                 if df_r is not None and not df_r.empty:
+                    from apexgrid.data.schemas import INGEST_RACE_SCHEMA
+
                     df_r["Round"] = r_num
+                    df_r = INGEST_RACE_SCHEMA.validate(df_r)
                     races.append(df_r)
 
             if qf.exists():
                 df_q = self.safe_read_csv(qf, normalize=True, strict=True)
                 if df_q is not None and not df_q.empty:
+                    from apexgrid.data.schemas import INGEST_QUALI_SCHEMA
+
                     df_q["Round"] = r_num
+                    df_q = INGEST_QUALI_SCHEMA.validate(df_q)
                     qualis.append(df_q)
 
         race_df = pd.concat(races, ignore_index=True) if races else pd.DataFrame()
@@ -537,7 +566,12 @@ class DataLoader:
                 if fp1_file is not None:
                     df = self.safe_read_csv(fp1_file, normalize=True)
                     if df is not None:
-                        r_sessions["fp1"] = df
+                        from apexgrid.data.session_validation import validate_session_dataframe
+                        ok, errs = validate_session_dataframe(df, "fp1")
+                        if ok:
+                            r_sessions["fp1"] = df
+                        else:
+                            logger.warning(f"Rejecting invalid practice CSV {fp1_file}: {errs}")
 
                 # Sprint Qualifying / Shootout
                 sq_file = _find_session_file(
@@ -565,7 +599,12 @@ class DataLoader:
                     if sf is not None:
                         df = self.safe_read_csv(sf, normalize=True)
                         if df is not None:
-                            r_sessions[s] = df
+                            from apexgrid.data.session_validation import validate_session_dataframe
+                            ok, errs = validate_session_dataframe(df, s)
+                            if ok:
+                                r_sessions[s] = df
+                            else:
+                                logger.warning(f"Rejecting invalid practice CSV {sf}: {errs}")
 
                 # sprint_qualifying and sprint_race remain None for Normal weekends
 
@@ -588,9 +627,7 @@ class DataLoader:
             return None
 
         track_k = self._normalize_track_id(track_id, root_dir=self.root_dir)
-        from apexgrid.data.calendar_service import CalendarService
-
-        event = CalendarService(root_dir=self.root_dir).get_event_by_circuit(year, track_k)
+        event = self.calendar_service.get_event_by_circuit(year, track_k)
         return int(event.round_number) if event is not None else None
 
     def load_target_qualifying(self, track_id: Optional[str] = None, year: Optional[int] = None, track_key: Optional[str] = None, **kwargs) -> Optional[pd.DataFrame]:
@@ -843,6 +880,12 @@ class DataLoader:
                 if p.exists():
                     df = self.safe_read_csv(p, normalize=True)
                     if df is not None:
+                        if s in ("fp1", "fp2", "fp3"):
+                            from apexgrid.data.session_validation import validate_session_dataframe
+                            ok, errs = validate_session_dataframe(df, s)
+                            if not ok:
+                                logger.warning(f"Rejecting invalid practice CSV {p}: {errs}")
+                                continue
                         sessions[s] = df
                         break
 
@@ -885,7 +928,6 @@ class DataLoader:
         Loads the authoritative starting grid via StartingGridRetriever.
         Supports official manifests and fallback to algorithmic FIA resolution.
         """
-        from apexgrid.data.grid_retriever import StartingGridRetriever
         from apexgrid.data.roster_resolver import RosterResolver
         from apexgrid.utils.season_utils import get_active_season
 
@@ -900,8 +942,7 @@ class DataLoader:
             expected_grid_size = RosterResolver.get_expected_grid_size(year, round_num)
 
         track_k = self._normalize_track_id(track_id, root_dir=self.root_dir)
-        retriever = StartingGridRetriever(self.root_dir)
-        return retriever.get_starting_grid(
+        return self.grid_retriever.get_starting_grid(
             track_key=track_k,
             year=year,
             round_num=round_num,

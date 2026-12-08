@@ -2,41 +2,69 @@
 Standardized logging utilities for ApexGrid Motorsport Intelligence Platform.
 """
 
+import contextlib
+import contextvars
+import json
 import logging
+import os
 import sys
-from typing import Optional
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, Iterator, Optional
 
-try:
-    from apexgrid.cli.terminal_ui import HAS_RICH, _supports_color, get_console
-except ImportError:
-    HAS_RICH = False
+_CLI_LOG_EMITTER: Optional[Callable[[str], None]] = None
+_LOG_CONTEXT: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("apexgrid_log_ctx", default=None)
 
-    def get_console():
-        return None
 
-    def _supports_color():
-        return False
+@contextlib.contextmanager
+def bind_log_context(**fields: Any) -> Iterator[None]:
+    """Bind structured correlation fields (e.g. request_id, job_id) to the current async/thread context."""
+    current = dict(_LOG_CONTEXT.get() or {})
+    current.update({k: v for k, v in fields.items() if v is not None})
+    token = _LOG_CONTEXT.set(current)
+    try:
+        yield
+    finally:
+        _LOG_CONTEXT.reset(token)
+
+
+class JsonLogFormatter(logging.Formatter):
+    """Structured JSON log formatter with bound correlation context."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        payload: Dict[str, Any] = {
+            "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "msg": record.getMessage(),
+        }
+        ctx = _LOG_CONTEXT.get()
+        if ctx:
+            payload.update(ctx)
+        if record.exc_info:
+            payload["exc"] = self.formatException(record.exc_info)
+        return json.dumps(payload, default=str)
+
+
+def register_cli_log_emitter(emitter: Optional[Callable[[str], None]]) -> None:
+    """Allow interactive CLI entrypoints to attach a Rich-aware log emitter without utils->cli imports."""
+    global _CLI_LOG_EMITTER
+    _CLI_LOG_EMITTER = emitter
 
 
 class SynchronizedConsoleHandler(logging.Handler):
     """
-    A logging handler that coordinates with Rich's Live/Status displays
-    by routing output through the shared Rich Console instance.
-    Falls back to standard sys.stdout writing when Rich is unavailable,
-    disabled, or in non-TTY/redirected environments.
+    Logging handler that writes to stderr by default and delegates to an
+    optional registered CLI emitter (e.g. Rich Console) when active.
     """
 
     def emit(self, record: logging.LogRecord) -> None:
         try:
             msg = self.format(record)
-            console = get_console() if (HAS_RICH and _supports_color()) else None
-            if console is not None:
-                # console.print coordinates with active Status/Live displays,
-                # clearing the spinner line, printing the log message, and redrawing the spinner.
-                console.print(msg, highlight=False, markup=False, crop=False)
+            if _CLI_LOG_EMITTER is not None and os.environ.get("APEXGRID_LOG_FORMAT", "").lower() != "json":
+                _CLI_LOG_EMITTER(msg)
             else:
-                sys.stdout.write(msg + "\n")
-                sys.stdout.flush()
+                sys.stderr.write(msg + "\n")
+                sys.stderr.flush()
         except RecursionError:
             raise
         except Exception:
@@ -51,10 +79,12 @@ def get_console_handler() -> SynchronizedConsoleHandler:
     global _SHARED_HANDLER
     if _SHARED_HANDLER is None:
         _SHARED_HANDLER = SynchronizedConsoleHandler()
-        formatter = logging.Formatter(
-            "%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S"
-        )
-        _SHARED_HANDLER.setFormatter(formatter)
+        if os.environ.get("APEXGRID_LOG_FORMAT", "").lower() == "json":
+            _SHARED_HANDLER.setFormatter(JsonLogFormatter())
+        else:
+            _SHARED_HANDLER.setFormatter(
+                logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", datefmt="%H:%M:%S")
+            )
     return _SHARED_HANDLER
 
 

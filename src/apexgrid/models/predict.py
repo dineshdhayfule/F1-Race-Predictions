@@ -4,7 +4,7 @@ Inference and Deterministic Prediction Module
 Generates point predictions from trained estimators and produces blended grid expectations.
 """
 
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -166,6 +166,7 @@ class Predictor:
         model_mode: Optional[str] = None,
         stage: Optional[str] = None,
         completed_season_rounds: Optional[int] = None,
+        feature_cols: Optional[Sequence[str]] = None,
     ) -> Tuple[pd.DataFrame, np.ndarray]:
         """
         Calculates deterministic finishing position expectations for each driver.
@@ -219,11 +220,12 @@ class Predictor:
         sel_cfg = self.config.get("model_selection", {})
         mode = str(model_mode or sel_cfg.get("mode", "fixed_ensemble")).lower().strip()
 
-        for col in self.feature_cols:
+        active_feature_cols = list(feature_cols) if feature_cols is not None else list(self.feature_cols)
+        for col in active_feature_cols:
             if col not in target_df.columns:
                 target_df[col] = np.nan
 
-        X = target_df[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+        X = target_df[active_feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
         X_imputed = imputer.transform(X)
 
         max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(target_df), 1))

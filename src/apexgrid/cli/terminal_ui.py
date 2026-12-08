@@ -146,8 +146,12 @@ def get_console() -> Optional[Any]:
     if not HAS_RICH:
         return None
     no_color = bool(os.environ.get("NO_COLOR"))
-    # Create or refresh console instance when NO_COLOR state changes
-    if _CONSOLE_INSTANCE is None or getattr(_CONSOLE_INSTANCE, "_apex_no_color", None) != no_color:
+    is_tty = bool(getattr(sys.stdout, "isatty", lambda: False)())
+    if (
+        _CONSOLE_INSTANCE is None
+        or getattr(_CONSOLE_INSTANCE, "_apex_no_color", None) != no_color
+        or getattr(_CONSOLE_INSTANCE, "_apex_is_tty", None) != is_tty
+    ):
         _CONSOLE_INSTANCE = Console(
             theme=APEX_THEME,
             highlight=False,
@@ -155,6 +159,7 @@ def get_console() -> Optional[Any]:
             color_system=None if (no_color or not _supports_color()) else "auto",
         )
         _CONSOLE_INSTANCE._apex_no_color = no_color
+        _CONSOLE_INSTANCE._apex_is_tty = is_tty
     return _CONSOLE_INSTANCE
 
 
@@ -182,8 +187,15 @@ def _podium_percentage(value: Any) -> str:
 
 
 def clear_screen() -> None:
-    """Clears the console screen safely."""
-    os.system("cls" if os.name == "nt" else "clear")
+    """Clears the console screen safely without spawning a shell subprocess."""
+    if not getattr(sys.stdout, "isatty", lambda: False)():
+        return
+    console = get_console()
+    if console is not None:
+        console.clear()
+    else:
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
 
 
 def print_banner(season: Optional[int] = None, status_text: str = "Motorsport Intelligence Ready") -> None:

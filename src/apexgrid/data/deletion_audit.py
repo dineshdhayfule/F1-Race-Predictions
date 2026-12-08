@@ -9,11 +9,26 @@ Audit records are permanently protected from deletion.
 """
 
 import json
+import os
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from apexgrid.utils.paths import get_runtime_root
+
+_AUDIT_LOCKS_GUARD = threading.Lock()
+_AUDIT_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def _get_audit_lock(path: Path) -> threading.RLock:
+    key = str(path.resolve())
+    with _AUDIT_LOCKS_GUARD:
+        lock = _AUDIT_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _AUDIT_LOCKS[key] = lock
+        return lock
 
 
 class DeletionAuditLogger:
@@ -62,8 +77,13 @@ class DeletionAuditLogger:
             "metadata": metadata or {},
         }
 
-        with open(self.log_path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry) + "\n")
+        lock = _get_audit_lock(self.log_path)
+        line = json.dumps(entry) + "\n"
+        with lock:
+            with open(self.log_path, "a", encoding="utf-8") as f:
+                f.write(line)
+                f.flush()
+                os.fsync(f.fileno())
 
         return entry
 

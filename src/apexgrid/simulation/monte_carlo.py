@@ -41,6 +41,7 @@ class MonteCarloSimulator:
         self.incident_scale = sim_cfg.get("incident_shock_scale", sim_cfg.get("incident_scale", 1.5))
         self.default_sigma = sim_cfg.get("fallback_sigma", sim_cfg.get("default_calibrated_sigma", 2.85))
         self.fallback_dnf_prob = sim_cfg.get("fallback_dnf_prob", 0.158)
+        self.seconds_to_position_scale = float(sim_cfg.get("seconds_to_position_scale", 0.15))
         self.grid_tier_variance_scale = float(np.clip(sim_cfg.get("grid_tier_variance_scale", 0.12), 0.0, 0.35))
 
         # Capability toggles
@@ -50,7 +51,10 @@ class MonteCarloSimulator:
         self.enable_pit_strategy = caps.get("pit_strategy_simulator", False)
 
         strategy_cfg = resolve_config_file("strategy_config.json", self.root_dir) if self.root_dir is not None else None
-        self.race_control_model = RaceControlModel(config_path=strategy_cfg)
+        self.race_control_model = RaceControlModel(
+            config_path=strategy_cfg,
+            sc_gain_scale=self.seconds_to_position_scale,
+        )
         self.weather_model = WeatherModel(config_path=strategy_cfg, root_dir=self.root_dir)
 
     def simulate(
@@ -66,6 +70,10 @@ class MonteCarloSimulator:
         pace_sigma: Optional[float] = None,
         team_residuals: Optional[Dict[str, np.ndarray]] = None,
         seed: Optional[int] = None,
+        enable_race_control: Optional[bool] = None,
+        enable_weather: Optional[bool] = None,
+        enable_pit_strategy: Optional[bool] = None,
+        return_finish_matrix: bool = False,
     ) -> Tuple[pd.DataFrame, Dict[str, Any]]:
         """
         Executes Monte Carlo simulations incorporating strategic, race control, and weather factors.
@@ -93,7 +101,10 @@ class MonteCarloSimulator:
         -------
         tuple of (simulation_results_df, simulation_metadata_dict)
         """
-        self.last_sim_finishes = np.empty((0, 0), dtype=np.int64)
+        use_race_control = self.enable_race_control if enable_race_control is None else bool(enable_race_control)
+        use_weather = self.enable_weather if enable_weather is None else bool(enable_weather)
+        use_pit_strategy = self.enable_pit_strategy if enable_pit_strategy is None else bool(enable_pit_strategy)
+
         if n_simulations is None:
             raise ValueError("n_simulations must be a positive integer; got None.")
         requested_simulations = (
@@ -254,7 +265,6 @@ class MonteCarloSimulator:
             dnf_matrix = np.zeros((num_sims, 0), dtype=bool)
             dnf_counts = np.zeros(0, dtype=np.int64)
             sim_finishes = np.empty((num_sims, 0), dtype=np.int64)
-            self.last_sim_finishes = np.empty((0, 0), dtype=np.int64)
             active_result = pd.DataFrame()
         else:
             # Extract circuit event probabilities for race control
@@ -295,17 +305,18 @@ class MonteCarloSimulator:
                     dtype=float,
                 )
 
-            # Vector of strategy time loss deltas (damped & capped finishing-position score deficit)
+            # Vector of strategy time loss deltas (converted to position units via shared seconds_to_position_scale)
             strat_time_loss = np.zeros(n, dtype=float)
             if "strategy_time_loss_sec" in active_df.columns:
                 strat_time_loss = np.clip(
-                    pd.to_numeric(active_df["strategy_time_loss_sec"], errors="coerce").fillna(0.0).values * 0.025,
+                    pd.to_numeric(active_df["strategy_time_loss_sec"], errors="coerce").fillna(0.0).values
+                    * self.seconds_to_position_scale,
                     0.0,
-                    0.40,
+                    1.50,
                 )
 
             # Weather scenario sampling (S, 1)
-            if self.enable_weather:
+            if use_weather:
                 is_wet = rng.random((num_sims, 1)) < rain_prob
             else:
                 is_wet = np.zeros((num_sims, 1), dtype=bool)
@@ -342,7 +353,7 @@ class MonteCarloSimulator:
             driver_z = rng.normal(0.0, 1.0, size=(num_sims, n))
             combined_z = rho * team_z[:, team_idx] + np.sqrt(1.0 - rho ** 2) * driver_z
             noise = combined_z * sigma_mat
-            if self.enable_pit_strategy:
+            if use_pit_strategy:
                 strat_noise = rng.normal(0.0, 0.75, size=(num_sims, n)) + strat_time_loss[None, :]
             else:
                 strat_noise = 0.0
@@ -351,7 +362,7 @@ class MonteCarloSimulator:
             sim_scores = active_scores[None, :] + wet_offset + noise + strat_noise
 
             # Race control disruption sampling (Safety Car / VSC / Red Flag) for running cars only
-            if self.enable_race_control:
+            if use_race_control:
                 sc_wet_mult = float(self.weather_model.wet_cfg.get("sc_probability_wet_multiplier", 1.40))
                 p_sc_mat = np.where(is_wet, np.clip(p_sc * sc_wet_mult, 0.0, 0.98), p_sc)
                 sim_scores = self.race_control_model.simulate_race_control_disruptions_batch(
@@ -371,7 +382,6 @@ class MonteCarloSimulator:
 
             # Convert scores to finishing ranks (1 to n)
             sim_finishes = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
-            self.last_sim_finishes = sim_finishes
 
         rows = []
         for idx, row in active_df.iterrows():
@@ -421,7 +431,7 @@ class MonteCarloSimulator:
                 "StartingGridStatus": str(row.get("StartingGridStatus", "CLASSIFIED")),
 
                 "ExpectedFinish": round(float(finishes.mean()), 2),
-                "ExpFinishClassified": round(float(finishes[~dnf_matrix[:, idx]].mean()), 2) if (~dnf_matrix[:, idx]).any() else np.nan,
+                "ExpFinishClassified": round(float(finishes[~dnf_matrix[:, idx]].mean()), 2) if (~dnf_matrix[:, idx]).any() else round(float(finishes.mean()), 2),
                 "MedianFinish": int(np.median(finishes)),
                 "WinProbability": round(float(np.mean((finishes == 1) & (~dnf_matrix[:, idx])) * 100), 2),
                 "Top3Probability": round(float(np.mean((finishes <= 3) & (~dnf_matrix[:, idx])) * 100), 2),
@@ -441,7 +451,7 @@ class MonteCarloSimulator:
             }
 
             # Attach strategy recommendation columns if enabled
-            if self.enable_pit_strategy:
+            if use_pit_strategy:
                 if "recommended_strategy" in row and pd.notna(row["recommended_strategy"]):
                     rec_dict["RecommendedStrategy"] = str(row["recommended_strategy"])
                 if "optimal_strategy_stops" in row and pd.notna(row["optimal_strategy_stops"]):
@@ -556,5 +566,8 @@ class MonteCarloSimulator:
             "p_safety_car": round(p_sc, 3),
             "rain_probability": round(rain_prob, 3),
         }
+
+        if return_finish_matrix:
+            summary["sim_finishes"] = sim_finishes
 
         return result, summary

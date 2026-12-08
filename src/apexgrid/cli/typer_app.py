@@ -8,7 +8,6 @@ Tagline: Predicting the Race Beyond the Grid.
 import math
 import sys
 import traceback
-from pathlib import Path
 from typing import TYPE_CHECKING, List, Optional
 
 import typer
@@ -20,11 +19,7 @@ from rich.table import Table
 if TYPE_CHECKING:
     pass
 
-# Root Directory Anchoring — canonical project root (dev) or ~/.apexgrid (pip)
-_PACKAGE_PARENT = Path(__file__).resolve().parents[2]
-if str(_PACKAGE_PARENT) not in sys.path:
-    sys.path.insert(0, str(_PACKAGE_PARENT))
-
+from apexgrid.cli.terminal_ui import get_console
 from apexgrid.utils.paths import get_runtime_root
 from apexgrid.utils.season_utils import MissingSessionTelemetryError, get_active_season
 
@@ -39,7 +34,7 @@ FLAG_YELLOW = "#FFCC00"
 TITANIUM_WHITE = "#F0F0F2"
 MUTED_GREY = "#8A8A93"
 
-console = Console()
+console = get_console() or Console()
 
 from apexgrid.cli.history_commands import history_app
 
@@ -710,7 +705,7 @@ def cmd_clean(
                 r.get("status", "Verified"),
                 r.get("operation_type", "-"),
                 str(r.get("files_deleted_count", 0)),
-                dm._format_size(r.get("storage_reclaimed_bytes", 0)),
+                dm.format_size(r.get("storage_reclaimed_bytes", 0)),
             )
         console.print(table)
         return

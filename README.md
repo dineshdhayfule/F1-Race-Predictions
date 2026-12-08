@@ -7,7 +7,7 @@
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-97%20total-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-116%20total-brightgreen.svg)](tests/)
 
 </div>
 
@@ -43,6 +43,7 @@ FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Ve
 - **Vectorized Monte Carlo (`10,000` default / `25,000` precision):** Residual-calibrated pace variance, empirical DNF hazard draws, venue-specific Safety Car disruption priors, and opt-in wet-weather / pit-strategy sub-models (`capabilities` in `model_config.json`).
 - **Walk-Forward Validation:** Expanding-window chronological validation (`{1…r−1} → r`) with out-of-fold MAE, Spearman, Brier Score, and Ranked Probability Score (RPS). Shuffled k-fold is disabled.
 - **Historical Analytics (1950–2026):** 11 CLI modules covering driver stats, teammate H2H, qualifying, race craft, circuits, standings, sessions, dominance, records, reliability, and eras.
+- **Stateless & Service-Ready Core:** Immutable `RunExecutionSpec` / `CapabilitiesSpec` contracts, headless `services/` (`StageAvailabilityService`, `ReadinessAuditService`, `EvaluationService`), pluggable `CacheBackend` / `ArtifactStore` storage, thread-safe `DriverRegistry` / `TeamRegistry`, bounded worker parallelism (`APEXGRID_RF_N_JOBS`), and structured JSON logging (`JsonLogFormatter`).
 
 ---
 
@@ -140,7 +141,7 @@ Run `apexgrid` (or `python main.py`) with no arguments to open the 8-option term
 | 5 | **Historical Statistics** | 11 analytics modules (1950–2026) |
 | 6 | **System Health** | Dependency, config, and dataset checks |
 | 7 | **Configuration** | Circuit parameters and model settings |
-| 8 | **Data Management** | Preview and prune cached files |
+| 8 | **Data Management** | Preview and prune caches, datasets, predictions, and historical circuit data |
 
 ---
 
@@ -195,16 +196,18 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 | [`src/apexgrid/config/tracks.json`](src/apexgrid/config/tracks.json) | 24 championship circuits, lengths, types, calendar rounds |
 | [`src/apexgrid/config/strategy_config.json`](src/apexgrid/config/strategy_config.json) | Tire compounds, pit loss times, 30 circuit strategy priors |
 | [`src/apexgrid/config/settings.json`](src/apexgrid/config/settings.json) | Raw/processed data paths, cache directory, and output directory |
+| [`src/apexgrid/config/climate_defaults.json`](src/apexgrid/config/climate_defaults.json) | Externalized circuit climate defaults (temperature, rain probability, humidity) |
 
 ---
 
 ## Testing
 
-**97 tests** across the test suite (`92` fast tests + `5` `@pytest.mark.slow` tests):
+**116 tests** across the test suite (`111` fast tests + `5` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite
 pytest -q                 # full suite
+ruff check src tests      # lint check
 pytest tests/test_walk_forward.py
 pytest tests/test_feature_engineering.py
 pytest tests/test_simulation.py

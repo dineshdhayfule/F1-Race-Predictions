@@ -29,7 +29,7 @@ DEFAULT_STRATEGY_CFG_PATH = get_config_path("strategy_config.json")
 class RaceControlModel:
     """Estimates and simulates Safety Car, VSC, and Red Flag disruptions."""
 
-    def __init__(self, config_path: Optional[Path] = None):
+    def __init__(self, config_path: Optional[Path] = None, sc_gain_scale: float = 0.15):
         cfg_path = config_path or DEFAULT_STRATEGY_CFG_PATH
         if cfg_path.exists():
             with open(cfg_path, "r", encoding="utf-8") as f:
@@ -38,6 +38,7 @@ class RaceControlModel:
             self.config = {}
 
         self.circuit_priors = self.config.get("circuit_priors", {})
+        self.sc_gain_scale = float(sc_gain_scale)
 
     def get_circuit_event_probabilities(
         self,
@@ -86,6 +87,7 @@ class RaceControlModel:
         p_red_flag: float,
         rng: np.random.Generator,
         incident_shock_scale: float = 1.2,
+        sc_gain_scale: Optional[float] = None,
     ) -> Tuple[np.ndarray, Dict[str, bool]]:
         """
         Simulates race control interventions for a single Monte Carlo run.
@@ -112,6 +114,7 @@ class RaceControlModel:
                 return int(rng.integers(low, high))
             return int(rng.randint(low, high))
 
+        gain_scale = self.sc_gain_scale if sc_gain_scale is None else float(sc_gain_scale)
         if has_sc:
             # Field compression: shrink distance between cars towards mean
             mean_score = np.mean(scores)
@@ -122,7 +125,7 @@ class RaceControlModel:
             # 2 to 4 random runners happen to pit at optimal SC moment, gaining 1.5 to 3.0 seconds
             n_lucky = _rand_int(2, 5)
             lucky_indices = rng.choice(n, size=min(n_lucky, n), replace=False)
-            scores[lucky_indices] -= rng.uniform(1.2, 2.8, size=len(lucky_indices))
+            scores[lucky_indices] -= rng.uniform(1.5, 3.0, size=len(lucky_indices)) * gain_scale
 
         elif has_vsc:
             # VSC has milder compression (~10%) and smaller pit advantage
@@ -130,7 +133,7 @@ class RaceControlModel:
             scores = mean_score + 0.90 * (scores - mean_score)
             n_lucky = _rand_int(1, 3)
             lucky_indices = rng.choice(n, size=min(n_lucky, n), replace=False)
-            scores[lucky_indices] -= rng.uniform(0.6, 1.4, size=len(lucky_indices))
+            scores[lucky_indices] -= rng.uniform(0.6, 1.4, size=len(lucky_indices)) * gain_scale
 
         if has_rf:
             # Red flag neutralizes tyre degradation across the field and injects restart volatility
@@ -148,6 +151,7 @@ class RaceControlModel:
         p_red_flag: float,
         rng: np.random.Generator,
         incident_shock_scale: float = 1.2,
+        sc_gain_scale: Optional[float] = None,
     ) -> np.ndarray:
         """
         Vectorized batch simulation of SC, VSC, and Red Flag disruptions over (S, N) arrays.
@@ -170,6 +174,7 @@ class RaceControlModel:
         scores = np.where(has_sc & running, mean_score + 0.75 * (scores - mean_score), scores)
         scores = np.where(has_vsc & running, mean_score + 0.90 * (scores - mean_score), scores)
 
+        gain_scale = self.sc_gain_scale if sc_gain_scale is None else float(sc_gain_scale)
         # Opportunistic cheap pit stops under SC/VSC via per-simulation random rank of running cars
         if np.any(has_sc) or np.any(has_vsc):
             pit_keys = np.where(running, rng.random((num_sims, n)), 2.0)
@@ -178,13 +183,13 @@ class RaceControlModel:
             if np.any(has_sc):
                 n_lucky_sc = rng.integers(2, 5, size=(num_sims, 1))
                 lucky_sc = has_sc & running & (pit_order < n_lucky_sc)
-                sc_gain = rng.uniform(1.2, 2.8, size=(num_sims, 1))
+                sc_gain = rng.uniform(1.5, 3.0, size=(num_sims, 1)) * gain_scale
                 scores = np.where(lucky_sc, scores - sc_gain, scores)
 
             if np.any(has_vsc):
                 n_lucky_vsc = rng.integers(1, 3, size=(num_sims, 1))
                 lucky_vsc = has_vsc & running & (pit_order < n_lucky_vsc)
-                vsc_gain = rng.uniform(0.6, 1.4, size=(num_sims, 1))
+                vsc_gain = rng.uniform(0.6, 1.4, size=(num_sims, 1)) * gain_scale
                 scores = np.where(lucky_vsc, scores - vsc_gain, scores)
 
         if np.any(has_rf):

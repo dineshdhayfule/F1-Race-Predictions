@@ -457,16 +457,7 @@ def validate_and_format_practice_laps(
         laps = None
 
     if laps is None or not isinstance(laps, pd.DataFrame) or laps.empty:
-        return validate_and_format_session_results(
-            session=session,
-            expected_year=expected_year,
-            expected_round=expected_round,
-            event_name=event_name,
-            circuit_name=circuit_name,
-            country=country,
-            canonical_type=canonical_type,
-            original_session_name=original_session_name,
-        )
+        return False, f"No practice lap telemetry available for {canonical_type}.", None
 
     laps = laps.copy().reset_index(drop=True)
     if "LapTime" in laps.columns:

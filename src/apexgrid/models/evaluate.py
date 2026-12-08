@@ -5,8 +5,9 @@ Performs chronological out-of-fold walk-forward validation across season rounds.
 Calculates MAE, RMSE, Spearman correlation, Top-K overlap, and calibration residuals.
 """
 
+import os
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -137,6 +138,7 @@ class ModelEvaluator:
         stage: Optional[str] = None,
         custom_weights: Optional[Tuple[float, float]] = None,
         apply_grid_blending: bool = True,
+        feature_cols: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """
         Executes chronological walk-forward validation.
@@ -146,6 +148,7 @@ class ModelEvaluator:
         If stage is an early pre-qualifying stage (e.g. pre_fp1..after_fp3),
         Sunday starting-grid features are masked out in evaluation to prevent leakage.
         """
+        active_feature_cols = list(feature_cols) if feature_cols is not None else list(self.feature_cols)
         empirical_dnf_rate = 0.158
         if training_df is not None and "driver_dnf_rate" in training_df.columns:
             mean_val = pd.to_numeric(training_df["driver_dnf_rate"], errors="coerce").mean()
@@ -431,7 +434,7 @@ class ModelEvaluator:
                 failed_folds.append({"round": r, "reason": "empty_testing_fold"})
                 continue
 
-            for col in self.feature_cols:
+            for col in active_feature_cols:
                 if col not in train.columns:
                     train[col] = np.nan
                 if col not in test.columns:
@@ -442,8 +445,8 @@ class ModelEvaluator:
                 test = apply_stage_feature_mask(test, stage)
 
             imputer = create_feature_imputer(strategy="median")
-            X_train_df = train[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
-            X_test_df = test[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_train_df = train[active_feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_test_df = test[active_feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
             X_train = imputer.fit_transform(X_train_df)
             X_test = imputer.transform(X_test_df)
 
@@ -453,12 +456,14 @@ class ModelEvaluator:
 
             # Random Forest
             rf_cfg = self.model_cfg.get("random_forest", {})
+            env_jobs = os.environ.get("APEXGRID_RF_N_JOBS")
+            rf_n_jobs = int(env_jobs) if env_jobs is not None and env_jobs.strip() else int(rf_cfg.get("n_jobs", -1))
             rf = RandomForestRegressor(
                 n_estimators=rf_cfg.get("n_estimators", 500),
                 max_depth=rf_cfg.get("max_depth", 8),
                 min_samples_leaf=rf_cfg.get("min_samples_leaf", 2),
                 random_state=self.random_state,
-                n_jobs=int(rf_cfg.get("n_jobs", -1)),
+                n_jobs=rf_n_jobs,
             )
             rf.fit(X_train, y_train, sample_weight=train_sample_weights)
             rf_pred = rf.predict(X_test)
@@ -1010,6 +1015,7 @@ class ModelEvaluator:
         training_df: pd.DataFrame,
         stage: Optional[str] = None,
         n_simulations: int = 2000,
+        feature_cols: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """
         Evaluate out-of-fold probabilistic calibration (Brier scores for Win, Top3,
@@ -1018,6 +1024,7 @@ class ModelEvaluator:
         """
         from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 
+        active_feature_cols = list(feature_cols) if feature_cols is not None else list(self.feature_cols)
         if training_df is None or training_df.empty or "Round" not in training_df.columns:
             return {
                 "status": "UNAVAILABLE",
@@ -1077,7 +1084,7 @@ class ModelEvaluator:
                 logger.warning(f"Skipping probabilistic calibration fold Round {r}: empty train or test.")
                 continue
 
-            for col in self.feature_cols:
+            for col in active_feature_cols:
                 if col not in train.columns:
                     train[col] = np.nan
                 if col not in test.columns:
@@ -1088,8 +1095,8 @@ class ModelEvaluator:
                 test = apply_stage_feature_mask(test, stage)
 
             imputer = create_feature_imputer(strategy="median")
-            X_train_df = train[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
-            X_test_df = test[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_train_df = train[active_feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+            X_test_df = test[active_feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
             X_train = imputer.fit_transform(X_train_df)
             X_test = imputer.transform(X_test_df)
             y_train = train["ActualFinish"].values
@@ -1097,12 +1104,14 @@ class ModelEvaluator:
             cal_sample_weights = compute_race_sample_weights(train)
 
             rf_cfg = self.model_cfg.get("random_forest", {})
+            env_jobs = os.environ.get("APEXGRID_RF_N_JOBS")
+            rf_n_jobs = int(env_jobs) if env_jobs is not None and env_jobs.strip() else int(rf_cfg.get("n_jobs", -1))
             rf = RandomForestRegressor(
                 n_estimators=rf_cfg.get("n_estimators", 500),
                 max_depth=rf_cfg.get("max_depth", 8),
                 min_samples_leaf=rf_cfg.get("min_samples_leaf", 2),
                 random_state=self.random_state,
-                n_jobs=int(rf_cfg.get("n_jobs", -1)),
+                n_jobs=rf_n_jobs,
             )
             rf.fit(X_train, y_train, sample_weight=cal_sample_weights)
 
@@ -1175,13 +1184,14 @@ class ModelEvaluator:
             target_sim_df["__actual_finish"] = y_test
             c_key, _ = self._resolve_circuit_info(test, r)
 
-            sim_df, _ = simulator.simulate(
+            sim_df, sim_meta = simulator.simulate(
                 target_sim_df,
                 preds,
                 residuals=res_arr,
                 circuit_key=c_key,
                 n_simulations=n_simulations,
                 seed=self.random_state + int(r),
+                return_finish_matrix=True,
             )
             merged = pd.merge(
                 sim_df,
@@ -1200,7 +1210,7 @@ class ModelEvaluator:
                 win_b = top3_b = pts_b = float("nan")
 
             # Align simulated rank columns to active target_sim_df rows for exact RPS
-            sim_finishes = getattr(simulator, "last_sim_finishes", None)
+            sim_finishes = sim_meta.pop("sim_finishes", None)
             if "StartingGridStatus" in target_sim_df.columns:
                 active_mask = ~target_sim_df["StartingGridStatus"].astype(str).str.upper().isin({"DNS", "DSQ"})
             else:

@@ -407,6 +407,68 @@ def apply_stage_feature_mask(df: pd.DataFrame, stage: Optional[str]) -> pd.DataF
     return df
 
 
+def load_prior_circuit_history(
+    races_df: Optional[pd.DataFrame],
+    target_year: Optional[int],
+    target_round: Optional[int],
+    root_dir: Optional[Path] = None,
+    lookback_years: int = 3,
+) -> pd.DataFrame:
+    """Load deduplicated historical race finishes strictly prior to (target_year, target_round)."""
+    frames: List[pd.DataFrame] = []
+    if races_df is not None and not races_df.empty:
+        frames.append(races_df.copy())
+
+    if target_year is not None and root_dir is not None:
+        season_base = Path(root_dir) / "data" / "raw" / "season"
+        for prev_y in range(int(target_year) - lookback_years, int(target_year)):
+            prev_dir = season_base / str(prev_y)
+            if not prev_dir.exists():
+                continue
+            for csv_path in sorted(prev_dir.glob(f"{prev_y}_round_*_race.csv")):
+                try:
+                    df_csv = pd.read_csv(csv_path)
+                    if "Year" not in df_csv.columns:
+                        df_csv["Year"] = prev_y
+                    frames.append(df_csv)
+                except Exception:
+                    continue
+
+    if not frames:
+        return pd.DataFrame()
+
+    combined = pd.concat(frames, ignore_index=True)
+    if "Abbreviation" not in combined.columns and "Driver" in combined.columns:
+        combined["Abbreviation"] = combined["Driver"]
+    if "Abbreviation" not in combined.columns or "Round" not in combined.columns:
+        return pd.DataFrame()
+
+    combined["Abbreviation"] = normalize_driver_series(combined["Abbreviation"])
+    combined["Round"] = pd.to_numeric(combined["Round"], errors="coerce")
+    if "Year" in combined.columns:
+        combined["Year"] = pd.to_numeric(combined["Year"], errors="coerce")
+    elif target_year is not None:
+        combined["Year"] = int(target_year)
+    else:
+        combined["Year"] = 0
+
+    combined = combined.dropna(subset=["Year", "Round", "Abbreviation"]).copy()
+    if combined.empty:
+        return pd.DataFrame()
+    combined["Year"] = combined["Year"].astype(int)
+    combined["Round"] = combined["Round"].astype(int)
+
+    if target_year is not None and target_round is not None:
+        strict_prior = (combined["Year"] < int(target_year)) | (
+            (combined["Year"] == int(target_year)) & (combined["Round"] < int(target_round))
+        )
+        combined = combined.loc[strict_prior].copy()
+
+    combined = combined.sort_values(["Year", "Round", "Abbreviation"], kind="mergesort")
+    combined = combined.drop_duplicates(subset=["Year", "Round", "Abbreviation"], keep="first")
+    return combined.reset_index(drop=True)
+
+
 class FeatureEngineer:
     """Unified feature engineering engine for Formula 1 race prediction."""
 
@@ -470,6 +532,32 @@ class FeatureEngineer:
             "circuit_is_street": float(profile.circuit_type in {"street", "temporary"}),
         }
 
+    def _resolve_capabilities(self, capabilities: Optional[Any]) -> Dict[str, bool]:
+        if capabilities is None:
+            return {
+                "race_pace_intelligence": self.enable_race_pace,
+                "tire_degradation_modeling": self.enable_tire_degradation,
+                "pit_strategy_simulator": self.enable_pit_strategy,
+                "race_control_model": self.enable_race_control,
+                "weather_aware_prediction": self.enable_weather,
+            }
+        if hasattr(capabilities, "race_pace_intelligence"):
+            return {
+                "race_pace_intelligence": bool(capabilities.race_pace_intelligence),
+                "tire_degradation_modeling": bool(capabilities.tire_degradation_modeling),
+                "pit_strategy_simulator": bool(capabilities.pit_strategy_simulator),
+                "race_control_model": bool(capabilities.race_control_model),
+                "weather_aware_prediction": bool(capabilities.weather_aware_prediction),
+            }
+        caps = dict(capabilities)
+        return {
+            "race_pace_intelligence": bool(caps.get("race_pace_intelligence", self.enable_race_pace)),
+            "tire_degradation_modeling": bool(caps.get("tire_degradation_modeling", self.enable_tire_degradation)),
+            "pit_strategy_simulator": bool(caps.get("pit_strategy_simulator", self.enable_pit_strategy)),
+            "race_control_model": bool(caps.get("race_control_model", self.enable_race_control)),
+            "weather_aware_prediction": bool(caps.get("weather_aware_prediction", self.enable_weather)),
+        }
+
     def build_training_dataset(
         self,
         races_df: pd.DataFrame,
@@ -477,6 +565,8 @@ class FeatureEngineer:
         practice_sessions_by_round: Dict[int, Dict[str, pd.DataFrame]],
         train_rounds: List[int],
         stage: Optional[str] = None,
+        capabilities: Optional[Any] = None,
+        expected_grid_size: Optional[int] = None,
     ) -> pd.DataFrame:
         """
         Builds the training dataset across completed historical rounds.
@@ -504,6 +594,12 @@ class FeatureEngineer:
         rows = []
         profiles_by_round: Dict[int, TrackProfile] = {}
         prior_circuit_finishes: Dict[Tuple[str, str], List[float]] = {}
+        caps_resolved = self._resolve_capabilities(capabilities)
+        default_grid_size = (
+            int(expected_grid_size)
+            if (expected_grid_size is not None and int(expected_grid_size) > 0)
+            else self.expected_grid_size
+        )
         logger.info(f"Building training features across {len(train_rounds)} rounds: {train_rounds}")
 
         stage_clean = str(stage).lower().strip() if stage else None
@@ -515,25 +611,35 @@ class FeatureEngineer:
         if ordered_train_rounds and races_df is not None and not races_df.empty and "Round" in races_df.columns:
             min_r = ordered_train_rounds[0]
             round_num_s = pd.to_numeric(races_df["Round"], errors="coerce")
-            pre_races = races_df[round_num_s < min_r].copy()
+            min_r_rows = races_df[round_num_s == min_r]
+            min_r_year: Optional[int] = None
+            if not min_r_rows.empty and "Year" in min_r_rows.columns:
+                yr_vals = pd.to_numeric(min_r_rows["Year"], errors="coerce").dropna()
+                if not yr_vals.empty:
+                    min_r_year = int(yr_vals.min())
+            elif "Year" in races_df.columns:
+                yr_vals = pd.to_numeric(races_df["Year"], errors="coerce").dropna()
+                if not yr_vals.empty:
+                    min_r_year = int(yr_vals.min())
+
+            pre_races = load_prior_circuit_history(
+                races_df=races_df[round_num_s < min_r].copy(),
+                target_year=min_r_year,
+                target_round=min_r,
+                root_dir=self.root_dir,
+            )
             if not pre_races.empty:
-                pre_races["_r_sort"] = pd.to_numeric(pre_races["Round"], errors="coerce")
-                pre_races = pre_races.sort_values("_r_sort")
-                if "Abbreviation" not in pre_races.columns and "Driver" in pre_races.columns:
-                    pre_races["Abbreviation"] = pre_races["Driver"]
-                if "Abbreviation" in pre_races.columns:
-                    pre_races["Abbreviation"] = normalize_driver_series(pre_races["Abbreviation"])
-                    for _, pr in pre_races.iterrows():
-                        if classify_race_status(pr.get("Status")) == "FINISHED":
-                            p_fin = pd.to_numeric(pr.get("Position"), errors="coerce")
-                            p_drv = str(pr.get("Abbreviation", "")).strip()
-                            if pd.notna(p_fin) and p_drv:
-                                p_raw_c = next(
-                                    (str(pr[c]) for c in ("Race", "EventName", "Circuit", "Track") if c in pr.index and pd.notna(pr[c])),
-                                    "",
-                                )
-                                p_ckey = TrackProfileResolver.get_profile(p_raw_c, root_dir=self.root_dir).track_key
-                                prior_circuit_finishes.setdefault((p_drv, p_ckey), []).append(float(p_fin))
+                for _, pr in pre_races.iterrows():
+                    if classify_race_status(pr.get("Status")) == "FINISHED":
+                        p_fin = pd.to_numeric(pr.get("Position"), errors="coerce")
+                        p_drv = str(pr.get("Abbreviation", "")).strip()
+                        if pd.notna(p_fin) and p_drv:
+                            p_raw_c = next(
+                                (str(pr[c]) for c in ("Race", "EventName", "Circuit", "Track") if c in pr.index and pd.notna(pr[c])),
+                                "",
+                            )
+                            p_ckey = TrackProfileResolver.get_profile(p_raw_c, root_dir=self.root_dir).track_key
+                            prior_circuit_finishes.setdefault((p_drv, p_ckey), []).append(float(p_fin))
 
         for r in ordered_train_rounds:
             race = races_df[pd.to_numeric(races_df["Round"], errors="coerce") == r].copy()
@@ -579,9 +685,11 @@ class FeatureEngineer:
             round_grid_size = (
                 RosterResolver.get_expected_grid_size(year_val, r)
                 if year_val is not None
-                else self.expected_grid_size
+                else default_grid_size
             )
-            dform, tform = build_season_form(r, races_df, qualis_df, alpha=self.ewma_alpha)
+            dform, tform = build_season_form(
+                r, races_df, qualis_df, alpha=self.ewma_alpha, target_year=year_val
+            )
             prior_races = races_df[races_df["Round"] < r]
             grid_conv_map = compute_grid_conversion_map(prior_races, expected_grid_size=round_grid_size)
 
@@ -613,7 +721,7 @@ class FeatureEngineer:
                     quali_positions=q_pos_map,
                     expected_grid_size=round_grid_size
                 )
-                if self.enable_race_pace
+                if caps_resolved["race_pace_intelligence"]
                 else pd.DataFrame(columns=["Abbreviation"])
             )
 
@@ -643,7 +751,7 @@ class FeatureEngineer:
                     stage=stage_clean,
                     warning_tracker=td_warning_tracker,
                 )
-                if self.enable_tire_degradation
+                if caps_resolved["tire_degradation_modeling"]
                 else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
             )
             td_feats = _ensure_driver_feature_schema(
@@ -658,7 +766,7 @@ class FeatureEngineer:
                     circuit_type=track_profile.circuit_type,
                     track_profile=track_profile,
                 )
-                if self.enable_race_control
+                if caps_resolved["race_control_model"]
                 else pd.DataFrame(columns=["Abbreviation"])
             )
 
@@ -671,7 +779,7 @@ class FeatureEngineer:
                     stage=stage or "after_qualifying",
                     season_races_df=races_df[races_df["Round"] < r] if "Round" in races_df.columns else None,
                 )
-                if self.enable_weather
+                if caps_resolved["weather_aware_prediction"]
                 else pd.DataFrame()
             )
             rp_feats = _ensure_driver_feature_schema(rp_feats, "Race pace")
@@ -907,7 +1015,7 @@ class FeatureEngineer:
         if stage is not None:
             df = apply_stage_feature_mask(df, stage)
 
-        if self.enable_pit_strategy:
+        if caps_resolved["pit_strategy_simulator"]:
             for rnd_val, rnd_group in df.groupby("Round"):
                 try:
                     rnd_race = races_df[races_df["Round"] == rnd_val] if "Round" in races_df.columns else pd.DataFrame()
@@ -968,6 +1076,7 @@ class FeatureEngineer:
         expected_grid_size: Optional[int] = None,
         weekend_only: bool = False,
         track_profile: Optional[TrackProfile] = None,
+        capabilities: Optional[Any] = None,
     ) -> pd.DataFrame:
         """
         Builds the target feature dataset for the upcoming race.
@@ -1003,6 +1112,7 @@ class FeatureEngineer:
             Target features with exactly expected_grid_size rows and no ActualFinish column.
         """
         effective_expected_size = expected_grid_size if (expected_grid_size is not None and expected_grid_size > 0) else self.expected_grid_size
+        caps_resolved = self._resolve_capabilities(capabilities)
         logger.info(f"Building target features for {track_name} (Round {target_round}, Stage: {stage})...")
 
         stage_clean = str(stage).lower().strip() if stage else None
@@ -1148,10 +1258,20 @@ class FeatureEngineer:
         sq_feats = build_sprint_qualifying_features(sq_df, drivers)
         sr_feats = build_sprint_race_features(sr_df, drivers)
 
+        target_year_val = None
+        if season_races_df is not None and not season_races_df.empty and "Year" in season_races_df.columns:
+            yr_nums = pd.to_numeric(season_races_df["Year"], errors="coerce").dropna()
+            if not yr_nums.empty:
+                target_year_val = int(yr_nums.max())
+
         # Strict chronological form and grid conversion up to Round < target_round
         if not weekend_only and season_races_df is not None and not season_races_df.empty:
             dform, tform = build_season_form(
-                target_round, season_races_df, season_qualis_df, alpha=self.ewma_alpha
+                target_round,
+                season_races_df,
+                season_qualis_df,
+                alpha=self.ewma_alpha,
+                target_year=target_year_val,
             )
             prior_target_races = season_races_df[season_races_df["Round"] < target_round]
             target_conv_map = compute_grid_conversion_map(prior_target_races, expected_grid_size=effective_expected_size)
@@ -1191,7 +1311,7 @@ class FeatureEngineer:
                 quali_positions=q_pos_map,
                 expected_grid_size=effective_expected_size
             )
-            if self.enable_race_pace
+            if caps_resolved["race_pace_intelligence"]
             else pd.DataFrame(columns=["Abbreviation"])
         )
 
@@ -1205,54 +1325,32 @@ class FeatureEngineer:
         circuit_hist_map: Dict[str, float] = {}
         if not weekend_only:
             from apexgrid.features.season_features import ewma as _ewma
-            hist_frames: List[pd.DataFrame] = []
-            if not prior_target_races.empty and "Abbreviation" in prior_target_races.columns:
-                hist_frames.append(prior_target_races)
-            # When cross-season fallback is inactive (e.g., Round 5+), prior_target_races only has
-            # current-season rounds; supplement with prior seasons' race CSVs at canonical_key.
-            target_year_val = None
-            if season_races_df is not None and not season_races_df.empty and "Year" in season_races_df.columns:
-                yr_nums = pd.to_numeric(season_races_df["Year"], errors="coerce").dropna()
-                if not yr_nums.empty:
-                    target_year_val = int(yr_nums.max())
-            if target_year_val is not None and self.root_dir is not None:
-                season_base = Path(self.root_dir) / "data" / "raw" / "season"
-                for prev_y in range(target_year_val - 3, target_year_val):
-                    prev_dir = season_base / str(prev_y)
-                    if not prev_dir.exists():
-                        continue
-                    for csv_path in sorted(prev_dir.glob(f"{prev_y}_round_*_race.csv")):
-                        try:
-                            hist_frames.append(pd.read_csv(csv_path))
-                        except Exception:
-                            continue
-            if hist_frames:
-                combined_hist = pd.concat(hist_frames, ignore_index=True)
+            combined_hist = load_prior_circuit_history(
+                races_df=prior_target_races if not prior_target_races.empty else None,
+                target_year=target_year_val,
+                target_round=target_round,
+                root_dir=self.root_dir,
+            )
+            if not combined_hist.empty:
                 c_col = next((c for c in ("Circuit", "Track", "EventName", "Race") if c in combined_hist.columns), None)
                 if c_col is not None:
-                    sort_cols = [c for c in ("Year", "Round") if c in combined_hist.columns]
-                    p_sorted = combined_hist.sort_values(sort_cols) if sort_cols else combined_hist
-                    matched = p_sorted[
-                        p_sorted[c_col].astype(str).apply(lambda v: resolve_circuit_key(v, root_dir=self.root_dir) == canonical_key)
+                    matched = combined_hist[
+                        combined_hist[c_col].astype(str).apply(lambda v: resolve_circuit_key(v, root_dir=self.root_dir) == canonical_key)
                     ].copy()
-                    if "Abbreviation" not in matched.columns and "Driver" in matched.columns:
-                        matched["Abbreviation"] = matched["Driver"]
-                    if "Abbreviation" in matched.columns:
-                        matched["Abbreviation"] = normalize_driver_series(matched["Abbreviation"])
-                        for c_drv, c_grp in matched.groupby("Abbreviation"):
-                            fin_vals = pd.to_numeric(c_grp.get("Position"), errors="coerce").dropna().tolist()
-                            if "Status" in c_grp.columns:
-                                fin_vals = [
-                                    float(p) for p, st in zip(
-                                        pd.to_numeric(c_grp["Position"], errors="coerce"),
-                                        c_grp["Status"],
-                                    )
-                                    if pd.notna(p) and classify_race_status(st) == "FINISHED"
-                                ]
-                            if fin_vals:
-                                circuit_hist_map[str(c_drv)] = float(
-                                    _ewma(fin_vals, alpha=self.ewma_alpha)
+                    for c_drv, c_grp in matched.groupby("Abbreviation"):
+                        fin_vals = pd.to_numeric(c_grp.get("Position"), errors="coerce").dropna().tolist()
+                        if "Status" in c_grp.columns:
+                            fin_vals = [
+                                float(p) for p, st in zip(
+                                    pd.to_numeric(c_grp["Position"], errors="coerce"),
+                                    c_grp["Status"],
                                 )
+                                if pd.notna(p) and classify_race_status(st) == "FINISHED"
+                            ]
+                        if fin_vals:
+                            circuit_hist_map[str(c_drv)] = float(
+                                _ewma(fin_vals, alpha=self.ewma_alpha)
+                            )
 
         # Capability 2: Tire Degradation Modeling
         td_target_tracker = TyreDegWarningTracker()
@@ -1267,7 +1365,7 @@ class FeatureEngineer:
                 stage=stage_clean,
                 warning_tracker=td_target_tracker,
             )
-            if self.enable_tire_degradation
+            if caps_resolved["tire_degradation_modeling"]
             else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
         )
         td_target_tracker.flush()
@@ -1283,7 +1381,7 @@ class FeatureEngineer:
                 circuit_type=resolved_profile.circuit_type,
                 track_profile=resolved_profile,
             )
-            if self.enable_race_control
+            if caps_resolved["race_control_model"]
             else pd.DataFrame(columns=["Abbreviation"])
         )
 
@@ -1300,7 +1398,7 @@ class FeatureEngineer:
                     else season_races_df
                 ),
             )
-            if self.enable_weather
+            if caps_resolved["weather_aware_prediction"]
             else pd.DataFrame()
         )
         rp_feats = _ensure_driver_feature_schema(rp_feats, "Race pace")
@@ -1494,11 +1592,11 @@ class FeatureEngineer:
             target_df = apply_stage_feature_mask(target_df, stage)
 
         defaulted_groups: List[str] = []
-        if not self.enable_tire_degradation or td_feats.empty:
+        if not caps_resolved["tire_degradation_modeling"] or td_feats.empty:
             defaulted_groups.append("tyre_degradation")
         if rc_feats.empty:
             defaulted_groups.append("race_control")
-        if not self.enable_weather or w_feats.empty:
+        if not caps_resolved["weather_aware_prediction"] or w_feats.empty:
             defaulted_groups.append("weather")
 
         # Capability 3: Grid Strategy Simulation
@@ -1517,7 +1615,7 @@ class FeatureEngineer:
                     track_profile=resolved_profile,
                     stage=stage_clean,
                 )
-                if self.enable_pit_strategy
+                if caps_resolved["pit_strategy_simulator"]
                 else pd.DataFrame()
             )
             if not strat_df.empty:

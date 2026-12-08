@@ -180,6 +180,7 @@ class DataManager:
         # Historical training datasets protection by default
         if not include_historical:
             from apexgrid.utils.season_utils import get_active_season
+
             active_year = get_active_season()
             # Past seasons are retained regardless of the configured storage directory.
             raw_parts = resolved.relative_to(self.raw_data_dir).parts if resolved.is_relative_to(self.raw_data_dir) else ()
@@ -555,6 +556,65 @@ class DataManager:
 
         return {k: sorted(list(set(v))) for k, v in event_files.items()}
 
+    def discover_historical_circuit_data(
+        self,
+        track_key: Optional[str] = None,
+        categories: Optional[List[str]] = None,
+    ) -> Dict[str, List[Path]]:
+        """
+        Discovers previous-years' track-specific historical datasets under
+        ``data/raw/tracks/<track>/history/`` and prior-season ``data/raw/tracks/<track>/<year>/``.
+        """
+        valid_cats = {"qualifying", "race", "practice"}
+        selected_cats = set(categories) if categories else valid_cats
+        classified: Dict[str, List[Path]] = {cat: [] for cat in selected_cats}
+
+        tracks_root = (self.raw_data_dir / "tracks").resolve()
+        if not tracks_root.exists() or not self._is_managed_discovery_root(tracks_root):
+            return classified
+
+        if track_key:
+            from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
+            clean_track = resolve_circuit_key(track_key, root_dir=self.root_dir) or str(track_key).strip().lower()
+            candidate_dirs = [(tracks_root / clean_track).resolve()]
+            if not candidate_dirs[0].is_relative_to(tracks_root):
+                raise ValueError(f"Unsafe track directory traversal: '{track_key}'")
+        else:
+            candidate_dirs = sorted(p for p in tracks_root.iterdir() if p.is_dir())
+
+        from apexgrid.utils.season_utils import get_active_season
+
+        active_year = get_active_season()
+        for t_dir in candidate_dirs:
+            if not t_dir.exists() or not t_dir.is_dir():
+                continue
+            for sub in sorted(t_dir.iterdir()):
+                if not sub.is_dir():
+                    continue
+                is_history_dir = sub.name == "history"
+                is_prior_year_dir = sub.name.isdigit() and int(sub.name) < active_year
+                if not (is_history_dir or is_prior_year_dir):
+                    continue
+                for root, _, files in os.walk(sub):
+                    for fname in files:
+                        p = Path(root) / fname
+                        prot, _ = self.is_protected(p, include_historical=True)
+                        if prot:
+                            continue
+                        f_lower = fname.lower()
+                        if any(s in f_lower for s in ("qualifying", "shootout", "quali")):
+                            if "qualifying" in selected_cats:
+                                classified["qualifying"].append(p)
+                        elif any(s in f_lower for s in ("fp1", "fp2", "fp3", "practice")):
+                            if "practice" in selected_cats:
+                                classified["practice"].append(p)
+                        elif any(s in f_lower for s in ("race", "sprint")):
+                            if "race" in selected_cats:
+                                classified["race"].append(p)
+
+        return {k: sorted(list(set(v))) for k, v in classified.items()}
+
     def discover_all_project_generated_data(self, include_historical: bool = False) -> Dict[str, List[Path]]:
         """
         Discovers all project-generated data across caches, datasets, and predictions.
@@ -834,6 +894,11 @@ class DataManager:
     # =========================================================================
     # HELPERS
     # =========================================================================
+
+    @staticmethod
+    def format_size(size_bytes: int) -> str:
+        """Human-readable byte-size formatter."""
+        return DataManager._format_size(size_bytes)
 
     @staticmethod
     def _format_size(size_bytes: int) -> str:

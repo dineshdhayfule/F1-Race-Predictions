@@ -46,8 +46,19 @@ def validate_session_dataframe(
             errors.append("Dataset contains no usable driver identifiers.")
 
     if slug in PRACTICE_SLUGS:
-        if not {"LapTimeSeconds", "LapTime", "LapNumber"}.intersection(df.columns):
+        lap_cols = {"LapTimeSeconds", "LapTime", "LapNumber"}.intersection(df.columns)
+        if not lap_cols:
             errors.append("Practice dataset requires LapTimeSeconds, LapTime, or LapNumber.")
+        else:
+            usable_lap = pd.Series(False, index=df.index)
+            if "LapTimeSeconds" in df.columns:
+                usable_lap |= pd.to_numeric(df["LapTimeSeconds"], errors="coerce").gt(0.0).fillna(False)
+            if "LapTime" in df.columns:
+                usable_lap |= df["LapTime"].fillna("").astype(str).str.strip().ne("")
+            if "LapNumber" in df.columns:
+                usable_lap |= pd.to_numeric(df["LapNumber"], errors="coerce").gt(0.0).fillna(False)
+            if not usable_lap.any():
+                errors.append("Practice dataset contains no usable lap observations.")
     elif slug in RESULT_SLUGS:
         result_columns = {
             "Position",

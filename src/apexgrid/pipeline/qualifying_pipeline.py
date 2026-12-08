@@ -37,6 +37,11 @@ from apexgrid.utils.season_utils import (
 logger = get_logger("qualifying_pipeline")
 
 
+def _coerce_numeric_features(df: pd.DataFrame, cols: List[str]) -> pd.DataFrame:
+    """Coerce feature columns to numeric and replace +/-inf with NaN before imputation."""
+    return df[cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+
+
 class QualifyingPredictor:
     """Forecasts Saturday qualifying order and pole position probabilities."""
 
@@ -85,8 +90,12 @@ class QualifyingPredictor:
         preloaded_train_rounds: Optional[List[int]] = None,
         preloaded_effective_target_round: Optional[int] = None,
         model: str = "ensemble",
+        output_dir: Optional[Path] = None,
+        data_loader: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """Predicts Race Qualifying outcome when qualifying has not yet occurred."""
+        eff_output_dir = Path(output_dir) if output_dir is not None else self.output_dir
+        eff_data_loader = data_loader if data_loader is not None else self.data_loader
         year = year or get_active_season()
         track_key_clean = (
             resolve_circuit_key(track_key, root_dir=self.root_dir)
@@ -179,7 +188,7 @@ class QualifyingPredictor:
                 train_rounds,
                 effective_target_round,
                 used_cross_season,
-            ) = load_cross_season_training_context(self.data_loader, year, target_round)
+            ) = load_cross_season_training_context(eff_data_loader, year, target_round)
             if used_cross_season:
                 logger.info(
                     "Cross-season fallback active for qualifying %s Round %s: prepended %s rounds.",
@@ -189,7 +198,7 @@ class QualifyingPredictor:
                 )
 
         if preloaded_train_features is not None:
-            train_features = preloaded_train_features.copy()
+            train_features = apply_stage_feature_mask(preloaded_train_features.copy(), stage)
             if "Round" in train_features.columns:
                 train_features["Round"] = pd.to_numeric(train_features["Round"], errors="coerce")
                 train_features = train_features.dropna(subset=["Round"]).copy()
@@ -201,7 +210,7 @@ class QualifyingPredictor:
             sessions_by_round = (
                 sessions_by_round
                 if sessions_by_round is not None
-                else self.data_loader.load_all_practice_sessions(year, train_rounds)
+                else eff_data_loader.load_all_practice_sessions(year, train_rounds)
             )
             train_features = self.feature_engineer.build_training_dataset(
                 races_df=races_df,
@@ -239,7 +248,7 @@ class QualifyingPredictor:
                 "prior rounds contain no actual qualifying-position targets."
             )
 
-        weekend_sessions = self.data_loader.load_weekend_sessions(
+        weekend_sessions = eff_data_loader.load_weekend_sessions(
             track_key=track_key_clean,
             year=year,
             stage=stage,
@@ -355,8 +364,8 @@ class QualifyingPredictor:
                 continue
             valid_folds += 1
             imp = create_feature_imputer(strategy="median")
-            X_tr = imp.fit_transform(tr[self.QUALI_FEATURE_COLS])
-            X_te = imp.transform(te[self.QUALI_FEATURE_COLS])
+            X_tr = imp.fit_transform(_coerce_numeric_features(tr, self.QUALI_FEATURE_COLS))
+            X_te = imp.transform(_coerce_numeric_features(te, self.QUALI_FEATURE_COLS))
             y_tr = tr["TargetQualifyingPosition"].values
             y_te = te["TargetQualifyingPosition"].values
 
@@ -473,9 +482,9 @@ class QualifyingPredictor:
             )
 
         imp_full = create_feature_imputer(strategy="median")
-        X_tr_full = imp_full.fit_transform(train_features[self.QUALI_FEATURE_COLS])
+        X_tr_full = imp_full.fit_transform(_coerce_numeric_features(train_features, self.QUALI_FEATURE_COLS))
         y_tr_full = train_features["TargetQualifyingPosition"].values
-        X_tgt = imp_full.transform(target_df[self.QUALI_FEATURE_COLS])
+        X_tgt = imp_full.transform(_coerce_numeric_features(target_df, self.QUALI_FEATURE_COLS))
 
         rf_final = RandomForestRegressor(
             n_estimators=int(rf_cfg.get("n_estimators", 500)),
@@ -543,7 +552,7 @@ class QualifyingPredictor:
         res_df = pd.DataFrame(res_rows).sort_values("ExpectedQualifyingPosition").reset_index(drop=True)
         res_df["PredictedPosition"] = np.arange(1, len(res_df) + 1)
 
-        track_output_dir = self.output_dir / track_key_clean
+        track_output_dir = eff_output_dir / track_key_clean
         track_output_dir.mkdir(parents=True, exist_ok=True)
 
         pred_csv = track_output_dir / f"{track_key_clean}_{year}_qualifying_predictions.csv"

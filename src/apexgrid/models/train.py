@@ -5,7 +5,8 @@ Fits machine learning models (Random Forest, XGBoost, and Ridge Regression) on c
 Uses SimpleImputer for robust handling of missing weekend telemetry (e.g. Q3 laps for non-Q3 drivers).
 """
 
-from typing import Any, Dict, Optional, Tuple, Union
+import os
+from typing import Any, Dict, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -55,11 +56,15 @@ def create_feature_imputer(strategy: str = "median") -> SimpleImputer:
 def compute_race_sample_weights(
     df: pd.DataFrame,
     recency_lambda: float = 0.05,
-    top10_boost: float = 0.5,
+    top10_boost: float = 0.0,
     target_year: Optional[int] = None,
     prior_year_discount: float = 0.30,
 ) -> np.ndarray:
-    """Computes normalized recency-decayed, season-discounted, and top-10 weighted sample weights."""
+    """Computes normalized recency-decayed and season-discounted sample weights.
+
+    ``top10_boost`` defaults to ``0.0`` because target-conditioned weighting on
+    ``ActualFinish <= 10`` biases the conditional expectation ``E[y | X]``.
+    """
     n = len(df)
     if n == 0:
         return np.array([], dtype=float)
@@ -147,7 +152,8 @@ class ModelTrainer:
     def fit(
         self,
         training_df: pd.DataFrame,
-        return_ridge: bool = False
+        return_ridge: bool = False,
+        feature_cols: Optional[Sequence[str]] = None,
     ) -> Union[
         Tuple[SimpleImputer, RandomForestRegressor, xgb.XGBRegressor, np.ndarray],
         Tuple[SimpleImputer, RandomForestRegressor, xgb.XGBRegressor, Pipeline, np.ndarray]
@@ -175,12 +181,14 @@ class ModelTrainer:
         if training_df.empty:
             raise ValueError("No classified-finisher rows are eligible for pace regression.")
 
+        active_feature_cols = list(feature_cols) if feature_cols is not None else list(self.feature_cols)
+
         # Ensure all required feature columns exist, filling missing with NaN for imputer
-        for col in self.feature_cols:
+        for col in active_feature_cols:
             if col not in training_df.columns:
                 training_df[col] = np.nan
 
-        X = training_df[self.feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
+        X = training_df[active_feature_cols].apply(pd.to_numeric, errors="coerce").replace([np.inf, -np.inf], np.nan)
         y = pd.to_numeric(training_df["ActualFinish"], errors="coerce").values
 
         valid_idx = np.isfinite(y)
@@ -195,12 +203,14 @@ class ModelTrainer:
         X_imputed = imputer.fit_transform(X)
 
         rf_cfg = self.model_cfg.get("random_forest", {})
+        env_jobs = os.environ.get("APEXGRID_RF_N_JOBS")
+        rf_n_jobs = int(env_jobs) if env_jobs is not None and env_jobs.strip() else int(rf_cfg.get("n_jobs", -1))
         rf = RandomForestRegressor(
             n_estimators=rf_cfg.get("n_estimators", 500),
             max_depth=rf_cfg.get("max_depth", 8),
             min_samples_leaf=rf_cfg.get("min_samples_leaf", 2),
             random_state=self.random_state,
-            n_jobs=int(rf_cfg.get("n_jobs", -1)),
+            n_jobs=rf_n_jobs,
         )
         logger.info(f"Fitting Random Forest on {len(X_imputed)} samples...")
         rf.fit(X_imputed, y, sample_weight=sample_weight)
@@ -247,10 +257,11 @@ class ModelTrainer:
             xgb_model.fit(X_imputed, y, sample_weight=sample_weight)
 
         # Fit Ridge Regression
-        self.ridge_model = self.fit_ridge(X_imputed, y, sample_weight=sample_weight)
+        ridge_model = self.fit_ridge(X_imputed, y, sample_weight=sample_weight)
+        self.ridge_model = ridge_model
         logger.info(f"Fitting Ridge Regression (alpha={self.model_cfg.get('ridge', {}).get('alpha', 100.0)}) on {len(X_imputed)} samples...")
 
         if return_ridge:
-            return imputer, rf, xgb_model, self.ridge_model, np.array(self.feature_cols)
+            return imputer, rf, xgb_model, ridge_model, np.array(active_feature_cols)
 
-        return imputer, rf, xgb_model, np.array(self.feature_cols)
+        return imputer, rf, xgb_model, np.array(active_feature_cols)
