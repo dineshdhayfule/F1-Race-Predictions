@@ -32,6 +32,7 @@ def _block_live_network(monkeypatch: pytest.MonkeyPatch) -> None:
     def _forbid(*args: Any, **kwargs: Any) -> None:
         raise RuntimeError("Live network calls are forbidden in tests")
 
+    monkeypatch.setenv("APEXGRID_NO_UPDATE_CHECK", "1")
     monkeypatch.setattr(socket, "create_connection", _forbid)
     monkeypatch.setattr(urllib.request, "urlopen", _forbid)
     monkeypatch.setattr("apexgrid.utils.network.is_internet_available", lambda timeout=0.5: False)

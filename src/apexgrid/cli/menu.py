@@ -79,6 +79,16 @@ class InteractiveMenu:
         self.pipeline: Optional[RacePredictionPipeline] = None
         self._data_manager: Optional[DataManager] = None
         self._calendar_service: Optional[CalendarService] = None
+        self._update_check_result = None
+        self._update_checked = False
+
+    def _get_update_notice(self):
+        if not self._update_checked:
+            from apexgrid.utils.update_check import check_for_update
+
+            self._update_check_result = check_for_update()
+            self._update_checked = True
+        return self._update_check_result
 
     @property
     def loader(self) -> DataLoader:
@@ -155,6 +165,12 @@ class InteractiveMenu:
         from apexgrid.utils.season_utils import get_active_season
         active_season = get_active_season()
         print_banner(season=active_season, status_text="Ready")
+        update_res = self._get_update_notice()
+        if update_res and update_res.update_available and update_res.latest_version:
+            print_warning(
+                f"New version available: v{update_res.current_version} -> v{update_res.latest_version} "
+                "(select 9 to update or run: apexgrid update)"
+            )
         console = get_console()
         if HAS_RICH and console and _supports_color():
             # console.print("[bold #F5F5F7]MAIN MENU[/]\n")
@@ -169,6 +185,7 @@ class InteractiveMenu:
             console.print("  [bold white]6.[/] System Health & Data Readiness")
             console.print("  [bold white]7.[/] Configuration & Supported Circuits")
             console.print("  [bold white]8.[/] Data Management & Deletion")
+            console.print("  [bold white]9.[/] Check for Updates / Upgrade ApexGrid")
             console.print("\n  [bold red]0.[/] Exit\n")
         else:
             # print(f"{Colors.BOLD}MAIN MENU{Colors.RESET}\n")
@@ -183,6 +200,7 @@ class InteractiveMenu:
             print("  6. System Health & Data Readiness")
             print("  7. Configuration & Supported Circuits")
             print("  8. Data Management & Deletion")
+            print("  9. Check for Updates / Upgrade ApexGrid")
             print("\n  0. Exit\n")
 
     def run(self) -> None:
@@ -192,7 +210,7 @@ class InteractiveMenu:
                 self._render_main_menu()
                 choice = prompt_choice(
                     "Enter your choice",
-                    ["1", "2", "3", "4", "5", "6", "7", "8", "0"],
+                    ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"],
                     default="1",
                     on_resize=lambda _size: self._render_main_menu(),
                 )
@@ -216,6 +234,8 @@ class InteractiveMenu:
                     self.menu_configuration()
                 elif choice == "8":
                     self.menu_data_management()
+                elif choice == "9":
+                    self.menu_check_updates()
 
             except (KeyboardInterrupt, EOFError):
                 print("\n\nOperation interrupted by user. Exiting.\n")
@@ -3255,3 +3275,46 @@ class InteractiveMenu:
         from apexgrid.cli.historical_menu import HistoricalStatsMenu
         hist_menu = HistoricalStatsMenu()
         hist_menu.run()
+
+    # =========================================================================
+    # OPTION 9: CHECK FOR UPDATES / SELF-UPDATE
+    # =========================================================================
+    def menu_check_updates(self) -> None:
+        """Check PyPI for newer ApexGrid releases and optionally upgrade."""
+        from apexgrid.utils.update_check import check_for_update, perform_self_update
+
+        clear_screen()
+        print_header("Check for Updates / Upgrade ApexGrid")
+        print_info("Checking PyPI for the latest ApexGrid release...")
+        res = check_for_update(force=True)
+        self._update_check_result = res
+        self._update_checked = True
+
+        print_info(f"Installed version: v{res.current_version}")
+        if res.error:
+            print_warning(f"Could not reach PyPI: {res.error}")
+            prompt_str("\nPress [Enter] to return to Main Menu", allow_empty=True)
+            return
+
+        print_info(f"Latest on PyPI:    v{res.latest_version or 'unknown'}")
+        if not res.update_available:
+            print_success("You are already running the latest version of ApexGrid.")
+            prompt_str("\nPress [Enter] to return to Main Menu", allow_empty=True)
+            return
+
+        print_warning(f"A newer version is available: v{res.current_version} -> v{res.latest_version}")
+        if not prompt_confirm("Upgrade ApexGrid now?", default=True):
+            print_info("Upgrade cancelled.")
+            prompt_str("\nPress [Enter] to return to Main Menu", allow_empty=True)
+            return
+
+        print_info("Running upgrade via pip...")
+        outcome = perform_self_update(target_version=res.latest_version)
+        if outcome.success:
+            print_success(outcome.message)
+        else:
+            print_warning(outcome.message)
+            if outcome.manual_command:
+                print_info(f"Run manually: {outcome.manual_command}")
+
+        prompt_str("\nPress [Enter] to return to Main Menu", allow_empty=True)

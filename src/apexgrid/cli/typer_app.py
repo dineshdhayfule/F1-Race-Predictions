@@ -918,6 +918,42 @@ def cmd_health() -> None:
     console.print(table)
 
 
+@app.command("update", help="Check PyPI for a newer ApexGrid release and upgrade")
+def cmd_update(
+    check_only: bool = typer.Option(False, "--check", help="Only check PyPI without installing"),
+    force: bool = typer.Option(False, "--force", help="Run upgrade even if version already matches"),
+) -> None:
+    """Check PyPI for newer ApexGrid versions and optionally self-update via pip."""
+    from apexgrid.utils.update_check import check_for_update, perform_self_update
+
+    res = check_for_update(force=True)
+    console.print(f"[bold]Installed:[/] v{res.current_version}")
+    if res.error:
+        console.print(f"[{APEX_RED}]Failed to check PyPI:[/] {res.error}")
+        raise typer.Exit(code=1)
+
+    console.print(f"[bold]Latest on PyPI:[/] v{res.latest_version}")
+    if not res.update_available and not force:
+        console.print(f"[{GREEN_FLAG}]ApexGrid is up to date.[/]")
+        return
+
+    if check_only:
+        console.print(
+            f"[yellow]Update available: v{res.current_version} -> v{res.latest_version}. "
+            "Run `apexgrid update` to upgrade.[/]"
+        )
+        return
+
+    outcome = perform_self_update(target_version=res.latest_version)
+    if outcome.success:
+        console.print(f"[{GREEN_FLAG}]{outcome.message}[/]")
+    else:
+        console.print(f"[yellow]{outcome.message}[/]")
+        if outcome.manual_command:
+            console.print(f"  [bold]{outcome.manual_command}[/]")
+        raise typer.Exit(code=1)
+
+
 # ==============================================================================
 # Subcommand: menu
 # ==============================================================================
