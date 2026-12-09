@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Protocol, Tuple
 
 import numpy as np
+import pandas as pd
 
 
 class CacheBackend(Protocol):
@@ -109,7 +110,23 @@ class LocalArtifactStore:
 
 
 def _encode_cache_value(obj: Any) -> Any:
-    """Recursively serialize numpy arrays and scalars for safe JSON storage."""
+    """Recursively serialize numpy arrays, DataFrames, and scalars for safe JSON storage."""
+    if isinstance(obj, pd.DataFrame):
+        data: Dict[str, Any] = {}
+        for col in obj.columns:
+            col_key = str(col)
+            series = obj[col]
+            if pd.api.types.is_numeric_dtype(series.dtype) or pd.api.types.is_bool_dtype(series.dtype):
+                data[col_key] = _encode_cache_value(series.to_numpy())
+            else:
+                data[col_key] = [None if pd.isna(v) else _encode_cache_value(v) for v in series.tolist()]
+        return {
+            "__dataframe__": True,
+            "columns": [str(c) for c in obj.columns],
+            "index": _encode_cache_value(obj.index.tolist()),
+            "dtypes": {str(c): str(dt) for c, dt in obj.dtypes.items()},
+            "data": data,
+        }
     if isinstance(obj, np.ndarray):
         return {"__ndarray__": obj.tolist(), "dtype": str(obj.dtype)}
     if isinstance(obj, np.generic):
@@ -122,8 +139,23 @@ def _encode_cache_value(obj: Any) -> Any:
 
 
 def _decode_cache_value(obj: Any) -> Any:
-    """Recursively restore numpy arrays from JSON-serialized cache payloads."""
+    """Recursively restore numpy arrays and DataFrames from JSON-serialized cache payloads."""
     if isinstance(obj, dict):
+        if obj.get("__dataframe__") is True and "columns" in obj and "data" in obj:
+            cols = [str(c) for c in obj["columns"]]
+            dtypes = obj.get("dtypes") or {}
+            series_map: Dict[str, pd.Series] = {}
+            for c in cols:
+                raw_col = _decode_cache_value(obj["data"][c])
+                dt_str = dtypes.get(c)
+                try:
+                    series_map[c] = pd.Series(raw_col, dtype=dt_str) if dt_str else pd.Series(raw_col)
+                except (TypeError, ValueError):
+                    series_map[c] = pd.Series(raw_col)
+            df_out = pd.DataFrame(series_map, columns=cols)
+            if "index" in obj:
+                df_out.index = pd.Index(_decode_cache_value(obj["index"]))
+            return df_out
         if "__ndarray__" in obj and "dtype" in obj and len(obj) == 2:
             return np.asarray(obj["__ndarray__"], dtype=np.dtype(obj["dtype"]))
         return {k: _decode_cache_value(v) for k, v in obj.items()}

@@ -47,7 +47,12 @@ from apexgrid.services.storage import (
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.paths import get_runtime_root, get_walk_forward_cache_dir, resolve_config_file
+from apexgrid.utils.paths import (
+    get_feature_cache_dir,
+    get_runtime_root,
+    get_walk_forward_cache_dir,
+    resolve_config_file,
+)
 from apexgrid.utils.season_utils import (
     MissingSessionTelemetryError,
     get_active_season,
@@ -66,6 +71,7 @@ class RacePredictionPipeline:
         artifact_store: Optional[ArtifactStore] = None,
         cache_backend: Optional[CacheBackend] = None,
         data_loader: Optional[DataLoader] = None,
+        feature_cache_backend: Optional[CacheBackend] = None,
     ):
         self.root_dir = Path(root_dir) if root_dir is not None else get_runtime_root()
 
@@ -87,6 +93,9 @@ class RacePredictionPipeline:
         self.artifact_store: ArtifactStore = artifact_store or LocalArtifactStore(self.output_dir)
         self.cache_backend: CacheBackend = cache_backend or DiskCacheBackend(
             get_walk_forward_cache_dir(self.root_dir)
+        )
+        self.feature_cache_backend: CacheBackend = feature_cache_backend or DiskCacheBackend(
+            get_feature_cache_dir(self.root_dir)
         )
 
         self.data_loader = data_loader or DataLoader(root_dir=self.root_dir)
@@ -536,15 +545,49 @@ class RacePredictionPipeline:
 
         if not weekend_only:
             if training_features is None:
-                training_features = self.feature_engineer.build_training_dataset(
-                    races_df=races_df,
-                    qualis_df=season_qualis_df,
-                    practice_sessions_by_round=sessions_by_round,
+                bypass_feature_cache = (
+                    os.environ.get("APEXGRID_NO_FEATURE_CACHE", "").strip() == "1"
+                )
+                feat_cache_key = self._training_features_cache_key(
+                    year=year,
                     train_rounds=train_rounds,
+                    used_cross_season=used_cross_season,
                     stage=stage,
                     capabilities=ctx.get("capabilities"),
                     expected_grid_size=expected_grid_size,
+                    races_df=races_df,
+                    season_qualis_df=season_qualis_df,
+                    sessions_by_round=sessions_by_round,
                 )
+                cached_features = (
+                    None
+                    if bypass_feature_cache
+                    else self.feature_cache_backend.get(feat_cache_key)
+                )
+                if isinstance(cached_features, pd.DataFrame) and not cached_features.empty:
+                    training_features = cached_features
+                    logger.info(
+                        "Loaded built training feature set from cache (%d driver-race samples).",
+                        len(training_features),
+                    )
+                else:
+                    training_features = self.feature_engineer.build_training_dataset(
+                        races_df=races_df,
+                        qualis_df=season_qualis_df,
+                        practice_sessions_by_round=sessions_by_round,
+                        train_rounds=train_rounds,
+                        stage=stage,
+                        capabilities=ctx.get("capabilities"),
+                        expected_grid_size=expected_grid_size,
+                    )
+                    if (
+                        not bypass_feature_cache
+                        and isinstance(training_features, pd.DataFrame)
+                        and not training_features.empty
+                    ):
+                        self.feature_cache_backend.set(
+                            feat_cache_key, training_features, ttl_seconds=604800.0
+                        )
         else:
             training_features = None
 
@@ -618,6 +661,71 @@ class RacePredictionPipeline:
             "effective_features": effective_features,
         }
 
+    @staticmethod
+    def _dataframe_signature(df: Optional[pd.DataFrame]) -> str:
+        """Return a deterministic shape, column, and content signature for a DataFrame."""
+        if df is None:
+            return "none"
+        if df.empty:
+            return f"empty:{list(df.columns)}"
+        try:
+            row_hash = int(pd.util.hash_pandas_object(df, index=True).sum())
+        except TypeError:
+            row_hash = int(len(df))
+        return f"{df.shape}:{list(df.columns)}:{row_hash}"
+
+    def _capabilities_signature(self, capabilities: Optional[CapabilitiesSpec]) -> Dict[str, Any]:
+        """Normalize capability flags for cache keys."""
+        if capabilities is not None:
+            return {
+                "race_pace_intelligence": capabilities.race_pace_intelligence,
+                "tire_degradation_modeling": capabilities.tire_degradation_modeling,
+                "pit_strategy_simulator": capabilities.pit_strategy_simulator,
+                "race_control_model": capabilities.race_control_model,
+                "weather_aware_prediction": capabilities.weather_aware_prediction,
+            }
+        return dict(self.model_config.get("capabilities", {}))
+
+    def _training_features_cache_key(
+        self,
+        year: Optional[int],
+        train_rounds: List[int],
+        used_cross_season: bool,
+        stage: str,
+        capabilities: Optional[CapabilitiesSpec],
+        expected_grid_size: int,
+        races_df: Optional[pd.DataFrame],
+        season_qualis_df: Optional[pd.DataFrame],
+        sessions_by_round: Optional[Dict[Any, Dict[str, pd.DataFrame]]],
+    ) -> str:
+        """Build a deterministic cache key for built historical training features."""
+        sessions_sig = {
+            str(rnd): {
+                str(sess_name): self._dataframe_signature(sess_df)
+                for sess_name, sess_df in sorted(sess_map.items())
+            }
+            for rnd, sess_map in sorted((sessions_by_round or {}).items(), key=lambda kv: str(kv[0]))
+        }
+        payload = json.dumps(
+            {
+                "schema_version": 1,
+                "year": year,
+                "train_rounds": [int(r) for r in (train_rounds or [])],
+                "used_cross_season": bool(used_cross_season),
+                "stage": stage,
+                "expected_grid_size": int(expected_grid_size),
+                "ewma_alpha": self.feature_engineer.ewma_alpha,
+                "capabilities": self._capabilities_signature(capabilities),
+                "feature_config": getattr(self.feature_engineer, "feature_config", {}),
+                "races_sig": self._dataframe_signature(races_df),
+                "qualis_sig": self._dataframe_signature(season_qualis_df),
+                "sessions_sig": sessions_sig,
+            },
+            sort_keys=True,
+            default=str,
+        )
+        return f"feat:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+
     def _walk_forward_cache_key(
         self,
         training_features: pd.DataFrame,
@@ -629,22 +737,8 @@ class RacePredictionPipeline:
         capabilities: Optional[CapabilitiesSpec] = None,
     ) -> str:
         """Build a deterministic cache key for walk-forward OOF evaluation results."""
-        cols_sig = list(training_features.columns)
-        df_sig = (
-            f"{training_features.shape}:{cols_sig}:"
-            f"{int(pd.util.hash_pandas_object(training_features, index=True).sum())}"
-        )
-        caps_sig = (
-            {
-                "race_pace_intelligence": capabilities.race_pace_intelligence,
-                "tire_degradation_modeling": capabilities.tire_degradation_modeling,
-                "pit_strategy_simulator": capabilities.pit_strategy_simulator,
-                "race_control_model": capabilities.race_control_model,
-                "weather_aware_prediction": capabilities.weather_aware_prediction,
-            }
-            if capabilities is not None
-            else self.model_config.get("capabilities", {})
-        )
+        df_sig = self._dataframe_signature(training_features)
+        caps_sig = self._capabilities_signature(capabilities)
         payload = json.dumps(
             {
                 "schema_version": 1,

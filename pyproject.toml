@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "apexgrid"
-version = "1.4.1"
+version = "1.5.0"
 description = "Formula 1 race outcome prediction engine using FastF1 telemetry and Monte Carlo simulation"
 readme = "README.md"
 license = "MIT"
@@ -18,6 +18,8 @@ keywords = [
     "f1-prediction",
     "fastf1",
     "openf1",
+    "ApexGrid F1",
+    "ApexGrid F1 Race Prediction",
     "motorsport",
     "monte-carlo-simulation",
     "machine-learning",

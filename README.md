@@ -7,7 +7,7 @@
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-123%20total-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-128%20total-brightgreen.svg)](tests/)
 
 </div>
 
@@ -43,7 +43,7 @@ FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Ve
 - **Vectorized Monte Carlo (`10,000` default / `25,000` precision):** Residual-calibrated pace variance, empirical DNF hazard draws, venue-specific Safety Car disruption priors, and opt-in wet-weather / pit-strategy sub-models (`capabilities` in `model_config.json`).
 - **Walk-Forward Validation:** Expanding-window chronological validation (`{1…r−1} → r`) with out-of-fold MAE, Spearman, Brier Score, and Ranked Probability Score (RPS). Shuffled k-fold is disabled.
 - **Historical Analytics (1950–2026):** 11 CLI modules covering driver stats, teammate H2H, qualifying, race craft, circuits, standings, sessions, dominance, records, reliability, and eras.
-- **Stateless & Service-Ready Core:** Immutable `RunExecutionSpec` / `CapabilitiesSpec` contracts, headless `services/` (`StageAvailabilityService`, `ReadinessAuditService`, `EvaluationService`), pluggable `CacheBackend` (including persistent `DiskCacheBackend` for walk-forward OOF results) / `ArtifactStore` storage, thread-safe `DriverRegistry` / `TeamRegistry`, bounded worker parallelism (`APEXGRID_RF_N_JOBS`), and structured JSON logging (`JsonLogFormatter`).
+- **Stateless & Service-Ready Core:** Immutable `RunExecutionSpec` / `CapabilitiesSpec` contracts, headless `services/` (`StageAvailabilityService`, `ReadinessAuditService`, `EvaluationService`), pluggable `CacheBackend` (including persistent `DiskCacheBackend` for walk-forward OOF results and built training features) / `ArtifactStore` storage, thread-safe `DriverRegistry` / `TeamRegistry`, bounded worker parallelism (`APEXGRID_RF_N_JOBS`), and structured JSON logging (`JsonLogFormatter`).
 
 ---
 
@@ -121,11 +121,12 @@ apexgrid clean --cache --force
 ```
 
 Disposable caches live under the configured `paths.cache_dir` (default: `data/cache`).
-Calendar schedules, starting-grid retrievals, FastF1 HTTP responses, and walk-forward OOF
-cross-validation results use separate `calendar/`, `grids/`, `fastf1/`, and `walk_forward/`
-namespaces (bypass the walk-forward cache with `APEXGRID_NO_WF_CACHE=1`). Collected session
-CSVs remain durable datasets under `data/raw`; cleaning the cache does not delete those datasets
-or official starting-grid manifests.
+Calendar schedules, starting-grid retrievals, FastF1 HTTP responses, built training
+feature datasets, and walk-forward OOF cross-validation results use separate
+`calendar/`, `grids/`, `fastf1/`, `features/`, and `walk_forward/` namespaces (bypass
+the caches with `APEXGRID_NO_FEATURE_CACHE=1` and `APEXGRID_NO_WF_CACHE=1`). Collected
+session CSVs remain durable datasets under `data/raw`; cleaning the cache does not delete
+those datasets or official starting-grid manifests.
 
 ### Updates
 
@@ -213,7 +214,7 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 
 ## Testing
 
-**126 tests** across the test suite (`121` fast tests + `5` `@pytest.mark.slow` tests):
+**128 tests** across the test suite (`123` fast tests + `5` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite

@@ -147,3 +147,80 @@ def test_walk_forward_disk_cache_hit_invalidation_and_bypass(isolated_root, monk
     monkeypatch.setenv("APEXGRID_NO_WF_CACHE", "1")
     p2._fit_and_evaluate_models(ctx, data_ctx)
     assert p2.model_evaluator.evaluate_walk_forward.call_count == 3
+
+
+def test_disk_cache_dataframe_roundtrip(tmp_path):
+    cache = DiskCacheBackend(tmp_path / "features")
+    df = pd.DataFrame(
+        {
+            "Abbreviation": ["VER", "NOR", "LEC"],
+            "Round": [1, 1, 2],
+            "grid_norm": [0.05, np.nan, 0.15],
+            "is_rookie": [False, False, True],
+        },
+        index=[10, 20, 30],
+    )
+    cache.set("feat_df", df, ttl_seconds=60.0)
+    reloaded = DiskCacheBackend(tmp_path / "features").get("feat_df")
+    assert isinstance(reloaded, pd.DataFrame)
+    pd.testing.assert_frame_equal(reloaded, df)
+
+
+def test_training_features_cache_key_invalidation(isolated_root):
+    p = RacePredictionPipeline(root_dir=isolated_root)
+    races = pd.DataFrame({"Round": [1, 2], "Abbreviation": ["VER", "NOR"], "Position": [1, 2]})
+    qualis = pd.DataFrame({"Round": [1, 2], "Abbreviation": ["VER", "NOR"], "Position": [1, 2]})
+    sess = {1: {"fp1": pd.DataFrame({"Abbreviation": ["VER"], "LapTime": [90.1]})}}
+
+    k_base = p._training_features_cache_key(
+        year=2026,
+        train_rounds=[1, 2],
+        used_cross_season=False,
+        stage="after_qualifying",
+        capabilities=CapabilitiesSpec(),
+        expected_grid_size=22,
+        races_df=races,
+        season_qualis_df=qualis,
+        sessions_by_round=sess,
+    )
+    k_same = p._training_features_cache_key(
+        year=2026,
+        train_rounds=[1, 2],
+        used_cross_season=False,
+        stage="after_qualifying",
+        capabilities=CapabilitiesSpec(),
+        expected_grid_size=22,
+        races_df=races.copy(),
+        season_qualis_df=qualis.copy(),
+        sessions_by_round={1: {"fp1": sess[1]["fp1"].copy()}},
+    )
+    assert k_base == k_same
+
+    # Any stage, round, or raw data change produces a different key
+    k_stage = p._training_features_cache_key(
+        year=2026,
+        train_rounds=[1, 2],
+        used_cross_season=False,
+        stage="pre_fp1",
+        capabilities=CapabilitiesSpec(),
+        expected_grid_size=22,
+        races_df=races,
+        season_qualis_df=qualis,
+        sessions_by_round=sess,
+    )
+    assert k_stage != k_base
+
+    modified_races = races.copy()
+    modified_races.loc[0, "Position"] = 5
+    k_data = p._training_features_cache_key(
+        year=2026,
+        train_rounds=[1, 2],
+        used_cross_season=False,
+        stage="after_qualifying",
+        capabilities=CapabilitiesSpec(),
+        expected_grid_size=22,
+        races_df=modified_races,
+        season_qualis_df=qualis,
+        sessions_by_round=sess,
+    )
+    assert k_data != k_base
