@@ -1,8 +1,8 @@
 <div align="center">
 
-# ApexGrid
+# ApexGrid — Formula 1 Race Prediction Engine
 
-**Formula 1 race outcome prediction engine using FastF1 telemetry, a calibrated ML ensemble, and Monte Carlo simulation.**
+**Python CLI & ML engine for Formula 1 race and qualifying predictions using FastF1 telemetry, OpenF1 data, a calibrated ML ensemble, and Monte Carlo simulation.**
 
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
@@ -13,7 +13,7 @@
 
 ---
 
-ApexGrid forecasts finishing positions, win probabilities, and podium chances across all 24 Formula 1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 32 configured race-pace and degradation features (stage-gated from 13 at `pre_fp1` up to 32 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs vectorized Monte Carlo race simulations (`10,000` default draws / `25,000` precision mode) under strict stage-gated temporal cutoffs.
+ApexGrid is an open-source Formula 1 race predictor and Python CLI that forecasts finishing positions, win probabilities, and podium chances across all 24 F1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 32 configured race-pace and degradation features (stage-gated from 13 at `pre_fp1` up to 32 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs vectorized Monte Carlo race simulations (`10,000` default draws / `25,000` precision mode) under strict stage-gated temporal cutoffs.
 
 ```
 FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Vectorized Monte Carlo ──► Predictions
@@ -43,7 +43,7 @@ FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Ve
 - **Vectorized Monte Carlo (`10,000` default / `25,000` precision):** Residual-calibrated pace variance, empirical DNF hazard draws, venue-specific Safety Car disruption priors, and opt-in wet-weather / pit-strategy sub-models (`capabilities` in `model_config.json`).
 - **Walk-Forward Validation:** Expanding-window chronological validation (`{1…r−1} → r`) with out-of-fold MAE, Spearman, Brier Score, and Ranked Probability Score (RPS). Shuffled k-fold is disabled.
 - **Historical Analytics (1950–2026):** 11 CLI modules covering driver stats, teammate H2H, qualifying, race craft, circuits, standings, sessions, dominance, records, reliability, and eras.
-- **Stateless & Service-Ready Core:** Immutable `RunExecutionSpec` / `CapabilitiesSpec` contracts, headless `services/` (`StageAvailabilityService`, `ReadinessAuditService`, `EvaluationService`), pluggable `CacheBackend` / `ArtifactStore` storage, thread-safe `DriverRegistry` / `TeamRegistry`, bounded worker parallelism (`APEXGRID_RF_N_JOBS`), and structured JSON logging (`JsonLogFormatter`).
+- **Stateless & Service-Ready Core:** Immutable `RunExecutionSpec` / `CapabilitiesSpec` contracts, headless `services/` (`StageAvailabilityService`, `ReadinessAuditService`, `EvaluationService`), pluggable `CacheBackend` (including persistent `DiskCacheBackend` for walk-forward OOF results) / `ArtifactStore` storage, thread-safe `DriverRegistry` / `TeamRegistry`, bounded worker parallelism (`APEXGRID_RF_N_JOBS`), and structured JSON logging (`JsonLogFormatter`).
 
 ---
 
@@ -121,10 +121,11 @@ apexgrid clean --cache --force
 ```
 
 Disposable caches live under the configured `paths.cache_dir` (default: `data/cache`).
-Calendar schedules, starting-grid retrievals, and FastF1 HTTP responses use separate
-`calendar/`, `grids/`, and `fastf1/` namespaces. Collected session CSVs remain durable
-datasets under `data/raw`; cleaning the cache does not delete those datasets or official
-starting-grid manifests.
+Calendar schedules, starting-grid retrievals, FastF1 HTTP responses, and walk-forward OOF
+cross-validation results use separate `calendar/`, `grids/`, `fastf1/`, and `walk_forward/`
+namespaces (bypass the walk-forward cache with `APEXGRID_NO_WF_CACHE=1`). Collected session
+CSVs remain durable datasets under `data/raw`; cleaning the cache does not delete those datasets
+or official starting-grid manifests.
 
 ### Updates
 
@@ -212,7 +213,7 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 
 ## Testing
 
-**123 tests** across the test suite (`118` fast tests + `5` `@pytest.mark.slow` tests):
+**126 tests** across the test suite (`121` fast tests + `5` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite

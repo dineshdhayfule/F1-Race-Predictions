@@ -70,7 +70,8 @@ def resolve_stage_ensemble_weights(
     promoted = sel_cfg.get("promoted_ensemble", {})
     stage_weights = sel_cfg.get("stage_weights", {})
     stage_clean = str(stage).lower().strip() if stage is not None else ""
-    src = stage_weights.get(stage_clean) if (stage_clean and isinstance(stage_weights, dict) and isinstance(stage_weights.get(stage_clean), dict)) else promoted
+    stage_src = stage_weights.get(stage_clean) if (stage_clean and isinstance(stage_weights, dict)) else None
+    src: Dict[str, Any] = stage_src if isinstance(stage_src, dict) else promoted
 
     w_rf = float(src.get("rf_weight", promoted.get("rf_weight", 0.40)))
     w_xgb = float(src.get("xgb_weight", promoted.get("xgb_weight", 0.30)))

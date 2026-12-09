@@ -119,7 +119,14 @@ def test_perform_self_update_success_and_failure(
     assert fail.manual_command is not None and "pip install --upgrade" in fail.manual_command
 
 
-def test_cli_update_check_command(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_cli_update_check_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        update_check,
+        "get_update_cache_path",
+        lambda: tmp_path / "update_check.json",
+    )
     monkeypatch.setattr(
         update_check,
         "fetch_latest_pypi_version",

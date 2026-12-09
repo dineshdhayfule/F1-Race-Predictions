@@ -12,8 +12,22 @@ authors = [
     { name = "Dinesh Dhayfule", email = "dineshdhayfule@gmail.com" }
 ]
 requires-python = ">=3.10"
+keywords = [
+    "formula-1",
+    "f1",
+    "f1-prediction",
+    "fastf1",
+    "openf1",
+    "motorsport",
+    "monte-carlo-simulation",
+    "machine-learning",
+    "xgboost",
+    "scikit-learn",
+    "cli",
+]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
@@ -23,6 +37,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries :: Python Modules",
 ]
 dependencies = [
     "numpy>=1.26.0,<3.0.0",
@@ -40,6 +55,8 @@ dependencies = [
 dev = [
     "pytest>=8.0.0,<9.0.0",
     "pytest-cov>=4.1.0",
+    "ruff>=0.6.0",
+    "mypy>=1.10.0",
 ]
 lint = [
     "ruff>=0.6.0",
@@ -51,7 +68,9 @@ apexgrid = "apexgrid.cli.typer_app:app"
 
 [project.urls]
 Homepage = "https://github.com/dineshdhayfule/F1-Race-Predictions"
+Documentation = "https://github.com/dineshdhayfule/F1-Race-Predictions#readme"
 Repository = "https://github.com/dineshdhayfule/F1-Race-Predictions"
+Changelog = "https://github.com/dineshdhayfule/F1-Race-Predictions/releases"
 Issues = "https://github.com/dineshdhayfule/F1-Race-Predictions/issues"
 
 [tool.setuptools.packages.find]

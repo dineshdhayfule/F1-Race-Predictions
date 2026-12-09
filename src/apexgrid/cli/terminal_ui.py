@@ -295,7 +295,7 @@ def print_warning(message: str) -> None:
     """Prints an operation warning status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #FFB800]▲ WARN[/]   {rich_escape(str(message))}")
+        console.print(f" [bold #FFB800]WARN[/]   {rich_escape(str(message))}")
     else:
         print(f" {Colors.YELLOW}[WARN]{Colors.RESET} {message}")
 

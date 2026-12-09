@@ -5,9 +5,10 @@ Coordinates data loading, leakage validation, feature engineering, model trainin
 walk-forward cross-validation, and Monte Carlo simulation for any F1 Grand Prix.
 """
 
+import copy
+import hashlib
 import json
 import os
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -33,14 +34,20 @@ from apexgrid.models.dnf_hazard import DNFHazardModel
 from apexgrid.models.evaluate import ModelEvaluator
 from apexgrid.models.predict import Predictor
 from apexgrid.models.train import ModelTrainer
-from apexgrid.pipeline.contracts import CapabilitiesSpec
+from apexgrid.pipeline.contracts import CapabilitiesSpec, RunExecutionSpec
 from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
 from apexgrid.pipeline.qualifying_pipeline import QualifyingPredictor
 from apexgrid.pipeline.report_writer import PredictionReportWriter
+from apexgrid.services.storage import (
+    ArtifactStore,
+    CacheBackend,
+    DiskCacheBackend,
+    LocalArtifactStore,
+)
 from apexgrid.simulation.monte_carlo import MonteCarloSimulator
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.paths import get_runtime_root, resolve_config_file
+from apexgrid.utils.paths import get_runtime_root, get_walk_forward_cache_dir, resolve_config_file
 from apexgrid.utils.season_utils import (
     MissingSessionTelemetryError,
     get_active_season,
@@ -53,7 +60,13 @@ logger = get_logger("pipeline")
 class RacePredictionPipeline:
     """Config-driven, multi-track race prediction pipeline."""
 
-    def __init__(self, root_dir: Optional[Path] = None):
+    def __init__(
+        self,
+        root_dir: Optional[Path] = None,
+        artifact_store: Optional[ArtifactStore] = None,
+        cache_backend: Optional[CacheBackend] = None,
+        data_loader: Optional[DataLoader] = None,
+    ):
         self.root_dir = Path(root_dir) if root_dir is not None else get_runtime_root()
 
         # Load configurations
@@ -71,8 +84,12 @@ class RacePredictionPipeline:
         out_path = Path(paths_cfg.get("outputs_dir") or paths_cfg.get("outputs") or "outputs").expanduser()
         self.data_dir = raw_path if raw_path.is_absolute() else (self.root_dir / raw_path)
         self.output_dir = out_path if out_path.is_absolute() else (self.root_dir / out_path)
+        self.artifact_store: ArtifactStore = artifact_store or LocalArtifactStore(self.output_dir)
+        self.cache_backend: CacheBackend = cache_backend or DiskCacheBackend(
+            get_walk_forward_cache_dir(self.root_dir)
+        )
 
-        self.data_loader = DataLoader(root_dir=self.root_dir)
+        self.data_loader = data_loader or DataLoader(root_dir=self.root_dir)
         self.data_validator = DataValidator()
         self.feature_engineer = FeatureEngineer(
             ewma_alpha=self.model_config.get(
@@ -97,6 +114,36 @@ class RacePredictionPipeline:
             feature_engineer=self.feature_engineer,
             model_trainer=self.model_trainer,
             report_writer=self.report_writer,
+        )
+
+    def run_spec(
+        self,
+        spec: RunExecutionSpec,
+        round_num: Optional[int] = None,
+        weekend_weight: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Execute the race prediction pipeline from an immutable RunExecutionSpec contract."""
+        rf_w = spec.custom_weights[0] if spec.custom_weights else None
+        xgb_w = spec.custom_weights[1] if spec.custom_weights else None
+        caps = {
+            "race_pace_intelligence": spec.capabilities.race_pace_intelligence,
+            "tire_degradation_modeling": spec.capabilities.tire_degradation_modeling,
+            "pit_strategy_simulator": spec.capabilities.pit_strategy_simulator,
+            "race_control_model": spec.capabilities.race_control_model,
+            "weather_aware_prediction": spec.capabilities.weather_aware_prediction,
+        }
+        return self.run(
+            track_key=spec.track_key,
+            year=spec.year,
+            stage=spec.stage,
+            model=spec.model_choice,
+            rf_weight=rf_w,
+            xgb_weight=xgb_w,
+            capabilities=caps,
+            n_simulations=spec.n_simulations,
+            round_num=round_num,
+            weekend_only=spec.weekend_only,
+            weekend_weight=weekend_weight,
         )
 
     def run(
@@ -571,6 +618,55 @@ class RacePredictionPipeline:
             "effective_features": effective_features,
         }
 
+    def _walk_forward_cache_key(
+        self,
+        training_features: pd.DataFrame,
+        stage: str,
+        custom_weights: Any,
+        effective_features: Any,
+        year: Optional[int] = None,
+        round_num: Optional[int] = None,
+        capabilities: Optional[CapabilitiesSpec] = None,
+    ) -> str:
+        """Build a deterministic cache key for walk-forward OOF evaluation results."""
+        cols_sig = list(training_features.columns)
+        df_sig = (
+            f"{training_features.shape}:{cols_sig}:"
+            f"{int(pd.util.hash_pandas_object(training_features, index=True).sum())}"
+        )
+        caps_sig = (
+            {
+                "race_pace_intelligence": capabilities.race_pace_intelligence,
+                "tire_degradation_modeling": capabilities.tire_degradation_modeling,
+                "pit_strategy_simulator": capabilities.pit_strategy_simulator,
+                "race_control_model": capabilities.race_control_model,
+                "weather_aware_prediction": capabilities.weather_aware_prediction,
+            }
+            if capabilities is not None
+            else self.model_config.get("capabilities", {})
+        )
+        payload = json.dumps(
+            {
+                "schema_version": 1,
+                "year": year,
+                "round_num": round_num,
+                "stage": stage,
+                "custom_weights": list(custom_weights) if custom_weights else None,
+                "features": list(effective_features) if effective_features else [],
+                "capabilities": caps_sig,
+                "df_sig": df_sig,
+                "models": self.model_config.get("models", {}),
+                "model_selection": self.model_config.get("model_selection", {}),
+                "blending": self.model_config.get("blending", {}),
+                "validation": self.model_config.get("validation", {}),
+                "expected_grid_size": self.model_config.get("expected_grid_size", 22),
+                "random_seed": self.model_config.get("random_seed", 42),
+            },
+            sort_keys=True,
+            default=str,
+        )
+        return f"wf:{hashlib.sha256(payload.encode('utf-8')).hexdigest()}"
+
     def _fit_and_evaluate_models(
         self,
         ctx: Dict[str, Any],
@@ -632,12 +728,31 @@ class RacePredictionPipeline:
                         f"Pre-2018 telemetry-sparse race ({year}): prioritizing verified starting grid (75% Grid / 25% Analytical)."
                     )
         else:
-            eval_results = self.model_evaluator.evaluate_walk_forward(
-                training_features,
+            bypass_wf_cache = os.environ.get("APEXGRID_NO_WF_CACHE", "").strip() == "1"
+            wf_cache_key = self._walk_forward_cache_key(
+                training_features=training_features,
                 stage=stage,
                 custom_weights=custom_weights,
-                feature_cols=effective_features,
+                effective_features=effective_features,
+                year=year,
+                round_num=ctx.get("target_round"),
+                capabilities=ctx.get("capabilities"),
             )
+            cached_eval = None if bypass_wf_cache else self.cache_backend.get(wf_cache_key)
+            if cached_eval is not None:
+                eval_results = copy.deepcopy(cached_eval)
+            else:
+                eval_results = self.model_evaluator.evaluate_walk_forward(
+                    training_features,
+                    stage=stage,
+                    custom_weights=custom_weights,
+                    feature_cols=effective_features,
+                )
+                if not bypass_wf_cache:
+                    try:
+                        self.cache_backend.set(wf_cache_key, copy.deepcopy(eval_results), ttl_seconds=1800.0)
+                    except OSError as exc:
+                        logger.warning("Failed to persist walk-forward cache entry: %s", exc)
 
             sel_cfg = self.model_config.get("model_selection", {})
             selected_ridge_weight = 0.0
@@ -947,24 +1062,8 @@ class RacePredictionPipeline:
         track_output_dir.mkdir(parents=True, exist_ok=True)
 
         def _atomic_write_csv(df: pd.DataFrame, dest: Path) -> None:
-            tmp_path: Optional[Path] = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w",
-                    encoding="utf-8",
-                    newline="",
-                    dir=dest.parent,
-                    prefix=f".{dest.name}.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp_f:
-                    tmp_path = Path(tmp_f.name)
-                    df.to_csv(tmp_f, index=False)
-                os.replace(tmp_path, dest)
-            except BaseException:
-                if tmp_path is not None:
-                    tmp_path.unlink(missing_ok=True)
-                raise
+            rel_key = f"{track_key}/{dest.name}"
+            self.artifact_store.put_bytes(rel_key, df.to_csv(index=False).encode("utf-8"))
 
         pred_csv_path = track_output_dir / f"{track_key}_{year}_{stage}_predictions.csv"
         std_pred_cols = [

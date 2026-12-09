@@ -558,6 +558,189 @@ class FeatureEngineer:
             "weather_aware_prediction": bool(caps.get("weather_aware_prediction", self.enable_weather)),
         }
 
+    def _compute_optional_capability_frames(
+        self,
+        *,
+        drivers: List[str],
+        team_map: Dict[str, str],
+        weekend_sessions: Dict[str, Any],
+        track_profile: TrackProfile,
+        circuit_key: str,
+        stage: Optional[str],
+        stage_clean: Optional[str],
+        caps_resolved: Dict[str, bool],
+        prior_races_df: Optional[pd.DataFrame],
+        td_warning_tracker: TyreDegWarningTracker,
+    ) -> Tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+        """Build tire degradation, race control, and weather feature frames for a round."""
+        td_feats = (
+            build_tire_degradation_features(
+                weekend_sessions,
+                drivers,
+                circuit_key=circuit_key,
+                team_map=team_map,
+                circuit_type=track_profile.circuit_type,
+                track_profile=track_profile,
+                stage=stage_clean,
+                warning_tracker=td_warning_tracker,
+            )
+            if caps_resolved["tire_degradation_modeling"]
+            else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
+        )
+        td_feats = _ensure_driver_feature_schema(
+            td_feats, "Tyre degradation", columns=TIRE_FEATURE_COLUMNS
+        )
+
+        rc_feats = (
+            build_race_control_features(
+                circuit_key=circuit_key,
+                drivers=drivers,
+                circuit_type=track_profile.circuit_type,
+                track_profile=track_profile,
+            )
+            if caps_resolved["race_control_model"]
+            else pd.DataFrame(columns=["Abbreviation"])
+        )
+        rc_feats = _ensure_driver_feature_schema(rc_feats, "Race control")
+
+        w_feats = (
+            build_weather_features(
+                drivers=drivers,
+                circuit_key=circuit_key,
+                session_weather_list=self._extract_weather_dataframes(weekend_sessions),
+                stage=stage or "after_qualifying",
+                season_races_df=prior_races_df,
+            )
+            if caps_resolved["weather_aware_prediction"]
+            else pd.DataFrame()
+        )
+        w_feats = _ensure_driver_feature_schema(w_feats, "Weather")
+        return td_feats, rc_feats, w_feats
+
+    @staticmethod
+    def _row_dict_for_driver(df: pd.DataFrame, drv: str) -> Dict[str, Any]:
+        if df is None or df.empty or "Abbreviation" not in df.columns:
+            return {}
+        sub = df[df["Abbreviation"] == drv]
+        return sub.iloc[0].to_dict() if not sub.empty else {}
+
+    @staticmethod
+    def _build_shared_driver_feature_row(
+        *,
+        round_num: int,
+        race_name: str,
+        drv: str,
+        team: str,
+        circuit_features: Dict[str, float],
+        p_dict: Dict[str, Any],
+        q_dict: Dict[str, Any],
+        sq_dict: Dict[str, Any],
+        sr_dict: Dict[str, Any],
+        rp_dict: Dict[str, Any],
+        td_dict: Dict[str, Any],
+        rc_dict: Dict[str, Any],
+        w_dict: Dict[str, Any],
+        dfv: Dict[str, Any],
+        tfv: Dict[str, Any],
+        tm_q_gap: Any,
+        tm_g_delta: Any,
+        tm_h2h: float,
+        conv_feat: Dict[str, float],
+        grid_norm: float,
+        q_pos_val: Any,
+        quali_pos_norm: Any,
+        rookie_warm: float,
+        rookie_quali_warm: float,
+        drv_circuit_hist_ewma: float,
+    ) -> Dict[str, Any]:
+        """Assemble the canonical per-driver feature dictionary shared by training and target builders."""
+        fp2_g = pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce")
+        q_g = pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce")
+        tyre_quali_delta = (
+            float(fp2_g - q_g)
+            if (pd.notna(fp2_g) and pd.notna(q_g) and np.isfinite(fp2_g) and np.isfinite(q_g))
+            else np.nan
+        )
+        return {
+            "Round": round_num,
+            "RaceName": race_name,
+            "Abbreviation": drv,
+            "TeamName": team,
+            **circuit_features,
+            "grid_norm": grid_norm,
+            "expected_grid_finish": conv_feat["expected_grid_finish"],
+            "grid_retention_prob": conv_feat["grid_retention_prob"],
+            "teammate_quali_gap_pct": float(tm_q_gap) if pd.notna(tm_q_gap) else np.nan,
+            "teammate_grid_delta": float(tm_g_delta) if pd.notna(tm_g_delta) else np.nan,
+            "driver_teammate_h2h_ratio": float(tm_h2h),
+            "sprint_quali_pos": float(sq_dict["sprint_quali_pos"]) if pd.notna(sq_dict.get("sprint_quali_pos")) else np.nan,
+            "sprint_finish_pos": float(sr_dict["sprint_finish_pos"]) if pd.notna(sr_dict.get("sprint_finish_pos")) else np.nan,
+            "sprint_pos_delta": float(sr_dict["sprint_pos_delta"]) if pd.notna(sr_dict.get("sprint_pos_delta")) else np.nan,
+            "fp1_best_lap": p_dict.get("fp1_best_lap", np.nan),
+            "fp2_best_lap": p_dict.get("fp2_best_lap", np.nan),
+            "fp3_best_lap": p_dict.get("fp3_best_lap", np.nan),
+            "best_practice_lap": p_dict.get("best_practice_lap", np.nan),
+            "avg_practice_lap": p_dict.get("avg_practice_lap", np.nan),
+            "practice_gap_pct": p_dict.get("practice_gap_pct", np.nan),
+            "practice_rank": p_dict.get("practice_rank", np.nan),
+            "practice_laps": p_dict.get("practice_laps", 0),
+            "practice_laps_norm": p_dict.get("practice_laps_norm", 0.0),
+            "practice_sessions": p_dict.get("practice_sessions", 0),
+            "fp1_gap_pct": p_dict.get("fp1_gap_pct", np.nan),
+            "fp2_gap_pct": p_dict.get("fp2_gap_pct", np.nan),
+            "fp3_gap_pct": p_dict.get("fp3_gap_pct", np.nan),
+            "QualifyingPosition": q_pos_val,
+            "quali_pos_norm": quali_pos_norm,
+            "quali_gap_pct": q_dict.get("quali_gap_pct", np.nan),
+            "quali_no_time": q_dict.get("quali_no_time", 1),
+            "q1_gap_pct": q_dict.get("q1_gap_pct", np.nan),
+            "q2_gap_pct": q_dict.get("q2_gap_pct", np.nan),
+            "q3_gap_pct": q_dict.get("q3_gap_pct", np.nan),
+            "avg_finish": dfv.get("avg_finish", 12.0),
+            "avg_grid": dfv.get("avg_grid", 12.0),
+            "total_points": dfv.get("total_points", 0.0),
+            "races_completed": dfv.get("races_completed", 0),
+            "recent_finish": dfv.get("recent_finish", 12.0),
+            "recent_grid": dfv.get("recent_grid", 12.0),
+            "recent_points": dfv.get("recent_points", 0.0),
+            "driver_finish_ewma": dfv.get("driver_finish_ewma", rookie_warm),
+            "driver_quali_ewma": dfv.get("driver_quali_ewma", rookie_quali_warm),
+            "driver_dnf_rate": dfv.get("driver_dnf_rate_shrunk", dfv.get("driver_dnf_rate", 0.0)),
+            "driver_circuit_history_ewma": drv_circuit_hist_ewma,
+            "team_avg_finish": tfv.get("team_avg_finish", 12.0),
+            "team_points": tfv.get("team_points", 0.0),
+            "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
+            "team_quali_ewma": tfv.get("team_quali_ewma", tfv.get("team_finish_ewma", 12.0)),
+            "team_points_rate": tfv.get("team_points_rate", 0.0),
+            "long_run_pace_gap_pct": rp_dict.get("long_run_pace_gap_pct", np.nan),
+            "clean_air_long_run_gap_pct": rp_dict.get("clean_air_long_run_gap_pct", rp_dict.get("long_run_pace_gap_pct", np.nan)),
+            "long_run_pace_rank": rp_dict.get("long_run_pace_rank", np.nan),
+            "race_pace_consistency": rp_dict.get("race_pace_consistency", np.nan),
+            "race_pace_sample_count": rp_dict.get("race_pace_sample_count", 0),
+            "long_run_stint_length": rp_dict.get("long_run_stint_length", 0),
+            "race_pace_vs_quali_delta": rp_dict.get("race_pace_vs_quali_delta", np.nan),
+            "tyre_compound_adjusted_quali_delta": tyre_quali_delta,
+            "race_pace_confidence": rp_dict.get("race_pace_confidence", 0.0),
+            "soft_tyre_deg_rate": td_dict.get("soft_tyre_deg_rate", 0.110),
+            "medium_tyre_deg_rate": td_dict.get("medium_tyre_deg_rate", 0.065),
+            "hard_tyre_deg_rate": td_dict.get("hard_tyre_deg_rate", 0.038),
+            "estimated_tyre_deg_rate": td_dict.get("estimated_tyre_deg_rate", 0.065),
+            "compound_pace_delta": td_dict.get("compound_pace_delta", 0.65),
+            "tyre_deg_confidence": td_dict.get("tyre_deg_confidence", 0.20),
+            "optimal_strategy_stops": np.nan,
+            "strategy_time_loss_sec": np.nan,
+            "p_safety_car": rc_dict.get("p_safety_car", 0.50),
+            "p_vsc": rc_dict.get("p_vsc", 0.40),
+            "p_red_flag": rc_dict.get("p_red_flag", 0.15),
+            "air_temperature": w_dict.get("air_temperature", 23.0),
+            "track_temperature": w_dict.get("track_temperature", 35.0),
+            "humidity": w_dict.get("humidity", 60.0),
+            "wind_speed": w_dict.get("wind_speed", 3.5),
+            "rain_probability": w_dict.get("rain_probability", 0.15),
+            "wet_conditions_indicator": w_dict.get("wet_conditions_indicator", 0.0),
+            "weather_confidence": w_dict.get("weather_confidence", 0.30),
+        }
+
     def build_training_dataset(
         self,
         races_df: pd.DataFrame,
@@ -740,65 +923,28 @@ class FeatureEngineer:
             circuit_key = track_profile.track_key
             circuit_features = self._circuit_feature_values(track_profile)
             team_map = race.set_index("Abbreviation")["TeamName"].to_dict() if "TeamName" in race.columns else {}
-            td_feats = (
-                build_tire_degradation_features(
-                    weekend_sessions,
-                    drivers,
-                    circuit_key=circuit_key,
-                    team_map=team_map,
-                    circuit_type=track_profile.circuit_type,
-                    track_profile=track_profile,
-                    stage=stage_clean,
-                    warning_tracker=td_warning_tracker,
-                )
-                if caps_resolved["tire_degradation_modeling"]
-                else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
-            )
-            td_feats = _ensure_driver_feature_schema(
-                td_feats, "Tyre degradation", columns=TIRE_FEATURE_COLUMNS
-            )
-
-            # Capability 4: Race Control Probabilities
-            rc_feats = (
-                build_race_control_features(
-                    circuit_key=circuit_key,
-                    drivers=drivers,
-                    circuit_type=track_profile.circuit_type,
-                    track_profile=track_profile,
-                )
-                if caps_resolved["race_control_model"]
-                else pd.DataFrame(columns=["Abbreviation"])
-            )
-
-            # Capability 5: Weather Features
-            w_feats = (
-                build_weather_features(
-                    drivers=drivers,
-                    circuit_key=circuit_key,
-                    session_weather_list=self._extract_weather_dataframes(weekend_sessions),
-                    stage=stage or "after_qualifying",
-                    season_races_df=races_df[races_df["Round"] < r] if "Round" in races_df.columns else None,
-                )
-                if caps_resolved["weather_aware_prediction"]
-                else pd.DataFrame()
+            td_feats, rc_feats, w_feats = self._compute_optional_capability_frames(
+                drivers=drivers,
+                team_map=team_map,
+                weekend_sessions=weekend_sessions,
+                track_profile=track_profile,
+                circuit_key=circuit_key,
+                stage=stage,
+                stage_clean=stage_clean,
+                caps_resolved=caps_resolved,
+                prior_races_df=races_df[races_df["Round"] < r] if "Round" in races_df.columns else None,
+                td_warning_tracker=td_warning_tracker,
             )
             rp_feats = _ensure_driver_feature_schema(rp_feats, "Race pace")
-            rc_feats = _ensure_driver_feature_schema(rc_feats, "Race control")
-            w_feats = _ensure_driver_feature_schema(w_feats, "Weather")
 
             for _, rr in race.iterrows():
                 drv = rr["Abbreviation"]
                 team = str(rr.get("TeamName", rr.get("Team", "Unknown")))
 
-                p = practice[practice["Abbreviation"] == drv]
-                q = quali[quali["Abbreviation"] == drv]
-                sq_row = sq_feats[sq_feats["Abbreviation"] == drv]
-                sr_row = sr_feats[sr_feats["Abbreviation"] == drv]
-
-                p_dict = p.iloc[0].to_dict() if not p.empty else {}
-                q_dict = q.iloc[0].to_dict() if not q.empty else {}
-                sq_dict = sq_row.iloc[0].to_dict() if not sq_row.empty else {}
-                sr_dict = sr_row.iloc[0].to_dict() if not sr_row.empty else {}
+                p_dict = self._row_dict_for_driver(practice, drv)
+                q_dict = self._row_dict_for_driver(quali, drv)
+                sq_dict = self._row_dict_for_driver(sq_feats, drv)
+                sr_dict = self._row_dict_for_driver(sr_feats, drv)
 
                 tm_q_row = tm_quali_feats[tm_quali_feats["Abbreviation"] == drv]
                 tm_g_row = tm_grid_feats[tm_grid_feats["Abbreviation"] == drv]
@@ -806,17 +952,10 @@ class FeatureEngineer:
                 tm_g_delta = tm_g_row["teammate_grid_delta"].iloc[0] if not tm_g_row.empty else np.nan
                 tm_h2h = tm_h2h_map.get(drv, 0.50)
 
-                rp_row = rp_feats[rp_feats["Abbreviation"] == drv]
-                rp_dict = rp_row.iloc[0].to_dict() if not rp_row.empty else {}
-
-                td_row = td_feats[td_feats["Abbreviation"] == drv]
-                td_dict = td_row.iloc[0].to_dict() if not td_row.empty else {}
-
-                rc_row = rc_feats[rc_feats["Abbreviation"] == drv]
-                rc_dict = rc_row.iloc[0].to_dict() if not rc_row.empty else {}
-
-                w_row = w_feats[w_feats["Abbreviation"] == drv]
-                w_dict = w_row.iloc[0].to_dict() if not w_row.empty else {}
+                rp_dict = self._row_dict_for_driver(rp_feats, drv)
+                td_dict = self._row_dict_for_driver(td_feats, drv)
+                rc_dict = self._row_dict_for_driver(rc_feats, drv)
+                w_dict = self._row_dict_for_driver(w_feats, drv)
 
                 race_status = classify_race_status(rr.get("Status"))
                 raw_grid = pd.to_numeric(rr.get("GridPosition"), errors="coerce")
@@ -867,17 +1006,15 @@ class FeatureEngineer:
                 )
                 q_pos_val = q_dict.get("QualifyingPosition")
                 q_pos_val = float(q_pos_val) if (q_pos_val is not None and pd.notna(q_pos_val)) else np.nan
+                quali_pos_norm = float(
+                    q_dict.get("quali_pos_norm")
+                    if pd.notna(q_dict.get("quali_pos_norm"))
+                    else ((q_pos_val - 1.0) / float(max(round_grid_size - 1, 1)) if pd.notna(q_pos_val) else np.nan)
+                )
                 pen_places = (
                     float(max(0.0, effective_grid - q_pos_val))
                     if (is_pit == 0.0 and pd.notna(effective_grid) and pd.notna(q_pos_val))
                     else 0.0
-                )
-                fp2_g = pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce")
-                q_g = pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce")
-                tyre_quali_delta = (
-                    float(fp2_g - q_g)
-                    if (pd.notna(fp2_g) and pd.notna(q_g) and np.isfinite(fp2_g) and np.isfinite(q_g))
-                    else np.nan
                 )
                 c_hist = prior_circuit_finishes.get((drv, circuit_key), [])
                 if c_hist:
@@ -888,123 +1025,52 @@ class FeatureEngineer:
                 if race_status == "FINISHED" and pd.notna(finish):
                     prior_circuit_finishes.setdefault((drv, circuit_key), []).append(float(finish))
 
-                rows.append({
-                    "Round": r,
-                    "RaceName": next(
-                        (str(rr[col]) for col in ("Race", "EventName")
-                         if col in rr.index and pd.notna(rr[col])),
-                        f"Round_{r}",
-                    ),
-                    "Abbreviation": drv,
-                    "TeamName": team,
-                    **circuit_features,
+                race_name = next(
+                    (str(rr[col]) for col in ("Race", "EventName") if col in rr.index and pd.notna(rr[col])),
+                    f"Round_{r}",
+                )
+                shared_row = self._build_shared_driver_feature_row(
+                    round_num=r,
+                    race_name=race_name,
+                    drv=drv,
+                    team=team,
+                    circuit_features=circuit_features,
+                    p_dict=p_dict,
+                    q_dict=q_dict,
+                    sq_dict=sq_dict,
+                    sr_dict=sr_dict,
+                    rp_dict=rp_dict,
+                    td_dict=td_dict,
+                    rc_dict=rc_dict,
+                    w_dict=w_dict,
+                    dfv=dfv,
+                    tfv=tfv,
+                    tm_q_gap=tm_q_gap,
+                    tm_g_delta=tm_g_delta,
+                    tm_h2h=tm_h2h,
+                    conv_feat=conv_feat,
+                    grid_norm=grid_norm,
+                    q_pos_val=q_pos_val,
+                    quali_pos_norm=quali_pos_norm,
+                    rookie_warm=rookie_warm,
+                    rookie_quali_warm=rookie_quali_warm,
+                    drv_circuit_hist_ewma=drv_circuit_hist_ewma,
+                )
+                shared_row.update({
                     "ActualFinish": finish,
                     "RaceStatus": race_status,
                     "DNFTarget": dnf_target,
                     "PaceEligible": int(race_status == "FINISHED"),
-
                     "GridPosition": float(effective_grid) if pd.notna(effective_grid) else np.nan,
                     "ActualStartingGrid": actual_grid,
                     "simulation_start_rank": float(sim_rank) if pd.notna(sim_rank) else np.nan,
                     "is_pit_lane_start": float(is_pit),
                     "grid_penalty_places": pen_places,
                     "grid_vs_quali_delta": float(effective_grid - q_pos_val) if (pd.notna(effective_grid) and pd.notna(q_pos_val)) else np.nan,
-                    "grid_norm": grid_norm,
-                    "expected_grid_finish": conv_feat["expected_grid_finish"],
-                    "grid_retention_prob": conv_feat["grid_retention_prob"],
                     "QualifyingDataAvailable": 1 if (round_quali is not None and not round_quali.empty) else 0,
                     "GridBasedComparisonAvailable": 1 if ("GridPosition" in race.columns or "grid" in race.columns) else 0,
-
-                    "teammate_quali_gap_pct": float(tm_q_gap) if pd.notna(tm_q_gap) else np.nan,
-                    "teammate_grid_delta": float(tm_g_delta) if pd.notna(tm_g_delta) else np.nan,
-                    "driver_teammate_h2h_ratio": float(tm_h2h),
-
-                    # Experimental Sprint features: supported and leakage-free, but Phase 6E showed only marginal/mixed predictive improvement.
-                    "sprint_quali_pos": float(sq_dict["sprint_quali_pos"]) if pd.notna(sq_dict.get("sprint_quali_pos")) else np.nan,
-                    "sprint_finish_pos": float(sr_dict["sprint_finish_pos"]) if pd.notna(sr_dict.get("sprint_finish_pos")) else np.nan,
-                    "sprint_pos_delta": float(sr_dict["sprint_pos_delta"]) if pd.notna(sr_dict.get("sprint_pos_delta")) else np.nan,
-
-                    "fp1_best_lap": p_dict.get("fp1_best_lap", np.nan),
-                    "fp2_best_lap": p_dict.get("fp2_best_lap", np.nan),
-                    "fp3_best_lap": p_dict.get("fp3_best_lap", np.nan),
-                    "best_practice_lap": p_dict.get("best_practice_lap", np.nan),
-                    "avg_practice_lap": p_dict.get("avg_practice_lap", np.nan),
-                    "practice_gap_pct": p_dict.get("practice_gap_pct", np.nan),
-                    "practice_rank": p_dict.get("practice_rank", np.nan),
-                    "practice_laps": p_dict.get("practice_laps", 0),
-                    "practice_laps_norm": p_dict.get("practice_laps_norm", 0.0),
-                    "practice_sessions": p_dict.get("practice_sessions", 0),
-                    "fp1_gap_pct": p_dict.get("fp1_gap_pct", np.nan),
-                    "fp2_gap_pct": p_dict.get("fp2_gap_pct", np.nan),
-                    "fp3_gap_pct": p_dict.get("fp3_gap_pct", np.nan),
-
-                    "QualifyingPosition": q_pos_val,
-                    "quali_pos_norm": float(
-                        q_dict.get("quali_pos_norm")
-                        if pd.notna(q_dict.get("quali_pos_norm"))
-                        else ((q_pos_val - 1.0) / float(max(round_grid_size - 1, 1)) if pd.notna(q_pos_val) else np.nan)
-                    ),
-                    "quali_gap_pct": q_dict.get("quali_gap_pct", np.nan),
-                    "quali_no_time": q_dict.get("quali_no_time", 1),
-                    "q1_gap_pct": q_dict.get("q1_gap_pct", np.nan),
-                    "q2_gap_pct": q_dict.get("q2_gap_pct", np.nan),
-                    "q3_gap_pct": q_dict.get("q3_gap_pct", np.nan),
-
-                    "avg_finish": dfv.get("avg_finish", 12.0),
-                    "avg_grid": dfv.get("avg_grid", 12.0),
-                    "total_points": dfv.get("total_points", 0.0),
-                    "races_completed": dfv.get("races_completed", 0),
-                    "recent_finish": dfv.get("recent_finish", 12.0),
-                    "recent_grid": dfv.get("recent_grid", 12.0),
-                    "recent_points": dfv.get("recent_points", 0.0),
-                    "driver_finish_ewma": dfv.get("driver_finish_ewma", rookie_warm),
-                    "driver_quali_ewma": dfv.get("driver_quali_ewma", rookie_quali_warm),
-                    "driver_dnf_rate": dfv.get("driver_dnf_rate_shrunk", dfv.get("driver_dnf_rate", 0.0)),
-                    "driver_circuit_history_ewma": drv_circuit_hist_ewma,
-
-                    "team_avg_finish": tfv.get("team_avg_finish", 12.0),
-                    "team_points": tfv.get("team_points", 0.0),
-                    "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
-                    "team_quali_ewma": tfv.get("team_quali_ewma", tfv.get("team_finish_ewma", 12.0)),
-                    "team_points_rate": tfv.get("team_points_rate", 0.0),
-
-                    # Capability 1: Race Pace Intelligence
-                    "long_run_pace_gap_pct": rp_dict.get("long_run_pace_gap_pct", np.nan),
-                    "clean_air_long_run_gap_pct": rp_dict.get("clean_air_long_run_gap_pct", rp_dict.get("long_run_pace_gap_pct", np.nan)),
-                    "long_run_pace_rank": rp_dict.get("long_run_pace_rank", np.nan),
-                    "race_pace_consistency": rp_dict.get("race_pace_consistency", np.nan),
-                    "race_pace_sample_count": rp_dict.get("race_pace_sample_count", 0),
-                    "long_run_stint_length": rp_dict.get("long_run_stint_length", 0),
-                    "race_pace_vs_quali_delta": rp_dict.get("race_pace_vs_quali_delta", np.nan),
-                    "tyre_compound_adjusted_quali_delta": tyre_quali_delta,
-                    "race_pace_confidence": rp_dict.get("race_pace_confidence", 0.0),
-
-                    # Capability 2: Tire Degradation Modeling
-                    "soft_tyre_deg_rate": td_dict.get("soft_tyre_deg_rate", 0.110),
-                    "medium_tyre_deg_rate": td_dict.get("medium_tyre_deg_rate", 0.065),
-                    "hard_tyre_deg_rate": td_dict.get("hard_tyre_deg_rate", 0.038),
-                    "estimated_tyre_deg_rate": td_dict.get("estimated_tyre_deg_rate", 0.065),
-                    "compound_pace_delta": td_dict.get("compound_pace_delta", 0.65),
-                    "tyre_deg_confidence": td_dict.get("tyre_deg_confidence", 0.20),
-
-                    # Capability 3: Pit Stop Strategy Features
-                    "optimal_strategy_stops": np.nan,
-                    "strategy_time_loss_sec": np.nan,
-
-                    # Capability 4: Race Control Probabilities
-                    "p_safety_car": rc_dict.get("p_safety_car", 0.50),
-                    "p_vsc": rc_dict.get("p_vsc", 0.40),
-                    "p_red_flag": rc_dict.get("p_red_flag", 0.15),
-
-                    # Capability 5: Weather Features
-                    "air_temperature": w_dict.get("air_temperature", 23.0),
-                    "track_temperature": w_dict.get("track_temperature", 35.0),
-                    "humidity": w_dict.get("humidity", 60.0),
-                    "wind_speed": w_dict.get("wind_speed", 3.5),
-                    "rain_probability": w_dict.get("rain_probability", 0.15),
-                    "wet_conditions_indicator": w_dict.get("wet_conditions_indicator", 0.0),
-                    "weather_confidence": w_dict.get("weather_confidence", 0.30),
                 })
+                rows.append(shared_row)
 
         td_warning_tracker.flush()
 
@@ -1352,80 +1418,37 @@ class FeatureEngineer:
                                 _ewma(fin_vals, alpha=self.ewma_alpha)
                             )
 
-        # Capability 2: Tire Degradation Modeling
+        # Capability 2, 4, 5: Tire Degradation, Race Control, Weather
         td_target_tracker = TyreDegWarningTracker()
-        td_feats = (
-            build_tire_degradation_features(
-                filtered_sessions,
-                drivers,
-                circuit_key=canonical_key,
-                team_map=team_map,
-                circuit_type=resolved_profile.circuit_type,
-                track_profile=resolved_profile,
-                stage=stage_clean,
-                warning_tracker=td_target_tracker,
-            )
-            if caps_resolved["tire_degradation_modeling"]
-            else pd.DataFrame(columns=TIRE_FEATURE_COLUMNS)
+        td_feats, rc_feats, w_feats = self._compute_optional_capability_frames(
+            drivers=drivers,
+            team_map=team_map,
+            weekend_sessions=filtered_sessions,
+            track_profile=resolved_profile,
+            circuit_key=canonical_key,
+            stage=stage,
+            stage_clean=stage_clean,
+            caps_resolved=caps_resolved,
+            prior_races_df=(
+                season_races_df[season_races_df["Round"] < target_round]
+                if season_races_df is not None and not season_races_df.empty and "Round" in season_races_df.columns
+                else season_races_df
+            ),
+            td_warning_tracker=td_target_tracker,
         )
         td_target_tracker.flush()
-        td_feats = _ensure_driver_feature_schema(
-            td_feats, "Tyre degradation", columns=TIRE_FEATURE_COLUMNS
-        )
-
-        # Capability 4: Race Control Probabilities
-        rc_feats = (
-            build_race_control_features(
-                circuit_key=canonical_key,
-                drivers=drivers,
-                circuit_type=resolved_profile.circuit_type,
-                track_profile=resolved_profile,
-            )
-            if caps_resolved["race_control_model"]
-            else pd.DataFrame(columns=["Abbreviation"])
-        )
-
-        # Capability 5: Weather Features
-        w_feats = (
-            build_weather_features(
-                drivers=drivers,
-                circuit_key=canonical_key,
-                session_weather_list=self._extract_weather_dataframes(filtered_sessions),
-                stage=stage,
-                season_races_df=(
-                    season_races_df[season_races_df["Round"] < target_round]
-                    if season_races_df is not None and not season_races_df.empty and "Round" in season_races_df.columns
-                    else season_races_df
-                ),
-            )
-            if caps_resolved["weather_aware_prediction"]
-            else pd.DataFrame()
-        )
         rp_feats = _ensure_driver_feature_schema(rp_feats, "Race pace")
-        rc_feats = _ensure_driver_feature_schema(rc_feats, "Race control")
-        w_feats = _ensure_driver_feature_schema(w_feats, "Weather")
 
         rows = []
         for drv in drivers:
-            p = practice[practice["Abbreviation"] == drv]
-            qq = quali_feats[quali_feats["Abbreviation"] == drv]
-            sq_row = sq_feats[sq_feats["Abbreviation"] == drv]
-            sr_row = sr_feats[sr_feats["Abbreviation"] == drv]
-
-            p_dict = p.iloc[0].to_dict() if not p.empty else {}
-            q_dict = qq.iloc[0].to_dict() if not qq.empty else {}
-            sq_dict = sq_row.iloc[0].to_dict() if not sq_row.empty else {}
-            sr_dict = sr_row.iloc[0].to_dict() if not sr_row.empty else {}
-
-            rp_row = rp_feats[rp_feats["Abbreviation"] == drv] if not rp_feats.empty else pd.DataFrame()
-            td_row = td_feats[td_feats["Abbreviation"] == drv] if not td_feats.empty else pd.DataFrame()
-            rc_row = rc_feats[rc_feats["Abbreviation"] == drv] if not rc_feats.empty else pd.DataFrame()
-            w_row = w_feats[w_feats["Abbreviation"] == drv] if not w_feats.empty else pd.DataFrame()
-
-            rp_dict = rp_row.iloc[0].to_dict() if not rp_row.empty else {}
-            td_dict = td_row.iloc[0].to_dict() if not td_row.empty else {}
-            rc_dict = rc_row.iloc[0].to_dict() if not rc_row.empty else {}
-            w_dict = w_row.iloc[0].to_dict() if not w_row.empty else {}
+            p_dict = self._row_dict_for_driver(practice, drv)
+            q_dict = self._row_dict_for_driver(quali_feats, drv)
+            sq_dict = self._row_dict_for_driver(sq_feats, drv)
+            sr_dict = self._row_dict_for_driver(sr_feats, drv)
+            rp_dict = self._row_dict_for_driver(rp_feats, drv)
+            td_dict = self._row_dict_for_driver(td_feats, drv)
+            rc_dict = self._row_dict_for_driver(rc_feats, drv)
+            w_dict = self._row_dict_for_driver(w_feats, drv)
 
             tm_q_row = tm_quali_feats[tm_quali_feats["Abbreviation"] == drv]
             tm_g_row = tm_grid_feats[tm_grid_feats["Abbreviation"] == drv]
@@ -1461,18 +1484,45 @@ class FeatureEngineer:
 
             quali_pos = q_dict.get("QualifyingPosition")
             quali_pos = float(quali_pos) if (quali_pos is not None and pd.notna(quali_pos)) else np.nan
+            quali_pos_norm = (
+                (quali_pos - 1.0) / float(max(effective_expected_size - 1, 1))
+                if pd.notna(quali_pos)
+                else np.nan
+            )
             conv_feat = get_conversion_features_for_grid(effective_grid, target_conv_map, expected_grid_size=effective_expected_size)
             grid_norm_val = (effective_grid - 1.0) / float(max(effective_expected_size - 1, 1))
+            rookie_warm = min(22.0, float(tfv["team_finish_ewma"]) + 1.0) if "team_finish_ewma" in tfv else 12.0
+            rookie_quali_warm = min(22.0, float(tfv.get("team_quali_ewma", tfv["team_finish_ewma"])) + 1.0) if "team_finish_ewma" in tfv else 12.0
 
-            rows.append({
-                "Round": target_round,
-                "RaceName": track_name,
-                "Abbreviation": drv,
-                "TeamName": team,
-                **circuit_features,
-
-                # STRICT PRE-RACE: ActualFinish is intentionally excluded!
-
+            shared_row = self._build_shared_driver_feature_row(
+                round_num=target_round,
+                race_name=track_name,
+                drv=drv,
+                team=team,
+                circuit_features=circuit_features,
+                p_dict=p_dict,
+                q_dict=q_dict,
+                sq_dict=sq_dict,
+                sr_dict=sr_dict,
+                rp_dict=rp_dict,
+                td_dict=td_dict,
+                rc_dict=rc_dict,
+                w_dict=w_dict,
+                dfv=dfv,
+                tfv=tfv,
+                tm_q_gap=tm_q_gap,
+                tm_g_delta=tm_g_delta,
+                tm_h2h=tm_h2h,
+                conv_feat=conv_feat,
+                grid_norm=grid_norm_val,
+                q_pos_val=quali_pos,
+                quali_pos_norm=quali_pos_norm,
+                rookie_warm=rookie_warm,
+                rookie_quali_warm=rookie_quali_warm,
+                drv_circuit_hist_ewma=circuit_hist_map.get(drv, np.nan),
+            )
+            # STRICT PRE-RACE: ActualFinish is intentionally excluded!
+            shared_row.update({
                 "GridPosition": effective_grid,
                 "ActualStartingGrid": actual_grid_val,
                 "simulation_start_rank": float(sim_rank) if pd.notna(sim_rank) else effective_grid,
@@ -1481,111 +1531,10 @@ class FeatureEngineer:
                 "GridPenalty": int(pen_places),
                 "grid_penalty_places": pen_places,
                 "grid_vs_quali_delta": delta,
-                "grid_norm": grid_norm_val,
-                "expected_grid_finish": conv_feat["expected_grid_finish"],
-                "grid_retention_prob": conv_feat["grid_retention_prob"],
                 "QualifyingDataAvailable": 1 if (has_actual_qualifying and not is_pre_qualifying) else 0,
                 "GridBasedComparisonAvailable": 1 if (starting_grid_df is not None and not starting_grid_df.empty) else 0,
-
-                "teammate_quali_gap_pct": float(tm_q_gap) if pd.notna(tm_q_gap) else np.nan,
-                "teammate_grid_delta": float(tm_g_delta) if pd.notna(tm_g_delta) else np.nan,
-                "driver_teammate_h2h_ratio": float(tm_h2h),
-
-                # Experimental Sprint features: supported and leakage-free, but Phase 6E showed only marginal/mixed predictive improvement.
-                "sprint_quali_pos": float(sq_dict["sprint_quali_pos"]) if pd.notna(sq_dict.get("sprint_quali_pos")) else np.nan,
-                "sprint_finish_pos": float(sr_dict["sprint_finish_pos"]) if pd.notna(sr_dict.get("sprint_finish_pos")) else np.nan,
-                "sprint_pos_delta": float(sr_dict["sprint_pos_delta"]) if pd.notna(sr_dict.get("sprint_pos_delta")) else np.nan,
-
-                "fp1_best_lap": p_dict.get("fp1_best_lap", np.nan),
-                "fp2_best_lap": p_dict.get("fp2_best_lap", np.nan),
-                "fp3_best_lap": p_dict.get("fp3_best_lap", np.nan),
-                "best_practice_lap": p_dict.get("best_practice_lap", np.nan),
-                "avg_practice_lap": p_dict.get("avg_practice_lap", np.nan),
-                "practice_gap_pct": p_dict.get("practice_gap_pct", np.nan),
-                "practice_rank": p_dict.get("practice_rank", np.nan),
-                "practice_laps": p_dict.get("practice_laps", 0),
-                "practice_laps_norm": p_dict.get("practice_laps_norm", 0.0),
-                "practice_sessions": p_dict.get("practice_sessions", 0),
-                "fp1_gap_pct": p_dict.get("fp1_gap_pct", np.nan),
-                "fp2_gap_pct": p_dict.get("fp2_gap_pct", np.nan),
-                "fp3_gap_pct": p_dict.get("fp3_gap_pct", np.nan),
-
-                "QualifyingPosition": quali_pos,
-                "quali_pos_norm": (
-                    (quali_pos - 1.0) / float(max(effective_expected_size - 1, 1))
-                    if pd.notna(quali_pos)
-                    else np.nan
-                ),
-                "quali_gap_pct": q_dict.get("quali_gap_pct", np.nan),
-                "quali_no_time": q_dict.get("quali_no_time", 1),
-                "q1_gap_pct": q_dict.get("q1_gap_pct", np.nan),
-                "q2_gap_pct": q_dict.get("q2_gap_pct", np.nan),
-                "q3_gap_pct": q_dict.get("q3_gap_pct", np.nan),
-
-                "avg_finish": dfv.get("avg_finish", 12.0),
-                "avg_grid": dfv.get("avg_grid", 12.0),
-                "total_points": dfv.get("total_points", 0.0),
-                "races_completed": dfv.get("races_completed", 0),
-                "recent_finish": dfv.get("recent_finish", 12.0),
-                "recent_grid": dfv.get("recent_grid", 12.0),
-                "recent_points": dfv.get("recent_points", 0.0),
-                "driver_finish_ewma": dfv.get("driver_finish_ewma", min(22.0, float(tfv["team_finish_ewma"]) + 1.0) if "team_finish_ewma" in tfv else 12.0),
-                "driver_quali_ewma": dfv.get("driver_quali_ewma", min(22.0, float(tfv.get("team_quali_ewma", tfv["team_finish_ewma"])) + 1.0) if "team_finish_ewma" in tfv else 12.0),
-                "driver_dnf_rate": dfv.get("driver_dnf_rate_shrunk", dfv.get("driver_dnf_rate", 0.0)),
-                "driver_circuit_history_ewma": circuit_hist_map.get(drv, np.nan),
-
-                "team_avg_finish": tfv.get("team_avg_finish", 12.0),
-                "team_points": tfv.get("team_points", 0.0),
-                "team_finish_ewma": tfv.get("team_finish_ewma", 12.0),
-                "team_quali_ewma": tfv.get("team_quali_ewma", tfv.get("team_finish_ewma", 12.0)),
-                "team_points_rate": tfv.get("team_points_rate", 0.0),
-
-                # Capability 1: Race Pace Intelligence
-                "long_run_pace_gap_pct": rp_dict.get("long_run_pace_gap_pct", np.nan),
-                "clean_air_long_run_gap_pct": rp_dict.get("clean_air_long_run_gap_pct", rp_dict.get("long_run_pace_gap_pct", np.nan)),
-                "long_run_pace_rank": rp_dict.get("long_run_pace_rank", np.nan),
-                "race_pace_consistency": rp_dict.get("race_pace_consistency", np.nan),
-                "race_pace_sample_count": rp_dict.get("race_pace_sample_count", 0),
-                "long_run_stint_length": rp_dict.get("long_run_stint_length", 0),
-                "race_pace_vs_quali_delta": rp_dict.get("race_pace_vs_quali_delta", np.nan),
-                "tyre_compound_adjusted_quali_delta": (
-                    float(pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce") - pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce"))
-                    if (
-                        pd.notna(pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce"))
-                        and pd.notna(pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce"))
-                        and np.isfinite(float(pd.to_numeric(p_dict.get("fp2_gap_pct"), errors="coerce")))
-                        and np.isfinite(float(pd.to_numeric(q_dict.get("quali_gap_pct"), errors="coerce")))
-                    )
-                    else np.nan
-                ),
-                "race_pace_confidence": rp_dict.get("race_pace_confidence", 0.0),
-
-                # Capability 2: Tire Degradation Modeling
-                "soft_tyre_deg_rate": td_dict.get("soft_tyre_deg_rate", 0.110),
-                "medium_tyre_deg_rate": td_dict.get("medium_tyre_deg_rate", 0.065),
-                "hard_tyre_deg_rate": td_dict.get("hard_tyre_deg_rate", 0.038),
-                "estimated_tyre_deg_rate": td_dict.get("estimated_tyre_deg_rate", 0.065),
-                "compound_pace_delta": td_dict.get("compound_pace_delta", 0.65),
-                "tyre_deg_confidence": td_dict.get("tyre_deg_confidence", 0.20),
-
-                # Capability 3: Pit Stop Strategy Features (defaults, will be refined below if enabled)
-                "optimal_strategy_stops": np.nan,
-                "strategy_time_loss_sec": np.nan,
-
-                # Capability 4: Race Control Probabilities
-                "p_safety_car": rc_dict.get("p_safety_car", 0.50),
-                "p_vsc": rc_dict.get("p_vsc", 0.40),
-                "p_red_flag": rc_dict.get("p_red_flag", 0.15),
-
-                # Capability 5: Weather Features
-                "air_temperature": w_dict.get("air_temperature", 23.0),
-                "track_temperature": w_dict.get("track_temperature", 35.0),
-                "humidity": w_dict.get("humidity", 60.0),
-                "wind_speed": w_dict.get("wind_speed", 3.5),
-                "rain_probability": w_dict.get("rain_probability", 0.15),
-                "wet_conditions_indicator": w_dict.get("wet_conditions_indicator", 0.0),
-                "weather_confidence": w_dict.get("weather_confidence", 0.30),
             })
+            rows.append(shared_row)
 
         target_df = pd.DataFrame(rows)
         if stage is not None:

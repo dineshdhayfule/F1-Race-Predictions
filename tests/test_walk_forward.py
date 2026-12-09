@@ -9,7 +9,7 @@ from apexgrid.models.train import prepare_pace_training_rows
 
 
 def _capture_model_fit_targets(monkeypatch):
-    import apexgrid.models.evaluate as evaluate_module
+    import apexgrid.models.train as train_module
 
     fitted_targets = []
 
@@ -24,9 +24,9 @@ def _capture_model_fit_targets(monkeypatch):
         def predict(self, X):
             return np.asarray(X, dtype=float)[:, 0]
 
-    monkeypatch.setattr(evaluate_module, "RandomForestRegressor", CaptureRegressor)
-    monkeypatch.setattr(evaluate_module.xgb, "XGBRegressor", CaptureRegressor)
-    monkeypatch.setattr(evaluate_module, "Pipeline", lambda steps: CaptureRegressor())
+    monkeypatch.setattr(train_module, "RandomForestRegressor", CaptureRegressor)
+    monkeypatch.setattr(train_module.xgb, "XGBRegressor", CaptureRegressor)
+    monkeypatch.setattr(train_module, "Pipeline", lambda steps: CaptureRegressor())
     return fitted_targets
 
 

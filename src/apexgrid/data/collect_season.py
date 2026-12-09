@@ -31,6 +31,13 @@ import fastf1
 import numpy as np
 import pandas as pd
 
+from apexgrid.data.collection_cli_printer import (
+    print_gp_header,
+    print_gp_summary,
+    print_round_progress,
+    print_season_header,
+    print_season_summary,
+)
 from apexgrid.utils.driver_mapping import filter_competing_drivers
 from apexgrid.utils.logging_utils import get_logger
 
@@ -812,14 +819,7 @@ def collect_season_data(
     enable_fastf1_cache(root)
 
     if verbose:
-        print("\n" + "=" * 80)
-        print(f"FASTF1 FULL SEASON DATA COLLECTION: {year}")
-        print("=" * 80)
-        mode_str = "Full Weekend (Practice, Quali & Race)" if session_mode == "full" else (
-            "Race Prediction (Quali & Race)" if session_mode == "prediction_only" else "Practice Sessions Only"
-        )
-        print(f"Collection Mode: {mode_str}")
-        print("=" * 80 + "\n")
+        print_season_header(year, session_mode)
 
     logger.info(f"Discovering schedule for championship season {year}...")
     try:
@@ -921,10 +921,6 @@ def collect_season_data(
             standard_count += 1
             fmt_label = "[STANDARD]"
 
-        if verbose:
-            loc_str = f" ({circuit_loc})" if circuit_loc else ""
-            print(f"Round {r:2d}: {event_name}{loc_str} {fmt_label}")
-
         r_summary = collect_round_data(
             year=year,
             round_num=r,
@@ -939,37 +935,27 @@ def collect_season_data(
         round_summaries.append(r_summary)
         for s in r_summary["successes"]:
             total_successes.append(f"R{r} {s}")
-            if verbose:
-                print(f"  -> {s}")
         for s in r_summary["skips"]:
             total_skips.append(f"R{r} {s}")
-            if verbose:
-                print(f"  -> [SKIPPED] {s}")
         for u in r_summary["unavailable"]:
             total_unavailable.append(f"R{r} {u}")
-            if verbose:
-                print(f"  -> [UNAVAILABLE] {u}")
         for f in r_summary["failures"]:
             total_failures.append(f"R{r} {f}")
-            if verbose:
-                print(f"  -> [FAILED] {f}")
         if verbose:
-            print()
+            print_round_progress(r, event_name, circuit_loc, fmt_label, r_summary)
 
-    # Final summary report
     if verbose:
-        print("=" * 80)
-        print(f"SEASON {year} DATA COLLECTION SUMMARY")
-        print("=" * 80)
-        print(f"Total Rounds Discovered  : {len(rounds)}")
-        print(f"Standard Grand Prix      : {standard_count}")
-        print(f"Sprint Grand Prix        : {sprint_count}")
-        print(f"Sessions Collected (New) : {len(total_successes)}")
-        print(f"Sessions Skipped (Exist) : {len(total_skips)}")
-        print(f"Sessions Unavailable    : {len(total_unavailable)}")
-        print(f"Sessions Failed          : {len(total_failures)}")
-        print(f"Storage Directory        : {out_dir}")
-        print("=" * 80 + "\n")
+        print_season_summary(
+            year=year,
+            rounds_count=len(rounds),
+            standard_count=standard_count,
+            sprint_count=sprint_count,
+            total_successes=total_successes,
+            total_skips=total_skips,
+            total_unavailable=total_unavailable,
+            total_failures=total_failures,
+            out_dir=out_dir,
+        )
 
     return {
         "year": year,
@@ -1045,17 +1031,7 @@ def collect_grand_prix(
     is_sprint = format_info["is_sprint"]
 
     if verbose:
-        print("\n" + "=" * 80)
-        print(f"INDIVIDUAL GRAND PRIX DATA COLLECTION: {event_name.upper()} ({track_id.upper()}) {year}")
-        print("=" * 80)
-        print(f"Championship Round: Round {round_num}")
-        print(f"Circuit Location  : {circuit_loc}")
-        print(f"Weekend Format    : {'SPRINT WEEKEND' if is_sprint else 'STANDARD GRAND PRIX'}")
-        mode_str = "Full Weekend (Practice, Quali & Race)" if session_mode == "full" else (
-            "Race Prediction (Quali & Race)" if session_mode == "prediction_only" else "Practice Sessions Only"
-        )
-        print(f"Collection Scope  : {mode_str}")
-        print("=" * 80 + "\n")
+        print_gp_header(event_name, track_id, year, round_num, circuit_loc, is_sprint, session_mode)
 
     r_summary = collect_round_data(
         year=year,
@@ -1070,24 +1046,7 @@ def collect_grand_prix(
     )
 
     if verbose:
-        for s in r_summary["successes"]:
-            print(f"  [OK] {s}")
-        for s in r_summary["skips"]:
-            print(f"  [SKIP] {s}")
-        for u in r_summary["unavailable"]:
-            print(f"  [INFO] {u}")
-        for f in r_summary["failures"]:
-            print(f"  [FAIL] {f}")
-        print("\n" + "=" * 80)
-        print(f"COLLECTION SUMMARY: {track_id.upper()} {year}")
-        print("=" * 80)
-        print(f"Sessions Collected (New) : {len(r_summary['successes'])}")
-        print(f"Sessions Skipped (Exist) : {len(r_summary['skips'])}")
-        print(f"Sessions Unavailable    : {len(r_summary['unavailable'])}")
-        print(f"Sessions Failed          : {len(r_summary['failures'])}")
-        print(f"Track Data Directory     : {t_dir}")
-        print(f"Season Data Directory    : {s_dir}")
-        print("=" * 80 + "\n")
+        print_gp_summary(track_id, year, r_summary, t_dir, s_dir)
 
     return r_summary
 

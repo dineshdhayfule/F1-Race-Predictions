@@ -1,12 +1,16 @@
 """Pluggable cache and artifact storage protocols for CLI and service deployments."""
 
+import hashlib
+import json
 import os
 import tempfile
 import threading
 import time
 from collections import OrderedDict
 from pathlib import Path
-from typing import Any, Optional, Protocol, Tuple
+from typing import Any, Dict, Optional, Protocol, Tuple
+
+import numpy as np
 
 
 class CacheBackend(Protocol):
@@ -102,3 +106,112 @@ class LocalArtifactStore:
 
     def exists(self, key: str) -> bool:
         return self._resolve_safe(key).is_file()
+
+
+def _encode_cache_value(obj: Any) -> Any:
+    """Recursively serialize numpy arrays and scalars for safe JSON storage."""
+    if isinstance(obj, np.ndarray):
+        return {"__ndarray__": obj.tolist(), "dtype": str(obj.dtype)}
+    if isinstance(obj, np.generic):
+        return obj.item()
+    if isinstance(obj, dict):
+        return {str(k): _encode_cache_value(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_encode_cache_value(v) for v in obj]
+    return obj
+
+
+def _decode_cache_value(obj: Any) -> Any:
+    """Recursively restore numpy arrays from JSON-serialized cache payloads."""
+    if isinstance(obj, dict):
+        if "__ndarray__" in obj and "dtype" in obj and len(obj) == 2:
+            return np.asarray(obj["__ndarray__"], dtype=np.dtype(obj["dtype"]))
+        return {k: _decode_cache_value(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_decode_cache_value(v) for v in obj]
+    return obj
+
+
+class DiskCacheBackend:
+    """Thread-safe, atomic JSON disk cache implementing CacheBackend."""
+
+    SCHEMA_VERSION = 1
+
+    def __init__(self, base_dir: Path) -> None:
+        self.base_dir = Path(base_dir).resolve()
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+
+    def _key_path(self, key: str) -> Path:
+        digest = hashlib.sha256(str(key).encode("utf-8")).hexdigest()
+        dest = (self.base_dir / f"{digest}.json").resolve()
+        dest.relative_to(self.base_dir)
+        return dest
+
+    def get(self, key: str) -> Optional[Any]:
+        path = self._key_path(key)
+        with self._lock:
+            if not path.is_file():
+                return None
+            try:
+                raw: Dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict) or raw.get("schema_version") != self.SCHEMA_VERSION:
+                    path.unlink(missing_ok=True)
+                    return None
+                expires_at = raw.get("expires_at")
+                if expires_at is None or time.time() >= float(expires_at):
+                    path.unlink(missing_ok=True)
+                    return None
+                return _decode_cache_value(raw.get("payload"))
+            except (OSError, ValueError, TypeError, KeyError):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return None
+
+    def set(self, key: str, value: Any, ttl_seconds: float) -> None:
+        path = self._key_path(key)
+        envelope = {
+            "schema_version": self.SCHEMA_VERSION,
+            "expires_at": time.time() + max(0.0, float(ttl_seconds)),
+            "payload": _encode_cache_value(value),
+        }
+        data = json.dumps(envelope, separators=(",", ":"), default=str).encode("utf-8")
+        with self._lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path: Optional[Path] = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="wb",
+                    dir=path.parent,
+                    prefix=f".{path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_f:
+                    tmp_path = Path(tmp_f.name)
+                    tmp_f.write(data)
+                os.replace(tmp_path, path)
+            except BaseException:
+                if tmp_path is not None:
+                    tmp_path.unlink(missing_ok=True)
+                raise
+
+    def delete(self, key: str) -> None:
+        path = self._key_path(key)
+        with self._lock:
+            path.unlink(missing_ok=True)
+
+    def clear(self) -> int:
+        """Remove all cached entries under base_dir and return count removed."""
+        removed = 0
+        with self._lock:
+            if not self.base_dir.exists():
+                return 0
+            for p in self.base_dir.glob("*.json"):
+                try:
+                    p.unlink(missing_ok=True)
+                    removed += 1
+                except OSError:
+                    pass
+        return removed

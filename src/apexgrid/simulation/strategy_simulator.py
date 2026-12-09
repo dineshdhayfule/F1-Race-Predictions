@@ -174,7 +174,7 @@ class PitStrategySimulator:
         """
         pit_loss = self.get_circuit_pit_loss(circuit_key, circuit_type, track_profile)
         deg_rates = driver_deg_rates or {}
-        candidates = []
+        candidates: List[Dict[str, Any]] = []
         if total_laps <= 0:
             return candidates
 
@@ -209,17 +209,13 @@ class PitStrategySimulator:
                     "total_time_seconds": round(t1 + t2 + t3 + 2 * pit_loss, 2),
                     "is_valid_regulation": True,
                 })
-            candidates.sort(key=lambda x: x["total_time_seconds"])
+            candidates.sort(key=lambda x: float(x["total_time_seconds"]))
             return candidates
 
         soft_deg = deg_rates.get("SOFT", self.compounds["SOFT"]["base_deg_rate_sec_per_lap"])
         med_deg = deg_rates.get("MEDIUM", self.compounds["MEDIUM"]["base_deg_rate_sec_per_lap"])
         hard_deg = deg_rates.get("HARD", self.compounds["HARD"]["base_deg_rate_sec_per_lap"])
         deg_map = {"SOFT": soft_deg, "MEDIUM": med_deg, "HARD": hard_deg}
-
-        candidates = []
-        if total_laps <= 0:
-            return candidates
 
         # --- 1-Stop Strategies (nominal + dynamic pit-window offsets) ---
         one_stop_specs = [
@@ -257,7 +253,7 @@ class PitStrategySimulator:
                 candidates.append(cand)
 
         # Sort candidates strictly by total race time
-        candidates.sort(key=lambda x: x["total_time_seconds"])
+        candidates.sort(key=lambda x: float(x["total_time_seconds"]))
         return candidates
 
     def simulate_grid_strategies(

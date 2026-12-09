@@ -5,26 +5,24 @@ Performs chronological out-of-fold walk-forward validation across season rounds.
 Calculates MAE, RMSE, Spearman correlation, Top-K overlap, and calibration residuals.
 """
 
-import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
-import xgboost as xgb
 from scipy.stats import spearmanr
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.linear_model import Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, median_absolute_error
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
 
 from apexgrid.features.build_features import PRE_QUALI_STAGES, apply_stage_feature_mask
 from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.models.predict import resolve_stage_ensemble_weights, resolve_stage_grid_discount
 from apexgrid.models.train import (
+    build_random_forest,
+    build_ridge_pipeline,
     compute_race_sample_weights,
     create_feature_imputer,
+    fit_xgb_estimator,
+    predict_xgb_positions,
     prepare_pace_training_rows,
 )
 from apexgrid.utils.logging_utils import get_logger
@@ -401,7 +399,7 @@ class ModelEvaluator:
             f"Validated Multi-Model ({p_rf * 100:.0f}% RF / {p_xgb * 100:.0f}% XGB / {p_ridge * 100:.0f}% Ridge)"
         )
 
-        round_predictions = {name: [] for _, _, name in tested_weights}
+        round_predictions: Dict[str, List[float]] = {name: [] for _, _, name in tested_weights}
         round_predictions["100% Ridge"] = []
         round_predictions[multi_label] = []
         round_actuals = []
@@ -455,72 +453,29 @@ class ModelEvaluator:
             train_sample_weights = compute_race_sample_weights(train)
 
             # Random Forest
-            rf_cfg = self.model_cfg.get("random_forest", {})
-            env_jobs = os.environ.get("APEXGRID_RF_N_JOBS")
-            rf_n_jobs = int(env_jobs) if env_jobs is not None and env_jobs.strip() else int(rf_cfg.get("n_jobs", -1))
-            rf = RandomForestRegressor(
-                n_estimators=rf_cfg.get("n_estimators", 500),
-                max_depth=rf_cfg.get("max_depth", 8),
-                min_samples_leaf=rf_cfg.get("min_samples_leaf", 2),
-                random_state=self.random_state,
-                n_jobs=rf_n_jobs,
-            )
+            rf = build_random_forest(self.model_cfg, self.random_state)
             rf.fit(X_train, y_train, sample_weight=train_sample_weights)
             rf_pred = rf.predict(X_test)
 
             # XGBoost (Regressor or opt-in XGBRanker)
-            xgb_cfg = self.model_cfg.get("xgboost", {})
-            if bool(xgb_cfg.get("use_ranker", False)) and "Round" in train.columns:
-                train_sorted_idx = np.argsort(train["Round"].to_numpy(dtype=float), kind="mergesort")
-                X_tr_r = X_train[train_sorted_idx]
-                y_tr_r = y_train[train_sorted_idx]
-                rounds_sorted = train["Round"].to_numpy(dtype=float)[train_sorted_idx]
-                _, grp_counts = np.unique(rounds_sorted, return_counts=True)
-                max_g_tr = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
-                y_rel = np.maximum(0.0, max_g_tr + 1.0 - y_tr_r)
-                model_xgb = xgb.XGBRanker(
-                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250)),
-                    max_depth=xgb_cfg.get("max_depth", 3),
-                    learning_rate=xgb_cfg.get("learning_rate", 0.015),
-                    subsample=xgb_cfg.get("subsample", 0.8),
-                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-                    min_child_weight=xgb_cfg.get("min_child_weight", 2),
-                    reg_alpha=xgb_cfg.get("reg_alpha", 1.0),
-                    reg_lambda=xgb_cfg.get("reg_lambda", 2.0),
-                    random_state=self.random_state,
-                    objective="rank:ndcg",
-                )
-                model_xgb.fit(X_tr_r, y_tr_r if False else y_rel, group=grp_counts.tolist())
-                raw_scores = model_xgb.predict(X_test)
-                s_min, s_max = float(np.min(raw_scores)), float(np.max(raw_scores))
-                if s_max - s_min > 1e-9:
-                    xgb_pred = 1.0 + ((s_max - raw_scores) / (s_max - s_min)) * float(max(len(test) - 1, 1))
-                else:
-                    xgb_pred = np.full(len(test), float(max(len(test), 1)) / 2.0)
-            else:
-                model_xgb = xgb.XGBRegressor(
-                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
-                    max_depth=xgb_cfg.get("max_depth", 4),
-                    learning_rate=xgb_cfg.get("learning_rate", 0.03),
-                    subsample=xgb_cfg.get("subsample", 0.8),
-                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-                    min_child_weight=xgb_cfg.get("min_child_weight", 1),
-                    reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
-                    reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
-                    random_state=self.random_state,
-                    objective="reg:squarederror",
-                )
-                model_xgb.fit(X_train, y_train, sample_weight=train_sample_weights)
-                xgb_pred = model_xgb.predict(X_test)
+            round_vals = (
+                pd.to_numeric(train["Round"], errors="coerce").to_numpy(dtype=float)
+                if "Round" in train.columns
+                else None
+            )
+            model_xgb, is_ranker = fit_xgb_estimator(
+                X_train,
+                y_train,
+                self.model_cfg,
+                self.random_state,
+                sample_weight=train_sample_weights,
+                round_values=round_vals,
+                expected_grid_size=max(int(self.config.get("expected_grid_size", 22)), len(test), 1),
+            )
+            xgb_pred = predict_xgb_positions(model_xgb, X_test, is_ranker, len(test))
 
             # Ridge Regression
-            ridge_cfg = self.model_cfg.get("ridge", {})
-            alpha = float(ridge_cfg.get("alpha", 100.0))
-            ridge_random_state = ridge_cfg.get("random_state", self.random_state)
-            ridge_pipe = Pipeline([
-                ("scaler", StandardScaler()),
-                ("ridge", Ridge(alpha=alpha, random_state=ridge_random_state)),
-            ])
+            ridge_pipe = build_ridge_pipeline(self.model_cfg, self.random_state)
             ridge_pipe.fit(X_train, y_train, ridge__sample_weight=train_sample_weights)
             max_grid = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
             ridge_pred_raw = ridge_pipe.predict(X_test)
@@ -785,19 +740,19 @@ class ModelEvaluator:
         })
 
         # Rank configurations strictly by walk-forward MAE (Option 1: dynamic auto-selection)
-        sorted_ensembles = sorted(ensemble_results, key=lambda x: x["mae"])
+        sorted_ensembles = sorted(ensemble_results, key=lambda x: float(x["mae"]))  # type: ignore[arg-type]
         best_cfg = sorted_ensembles[0]
-        best_w_rf = best_cfg["rf_weight"]
-        best_w_xgb = best_cfg["xgb_weight"]
-        best_w_ridge = best_cfg.get("ridge_weight", 0.0)
-        best_name = best_cfg["model_name"]
-        best_mae = best_cfg["mae"]
+        best_w_rf = float(best_cfg["rf_weight"])  # type: ignore[arg-type]
+        best_w_xgb = float(best_cfg["xgb_weight"])  # type: ignore[arg-type]
+        best_w_ridge = float(best_cfg.get("ridge_weight", 0.0))  # type: ignore[arg-type]
+        best_name = str(best_cfg["model_name"])
+        best_mae = float(best_cfg["mae"])  # type: ignore[arg-type]
 
         if best_name in round_predictions and len(round_predictions[best_name]) == len(actuals):
             selected_residuals = np.array(actuals) - np.array(round_predictions[best_name])
         elif best_w_ridge >= 0.5:
             selected_residuals = np.array(ridge_residuals)
-        elif best_cfg.get("ridge_weight", 0.0) > 0.2:
+        elif best_w_ridge > 0.2:
             selected_residuals = np.array(multi_residuals)
         elif best_w_rf >= 0.5:
             selected_residuals = np.array(rf_residuals)
@@ -1103,68 +1058,26 @@ class ModelEvaluator:
             y_test = test["ActualFinish"].values
             cal_sample_weights = compute_race_sample_weights(train)
 
-            rf_cfg = self.model_cfg.get("random_forest", {})
-            env_jobs = os.environ.get("APEXGRID_RF_N_JOBS")
-            rf_n_jobs = int(env_jobs) if env_jobs is not None and env_jobs.strip() else int(rf_cfg.get("n_jobs", -1))
-            rf = RandomForestRegressor(
-                n_estimators=rf_cfg.get("n_estimators", 500),
-                max_depth=rf_cfg.get("max_depth", 8),
-                min_samples_leaf=rf_cfg.get("min_samples_leaf", 2),
-                random_state=self.random_state,
-                n_jobs=rf_n_jobs,
-            )
+            rf = build_random_forest(self.model_cfg, self.random_state)
             rf.fit(X_train, y_train, sample_weight=cal_sample_weights)
 
-            xgb_cfg = self.model_cfg.get("xgboost", {})
-            if bool(xgb_cfg.get("use_ranker", False)) and "Round" in train.columns:
-                train_sorted_idx = np.argsort(train["Round"].to_numpy(dtype=float), kind="mergesort")
-                X_tr_r = X_train[train_sorted_idx]
-                y_tr_r = y_train[train_sorted_idx]
-                rounds_sorted = train["Round"].to_numpy(dtype=float)[train_sorted_idx]
-                _, grp_counts = np.unique(rounds_sorted, return_counts=True)
-                max_g_tr = float(max(int(self.config.get("expected_grid_size", 22)), len(test), 1))
-                y_rel = np.maximum(0.0, max_g_tr + 1.0 - y_tr_r)
-                model_xgb = xgb.XGBRanker(
-                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 250)),
-                    max_depth=xgb_cfg.get("max_depth", 3),
-                    learning_rate=xgb_cfg.get("learning_rate", 0.015),
-                    subsample=xgb_cfg.get("subsample", 0.8),
-                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-                    min_child_weight=xgb_cfg.get("min_child_weight", 2),
-                    reg_alpha=xgb_cfg.get("reg_alpha", 1.0),
-                    reg_lambda=xgb_cfg.get("reg_lambda", 2.0),
-                    random_state=self.random_state,
-                    objective="rank:ndcg",
-                )
-                model_xgb.fit(X_tr_r, y_rel, group=grp_counts.tolist())
-                raw_scores = model_xgb.predict(X_test)
-                s_min, s_max = float(np.min(raw_scores)), float(np.max(raw_scores))
-                if s_max - s_min > 1e-9:
-                    xgb_pred_cal = 1.0 + ((s_max - raw_scores) / (s_max - s_min)) * float(max(len(test) - 1, 1))
-                else:
-                    xgb_pred_cal = np.full(len(test), float(max(len(test), 1)) / 2.0)
-            else:
-                model_xgb = xgb.XGBRegressor(
-                    n_estimators=xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300)),
-                    max_depth=xgb_cfg.get("max_depth", 4),
-                    learning_rate=xgb_cfg.get("learning_rate", 0.03),
-                    subsample=xgb_cfg.get("subsample", 0.8),
-                    colsample_bytree=xgb_cfg.get("colsample_bytree", 0.8),
-                    min_child_weight=xgb_cfg.get("min_child_weight", 1),
-                    reg_alpha=xgb_cfg.get("reg_alpha", 0.0),
-                    reg_lambda=xgb_cfg.get("reg_lambda", 1.0),
-                    random_state=self.random_state,
-                    objective="reg:squarederror",
-                )
-                model_xgb.fit(X_train, y_train, sample_weight=cal_sample_weights)
-                xgb_pred_cal = model_xgb.predict(X_test)
+            round_vals_cal = (
+                pd.to_numeric(train["Round"], errors="coerce").to_numpy(dtype=float)
+                if "Round" in train.columns
+                else None
+            )
+            model_xgb, is_ranker_cal = fit_xgb_estimator(
+                X_train,
+                y_train,
+                self.model_cfg,
+                self.random_state,
+                sample_weight=cal_sample_weights,
+                round_values=round_vals_cal,
+                expected_grid_size=max(int(self.config.get("expected_grid_size", 22)), len(test), 1),
+            )
+            xgb_pred_cal = predict_xgb_positions(model_xgb, X_test, is_ranker_cal, len(test))
 
-            ridge_cfg = self.model_cfg.get("ridge", {})
-            ridge_random_state = ridge_cfg.get("random_state", self.random_state)
-            ridge_pipe = Pipeline([
-                ("scaler", StandardScaler()),
-                ("ridge", Ridge(alpha=float(ridge_cfg.get("alpha", 100.0)), random_state=ridge_random_state)),
-            ])
+            ridge_pipe = build_ridge_pipeline(self.model_cfg, self.random_state)
             ridge_pipe.fit(X_train, y_train, ridge__sample_weight=cal_sample_weights)
 
             p_rf, p_xgb, p_ridge = resolve_stage_ensemble_weights(self.config, stage=stage)

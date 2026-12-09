@@ -74,7 +74,7 @@ class RaceControlModel:
             "p_safety_car": round(p_sc, 3),
             "p_vsc": round(p_vsc, 3),
             "p_red_flag": round(p_rf, 3),
-            "circuit_key": ck,
+            "circuit_key": ck,  # type: ignore[dict-item]
         }
 
     get_circuit_probabilities = get_circuit_event_probabilities
@@ -112,7 +112,7 @@ class RaceControlModel:
         def _rand_int(low: int, high: int) -> int:
             if hasattr(rng, "integers"):
                 return int(rng.integers(low, high))
-            return int(rng.randint(low, high))
+            return int(rng.randint(low, high))  # type: ignore[attr-defined]
 
         gain_scale = self.sc_gain_scale if sc_gain_scale is None else float(sc_gain_scale)
         if has_sc:

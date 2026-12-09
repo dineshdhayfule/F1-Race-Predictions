@@ -4,6 +4,8 @@ Enforces information cutoffs based on prediction stage.
 """
 
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple, Union
 
@@ -13,6 +15,10 @@ from apexgrid.utils.driver_mapping import normalize_driver
 from apexgrid.utils.logging_utils import get_logger
 
 logger = get_logger("data_loader")
+
+_CSV_CACHE_LOCK = threading.Lock()
+_CSV_CACHE: "OrderedDict[Tuple[str, int, int, bool, bool], pd.DataFrame]" = OrderedDict()
+_CSV_CACHE_MAX = 128
 
 
 SESSION_NORMALIZATION_MAP = {
@@ -273,11 +279,19 @@ class DataLoader:
                 raise FileNotFoundError(f"Required CSV dataset does not exist: {p}")
             return None
 
-        if p.stat().st_size == 0:
+        stat = p.stat()
+        if stat.st_size == 0:
             logger.warning(f"Skipping empty CSV file (0 bytes): {p}")
             if strict:
                 raise ValueError(f"Required CSV dataset is empty: {p}")
             return None
+
+        cache_key = (str(p.resolve()), int(stat.st_mtime_ns), int(stat.st_size), bool(normalize), bool(strict))
+        with _CSV_CACHE_LOCK:
+            cached = _CSV_CACHE.get(cache_key)
+            if cached is not None:
+                _CSV_CACHE.move_to_end(cache_key)
+                return cached.copy()
 
         try:
             df = pd.read_csv(p)
@@ -310,6 +324,12 @@ class DataLoader:
 
         if normalize:
             df = normalize_driver(df)
+
+        with _CSV_CACHE_LOCK:
+            _CSV_CACHE[cache_key] = df.copy()
+            _CSV_CACHE.move_to_end(cache_key)
+            while len(_CSV_CACHE) > _CSV_CACHE_MAX:
+                _CSV_CACHE.popitem(last=False)
 
         return df
 

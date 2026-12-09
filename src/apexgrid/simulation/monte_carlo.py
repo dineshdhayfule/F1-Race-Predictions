@@ -112,7 +112,7 @@ class MonteCarloSimulator:
             if n_simulations is _USE_CONFIGURED_SIMULATION_COUNT
             else n_simulations
         )
-        if isinstance(requested_simulations, bool):
+        if isinstance(requested_simulations, (bool, _UseConfiguredSimulationCount)):
             raise ValueError("n_simulations must be a positive integer.")
         try:
             num_sims = int(requested_simulations)
@@ -354,7 +354,7 @@ class MonteCarloSimulator:
             combined_z = rho * team_z[:, team_idx] + np.sqrt(1.0 - rho ** 2) * driver_z
             noise = combined_z * sigma_mat
             if use_pit_strategy:
-                strat_noise = rng.normal(0.0, 0.75, size=(num_sims, n)) + strat_time_loss[None, :]
+                strat_noise: Any = rng.normal(0.0, 0.75, size=(num_sims, n)) + strat_time_loss[None, :]
             else:
                 strat_noise = 0.0
 
@@ -368,7 +368,7 @@ class MonteCarloSimulator:
                 sim_scores = self.race_control_model.simulate_race_control_disruptions_batch(
                     base_scores=sim_scores,
                     running_mask=~dnf_matrix,
-                    p_sc=p_sc_mat,
+                    p_sc=p_sc_mat,  # type: ignore[arg-type]
                     p_vsc=p_vsc,
                     p_red_flag=p_rf,
                     rng=rng,

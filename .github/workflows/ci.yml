@@ -39,12 +39,11 @@ jobs:
       - name: Lint and type checks
         run: |
           ruff check src tests
-          mypy src/apexgrid/pipeline/contracts.py src/apexgrid/services src/apexgrid/data/schemas.py --ignore-missing-imports
-          mypy src --ignore-missing-imports || true
+          mypy --follow-imports=silent src/apexgrid/pipeline/contracts.py src/apexgrid/services src/apexgrid/data/schemas.py src/apexgrid/models src/apexgrid/simulation --ignore-missing-imports
 
       - name: Run fast test suite with coverage
         run: |
-          PYTHONPATH=src python -m pytest -m "not slow" --cov=apexgrid --cov-report=term-missing --cov-fail-under=42 -q --tb=short
+          PYTHONPATH=src python -m pytest -m "not slow" --cov=apexgrid --cov-report=term-missing --cov-fail-under=43 -q --tb=short
 
   security:
     runs-on: ubuntu-latest

@@ -130,6 +130,11 @@ def get_fastf1_cache_dir(root_dir: Optional[Path] = None) -> Path:
     return get_cache_dir(root_dir) / "fastf1"
 
 
+def get_walk_forward_cache_dir(root_dir: Optional[Path] = None) -> Path:
+    """Return the walk-forward OOF cache namespace inside the configured cache root."""
+    return get_cache_dir(root_dir) / "walk_forward"
+
+
 def get_fastf1_cache_metadata(root_dir: Optional[Path] = None) -> Optional[dict]:
     """Read the FastF1 cache version stamp if present and valid."""
     meta_path = get_fastf1_cache_dir(root_dir) / "fastf1_cache_meta.json"
