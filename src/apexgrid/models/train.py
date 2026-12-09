@@ -90,7 +90,7 @@ def compute_race_sample_weights(
     else:
         top10_w = np.ones(n, dtype=float)
 
-    year_w = np.ones(n, dtype=float)
+    year_w: np.ndarray[Any, Any] = np.ones(n, dtype=float)
     if "Year" in df.columns:
         years = pd.to_numeric(df["Year"], errors="coerce").to_numpy(dtype=float)
         finite_years = years[np.isfinite(years)]

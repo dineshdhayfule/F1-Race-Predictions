@@ -262,9 +262,9 @@ class MonteCarloSimulator:
         if n == 0:
             p_sc = 0.50
             rain_prob = 0.15
-            dnf_matrix = np.zeros((num_sims, 0), dtype=bool)
+            dnf_matrix: np.ndarray[Any, Any] = np.zeros((num_sims, 0), dtype=bool)
             dnf_counts = np.zeros(0, dtype=np.int64)
-            sim_finishes = np.empty((num_sims, 0), dtype=np.int64)
+            sim_finishes: np.ndarray[Any, Any] = np.empty((num_sims, 0), dtype=np.int64)
             active_result = pd.DataFrame()
         else:
             # Extract circuit event probabilities for race control
