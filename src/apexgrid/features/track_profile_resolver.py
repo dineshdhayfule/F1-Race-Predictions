@@ -10,7 +10,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from apexgrid.utils.circuit_mapping import resolve_circuit_key
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.paths import resolve_config_file
+from apexgrid.utils.paths import get_cache_dir, resolve_config_file
 
 logger = get_logger("track_profile_resolver")
 
@@ -105,10 +105,75 @@ class TrackProfileResolver:
     """Resolve catalogued venue profiles or return conservative synthetic profiles."""
 
     @classmethod
+    def _discover_online_metadata(
+        cls,
+        track_key: str,
+        raw_identifier: str,
+        year: Optional[int] = None,
+        root_dir: Optional[Path] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Auto-discover static track metadata from cached/online FastF1 and Jolpica."""
+        cache_file = get_cache_dir(root_dir) / "tracks_auto" / f"{track_key}.json"
+        if cache_file.is_file():
+            try:
+                cached = json.loads(cache_file.read_text(encoding="utf-8"))
+                if isinstance(cached, dict) and cached:
+                    return cached
+            except (OSError, json.JSONDecodeError):
+                pass
+
+        discovered: Dict[str, Any] = {}
+        try:
+            from apexgrid.historical.circuits_service import HistoricalCircuitsService
+
+            circuit = HistoricalCircuitsService().get_circuit(track_key)
+            if circuit is not None:
+                if circuit.name:
+                    discovered["display_name"] = circuit.name
+                    discovered["circuit_name"] = circuit.name
+                if any(m in (circuit.name or "").lower() for m in ("street", "marina", "strip")):
+                    discovered["circuit_type"] = "street"
+        except Exception as exc:
+            logger.debug("Online circuit lookup failed for %s: %s", track_key, exc)
+
+        if year is not None:
+            try:
+                import fastf1
+
+                from apexgrid.data.calendar_service import CalendarService
+
+                ev = CalendarService(root_dir=root_dir).get_event_by_circuit(year, track_key)
+                if ev is not None:
+                    discovered.setdefault("display_name", ev.event_name or ev.circuit_name)
+                    sess = fastf1.get_session(year, ev.round_number, "R")
+                    sess.load(laps=False, telemetry=False, weather=False, messages=False)
+                    total_laps = getattr(sess, "total_laps", None)
+                    if total_laps and int(total_laps) > 0:
+                        discovered["laps"] = int(total_laps)
+                    cinfo = sess.get_circuit_info()
+                    corners = getattr(cinfo, "corners", None) if cinfo is not None else None
+                    if corners is not None and len(corners) > 0:
+                        discovered["turns"] = int(len(corners))
+            except Exception as exc:
+                logger.debug("FastF1 circuit metadata enrichment unavailable for %s: %s", track_key, exc)
+
+        if discovered:
+            try:
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_text(json.dumps(discovered, indent=2), encoding="utf-8")
+            except OSError:
+                pass
+            return discovered
+        return None
+
+    @classmethod
     def get_profile(
         cls,
         track_key_or_alias: str,
         root_dir: Optional[Path] = None,
+        *,
+        allow_online: bool = False,
+        year: Optional[int] = None,
     ) -> TrackProfile:
         raw_identifier = str(track_key_or_alias or "").strip()
         normalized_key = _slug(raw_identifier) or "unknown"
@@ -162,6 +227,45 @@ class TrackProfileResolver:
             )
 
         normalized_name = raw_identifier.lower()
+        auto_meta: Optional[Dict[str, Any]] = None
+        if allow_online:
+            auto_meta = cls._discover_online_metadata(
+                normalized_key, raw_identifier, year=year, root_dir=root_dir
+            )
+        else:
+            auto_cache = get_cache_dir(root_dir) / "tracks_auto" / f"{normalized_key}.json"
+            if auto_cache.is_file():
+                try:
+                    loaded = json.loads(auto_cache.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        auto_meta = loaded
+                except (OSError, json.JSONDecodeError):
+                    auto_meta = None
+
+        if auto_meta:
+            c_type = str(auto_meta.get("circuit_type") or (
+                "street"
+                if any(marker in normalized_name for marker in ("street", "marina", "strip"))
+                else "permanent"
+            )).lower()
+            if c_type not in _CIRCUIT_TYPES:
+                c_type = "permanent"
+            laps_val = _numeric_profile_value(auto_meta.get("laps"), integer=True, minimum=1) or _SYNTHETIC_PROFILE["laps"]
+            turns_val = _numeric_profile_value(auto_meta.get("turns"), integer=True, minimum=0) or _SYNTHETIC_PROFILE["turns"]
+            length_val = _numeric_profile_value(auto_meta.get("track_length_km"), integer=False, minimum=0.1) or _SYNTHETIC_PROFILE["track_length_km"]
+            ease_val = _numeric_profile_value(auto_meta.get("overtaking_ease"), integer=False, minimum=0.0, maximum=1.0) or _SYNTHETIC_PROFILE["overtaking_ease"]
+            return TrackProfile(
+                track_key=normalized_key,
+                display_name=str(auto_meta.get("display_name") or raw_identifier or normalized_key.replace("_", " ").title()),
+                circuit_type=c_type,
+                laps=int(laps_val),
+                track_length_km=float(length_val),
+                turns=int(turns_val),
+                overtaking_ease=float(ease_val),
+                is_synthetic=True,
+                confidence=0.75,
+            )
+
         circuit_type = (
             "street"
             if any(marker in normalized_name for marker in ("street", "marina", "strip"))

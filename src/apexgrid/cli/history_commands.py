@@ -457,8 +457,8 @@ def history_session(
                 console.print(table)
 
             elif stype_clean in ("qualifying", "quali"):
-                results = svc.get_qualifying_results(year, round_num)
-                if not results:
+                quali_results = svc.get_qualifying_results(year, round_num)
+                if not quali_results:
                     console.print(f"[yellow]No qualifying classification recorded for {year} Round {round_num}.[/yellow]")
                     return
                 table = Table(title=f"Official Qualifying Classification — {year} Round {round_num}", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
@@ -470,21 +470,21 @@ def history_session(
                 table.add_column("Q3", style=TELEMETRY_CYAN)
                 table.add_column("Laps", justify="right")
 
-                for r in results:
+                for qr in quali_results:
                     table.add_row(
-                        str(getattr(r, "position", "-")),
-                        getattr(r, "driver_name", "") or getattr(r, "driver_id", "-"),
-                        getattr(r, "constructor_name", "") or getattr(r, "constructor_id", "-"),
-                        getattr(r, "q1", "-") or "-",
-                        getattr(r, "q2", "-") or "-",
-                        getattr(r, "q3", "-") or "-",
-                        str(getattr(r, "laps", "-")),
+                        str(getattr(qr, "position", "-")),
+                        getattr(qr, "driver_name", "") or getattr(qr, "driver_id", "-"),
+                        getattr(qr, "constructor_name", "") or getattr(qr, "constructor_id", "-"),
+                        getattr(qr, "q1", "-") or "-",
+                        getattr(qr, "q2", "-") or "-",
+                        getattr(qr, "q3", "-") or "-",
+                        str(getattr(qr, "laps", "-")),
                     )
                 console.print(table)
 
             elif stype_clean in ("sprint", "sprint_race"):
-                results = svc.get_sprint_results(year, round_num)
-                if not results:
+                sprint_results = svc.get_sprint_results(year, round_num)
+                if not sprint_results:
                     console.print(f"[yellow]No sprint race classification recorded for {year} Round {round_num}.[/yellow]")
                     return
                 table = Table(title=f"Sprint Race Classification — {year} Round {round_num}", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
@@ -497,26 +497,26 @@ def history_session(
                 table.add_column("Status")
                 table.add_column("Pts", justify="right", style=TELEMETRY_CYAN)
 
-                for r in results:
-                    pos = str(getattr(r, "position", None) or getattr(r, "position_text", "-"))
-                    grid = str(getattr(r, "grid_position", getattr(r, "grid", None)) or "-")
-                    time_disp = getattr(r, "race_time_or_gap", getattr(r, "time_str", None)) or ("Leader" if pos == "1" else "")
-                    pts_val = getattr(r, "points", 0.0) or 0.0
+                for sr in sprint_results:
+                    pos = str(getattr(sr, "position", None) or getattr(sr, "position_text", "-"))
+                    grid = str(getattr(sr, "grid_position", getattr(sr, "grid", None)) or "-")
+                    time_disp = getattr(sr, "race_time_or_gap", getattr(sr, "time_str", None)) or ("Leader" if pos == "1" else "")
+                    pts_val = getattr(sr, "points", 0.0) or 0.0
                     table.add_row(
                         pos,
-                        getattr(r, "driver_name", "") or getattr(r, "driver_id", "-"),
-                        getattr(r, "constructor_name", "") or getattr(r, "constructor_id", "-"),
+                        getattr(sr, "driver_name", "") or getattr(sr, "driver_id", "-"),
+                        getattr(sr, "constructor_name", "") or getattr(sr, "constructor_id", "-"),
                         grid,
-                        str(getattr(r, "laps_completed", getattr(r, "laps", "-"))),
+                        str(getattr(sr, "laps_completed", getattr(sr, "laps", "-"))),
                         time_disp,
-                        getattr(r, "status", "-"),
+                        getattr(sr, "status", "-"),
                         f"{pts_val:.1f}" if isinstance(pts_val, (int, float)) else str(pts_val),
                     )
                 console.print(table)
 
             elif stype_clean in ("sq", "sprint_qualifying", "shootout"):
-                results = svc.get_sprint_qualifying_results(year, round_num)
-                if not results:
+                sq_results = svc.get_sprint_qualifying_results(year, round_num)
+                if not sq_results:
                     console.print(f"[yellow]No sprint qualifying data recorded for {year} Round {round_num}.[/yellow]")
                     return
                 table = Table(title=f"Sprint Qualifying (SQ) Classification — {year} Round {round_num}", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
@@ -526,20 +526,20 @@ def history_session(
                 table.add_column("Gap")
                 table.add_column("Laps", justify="right")
 
-                for r in results:
+                for sqr in sq_results:
                     table.add_row(
-                        str(getattr(r, "position", "-")),
-                        getattr(r, "driver_name", "") or getattr(r, "driver_id", "-"),
-                        getattr(r, "best_lap_time", None) or getattr(r, "q1", None) or "-",
-                        getattr(r, "gap_to_pole", None) or "-",
-                        str(getattr(r, "laps", "-")),
+                        str(getattr(sqr, "position", "-")),
+                        getattr(sqr, "driver_name", "") or getattr(sqr, "driver_id", "-"),
+                        getattr(sqr, "best_lap_time", None) or getattr(sqr, "q1", None) or "-",
+                        getattr(sqr, "gap_to_pole", None) or "-",
+                        str(getattr(sqr, "laps", "-")),
                     )
                 console.print(table)
 
             elif stype_clean in ("fp1", "fp2", "fp3", "practice"):
                 sess_name = stype_clean if stype_clean.startswith("fp") else "fp1"
-                results = svc.get_practice_classification(year, round_num, session_type=sess_name)
-                if not results:
+                practice_rows = svc.get_practice_classification(year, round_num, session_type=sess_name)
+                if not practice_rows:
                     console.print(f"[yellow]No {sess_name.upper()} practice telemetry recorded for {year} Round {round_num}.[/yellow]")
                     return
                 table = Table(title=f"{sess_name.upper()} Practice Classification — {year} Round {round_num}", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")
@@ -549,8 +549,8 @@ def history_session(
                 table.add_column("Gap")
                 table.add_column("Laps", justify="right")
 
-                for r in results:
-                    table.add_row(str(r["position"]), r["driver"], r["best_lap_time"], r["gap"], str(r["laps_completed"]))
+                for pr in practice_rows:
+                    table.add_row(str(pr["position"]), pr["driver"], pr["best_lap_time"], pr["gap"], str(pr["laps_completed"]))
                 console.print(table)
             else:
                 _print_error(f"Unknown session type: '{session_type}'. Choose from race, qualifying, sprint, sprint_qualifying, fp1, fp2, fp3.")
@@ -861,18 +861,18 @@ def history_eras() -> None:
     table.add_column("Winners/Yr", justify="right", style=APEX_RED)
     table.add_column("Teams/Yr", justify="right", style=TELEMETRY_CYAN)
 
-    for e in eras:
+    for era in eras:
         table.add_row(
-            e["name"],
-            e["period"],
-            f"{e['avg_races_per_year']:.1f}",
-            f"{e['avg_grid_size']:.1f}",
-            f"{e['finish_rate_pct']:.1f}%",
-            f"{e['unique_winners_per_year']:.1f}",
-            f"{e['unique_winning_teams_per_yr']:.1f}",
+            era["name"],
+            era["period"],
+            f"{era['avg_races_per_year']:.1f}",
+            f"{era['avg_grid_size']:.1f}",
+            f"{era['finish_rate_pct']:.1f}%",
+            f"{era['unique_winners_per_year']:.1f}",
+            f"{era['unique_winning_teams_per_yr']:.1f}",
         )
     console.print(table)
 
     console.print(f"\n[bold {TITANIUM_WHITE}]Technical Architecture & Defining Innovations:[/bold {TITANIUM_WHITE}]")
-    for e in eras:
-        console.print(f"  • [bold {TELEMETRY_CYAN}]{e['name']} ({e['period']}):[/bold {TELEMETRY_CYAN}] {e['defining_characteristics']}")
+    for era in eras:
+        console.print(f"  • [bold {TELEMETRY_CYAN}]{era['name']} ({era['period']}):[/bold {TELEMETRY_CYAN}] {era['defining_characteristics']}")

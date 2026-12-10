@@ -165,13 +165,22 @@ def _decode_cache_value(obj: Any) -> Any:
 
 
 class DiskCacheBackend:
-    """Thread-safe, atomic JSON disk cache implementing CacheBackend."""
+    """Thread-safe, atomic JSON disk cache with TTL expiration and LRU size/entry bounds."""
 
     SCHEMA_VERSION = 1
+    DEFAULT_MAX_BYTES = 256 * 1024 * 1024  # 256 MiB per cache namespace
+    DEFAULT_MAX_ENTRIES = 500
 
-    def __init__(self, base_dir: Path) -> None:
+    def __init__(
+        self,
+        base_dir: Path,
+        max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
+        max_entries: Optional[int] = DEFAULT_MAX_ENTRIES,
+    ) -> None:
         self.base_dir = Path(base_dir).resolve()
         self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max_bytes
+        self.max_entries = max_entries
         self._lock = threading.Lock()
 
     def _key_path(self, key: str) -> Path:
@@ -179,6 +188,57 @@ class DiskCacheBackend:
         dest = (self.base_dir / f"{digest}.json").resolve()
         dest.relative_to(self.base_dir)
         return dest
+
+    def _enforce_limits(self, protected_path: Optional[Path] = None) -> None:
+        """Prune expired entries first, then evict least-recently-used files if over bounds."""
+        if self.max_bytes is None and self.max_entries is None:
+            return
+        if not self.base_dir.exists():
+            return
+
+        now = time.time()
+        entries: list[tuple[float, int, Path]] = []
+        total_bytes = 0
+
+        for p in self.base_dir.glob("*.json"):
+            try:
+                st = p.stat()
+            except OSError:
+                continue
+            if p != protected_path:
+                try:
+                    raw = json.loads(p.read_text(encoding="utf-8"))
+                    exp = raw.get("expires_at") if isinstance(raw, dict) else None
+                    if exp is None or now >= float(exp):
+                        p.unlink(missing_ok=True)
+                        continue
+                except (OSError, ValueError, TypeError):
+                    p.unlink(missing_ok=True)
+                    continue
+            entries.append((st.st_mtime, st.st_size, p))
+            total_bytes += st.st_size
+
+        over_entries = self.max_entries is not None and len(entries) > self.max_entries
+        over_bytes = self.max_bytes is not None and total_bytes > self.max_bytes
+        if not (over_entries or over_bytes):
+            return
+
+        # Evict oldest-used (lowest mtime) entries first, preserving the just-written entry.
+        entries.sort(key=lambda item: item[0])
+        remaining = len(entries)
+        for _mtime, size, p in entries:
+            if (self.max_entries is None or remaining <= self.max_entries) and (
+                self.max_bytes is None or total_bytes <= self.max_bytes
+            ):
+                break
+            if p == protected_path:
+                continue
+            try:
+                p.unlink(missing_ok=True)
+                total_bytes -= size
+                remaining -= 1
+            except OSError:
+                pass
 
     def get(self, key: str) -> Optional[Any]:
         path = self._key_path(key)
@@ -194,7 +254,12 @@ class DiskCacheBackend:
                 if expires_at is None or time.time() >= float(expires_at):
                     path.unlink(missing_ok=True)
                     return None
-                return _decode_cache_value(raw.get("payload"))
+                payload = _decode_cache_value(raw.get("payload"))
+                try:
+                    os.utime(path, None)
+                except OSError:
+                    pass
+                return payload
             except (OSError, ValueError, TypeError, KeyError):
                 try:
                     path.unlink(missing_ok=True)
@@ -228,6 +293,7 @@ class DiskCacheBackend:
                 if tmp_path is not None:
                     tmp_path.unlink(missing_ok=True)
                 raise
+            self._enforce_limits(protected_path=path)
 
     def delete(self, key: str) -> None:
         path = self._key_path(key)

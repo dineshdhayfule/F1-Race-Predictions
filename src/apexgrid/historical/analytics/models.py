@@ -139,6 +139,8 @@ class CircuitAnalyticsSummary:
     top_podium_drivers: List[Tuple[str, int]]
     recent_winners: List[Tuple[int, str, str]]  # (year, driver_name, constructor_name)
     coverage_notes: List[str] = field(default_factory=list)
+    avg_dnf_rate: Optional[float] = None
+    pole_to_win_rate: Optional[float] = None
 
 
 @dataclass(frozen=True)

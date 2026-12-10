@@ -280,6 +280,14 @@ class ReadinessAuditResult(tuple):
     enriched with explicit readiness classification ('BLOCKED', 'EXPERIMENTAL', 'VALIDATED')
     and audit metadata.
     """
+    is_ready: bool
+    details: List[tuple]
+    classification: str
+    completed_rounds: int
+    total_training_rounds: int
+    driver_observations: int
+    can_walk_forward: bool
+
     def __new__(
         cls,
         is_ready: bool,

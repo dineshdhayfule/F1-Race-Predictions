@@ -16,7 +16,7 @@ class DominanceAnalyticsService:
     """Computes constructor dominance metrics across 1950–2026."""
 
     # Canonical constructor historical records compiled from official FIA/Ergast data
-    ALL_TIME_CONSTRUCTORS = [
+    ALL_TIME_CONSTRUCTORS: List[Dict[str, Any]] = [
         {"constructor_id": "ferrari", "name": "Ferrari", "first_year": 1950, "championships": 16, "starts": 1098, "wins": 248, "podiums": 825, "poles": 253, "one_twos": 85},
         {"constructor_id": "mclaren", "name": "McLaren", "first_year": 1966, "championships": 8, "starts": 968, "wins": 188, "podiums": 522, "poles": 163, "one_twos": 49},
         {"constructor_id": "mercedes", "name": "Mercedes", "first_year": 1954, "championships": 8, "starts": 313, "wins": 128, "podiums": 296, "poles": 139, "one_twos": 59},
@@ -37,7 +37,7 @@ class DominanceAnalyticsService:
         {"constructor_id": "brawn", "name": "Brawn GP", "first_year": 2009, "championships": 1, "starts": 17, "wins": 8, "podiums": 15, "poles": 5, "one_twos": 4},
     ]
 
-    SINGLE_SEASON_DOMINANCE = [
+    SINGLE_SEASON_DOMINANCE: List[Dict[str, Any]] = [
         {"season": 2023, "constructor": "Red Bull Racing", "races": 22, "wins": 21, "win_pct": 95.45, "driver_champs": "Max Verstappen", "notes": "Record 21 wins in a single season (Verstappen 19, Perez 2)"},
         {"season": 1988, "constructor": "McLaren", "races": 16, "wins": 15, "win_pct": 93.75, "driver_champs": "Ayrton Senna", "notes": "Won 15 of 16 races with MP4/4 (Senna 8, Prost 7)"},
         {"season": 2016, "constructor": "Mercedes", "races": 21, "wins": 19, "win_pct": 90.48, "driver_champs": "Nico Rosberg", "notes": "Won 19 of 21 races with W07 (Hamilton 10, Rosberg 9)"},

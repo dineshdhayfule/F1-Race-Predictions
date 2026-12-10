@@ -50,7 +50,7 @@ from apexgrid.historical.analytics import (
 from apexgrid.historical.api_client import HistoricalAPIClient
 from apexgrid.utils.circuit_mapping import resolve_circuit_key, resolve_ergast_circuit_id
 from apexgrid.utils.logging_utils import get_logger
-from apexgrid.utils.paths import resolve_config_file
+from apexgrid.utils.paths import get_runtime_root, resolve_config_file
 from apexgrid.utils.season_utils import get_active_season
 
 logger = get_logger("historical_cli_menu")
@@ -317,7 +317,7 @@ class HistoricalStatsMenu:
             return
 
         subtitle = f"Season: {q_stats.season}" if q_stats.season else "Career Across Available Sessions"
-        print_header(f"Qualifying Record: {q_stats.driver_name.upper()}", subtitle)
+        print_header(f"Qualifying Record: {(q_stats.driver_name or driver_input).upper()}", subtitle)
 
         headers = ["Metric", "Value"]
         rows = [
@@ -360,7 +360,7 @@ class HistoricalStatsMenu:
             prompt_str("\nPress [Enter] to return", allow_empty=True)
             return
 
-        print_header(f"Race Execution: {r_stats.driver_name.upper()}", f"Starts: {r_stats.starts} | Classified: {r_stats.classified_finishes}")
+        print_header(f"Race Execution: {(r_stats.driver_name or driver_input).upper()}", f"Starts: {r_stats.starts} | Classified: {r_stats.classified_finishes}")
 
         headers = ["Dimension", "Statistic"]
         rows = [
@@ -422,6 +422,13 @@ class HistoricalStatsMenu:
             lap_record_str = f"{lr['time']} ({lr_driver}, {lr_year})"
         else:
             lap_record_str = "N/A"
+        pr = track_info.get("pole_record") or track_info.get("qualifying_record")
+        if isinstance(pr, dict) and pr.get("time"):
+            pr_driver = pr.get("driver", "Unknown")
+            pr_year = pr.get("year", "N/A")
+            pole_record_str = f"{pr['time']} ({pr_driver}, {pr_year})"
+        else:
+            pole_record_str = "N/A"
         downforce_str = str(track_info.get("downforce_level", "N/A"))
         tyre_stress_str = str(track_info.get("tyre_stress", "N/A"))
         throttle_val = track_info.get("full_throttle_pct")
@@ -438,7 +445,8 @@ class HistoricalStatsMenu:
             spec_table.add_column()
             spec_table.add_row("Type / Length:", f"{c_type} ({length_str})", "First GP:", first_gp_str)
             spec_table.add_row("Turns / DRS:", f"{turns_str} turns | {drs_str} DRS zones", "Lap Record:", lap_record_str)
-            spec_table.add_row("Downforce:", downforce_str, "Tyre Stress:", f"{tyre_stress_str} | Full Throttle: {throttle_str}")
+            spec_table.add_row("Downforce:", downforce_str, "Pole Record:", pole_record_str)
+            spec_table.add_row("Tyre Stress:", tyre_stress_str, "Full Throttle:", throttle_str)
             title = track_info.get("circuit_name") or track_info.get("display_name") or "Track Specifications"
             console.print(Panel(spec_table, title=f"[bold #E10600]{title} — Technical Specs[/]", border_style="#00B4D8"))
         else:
@@ -448,72 +456,256 @@ class HistoricalStatsMenu:
                 ["Turns / DRS Zones", f"{turns_str} turns | {drs_str} DRS zones"],
                 ["First GP Year", first_gp_str],
                 ["Official Lap Record", lap_record_str],
+                ["Pole / Qualifying Record", pole_record_str],
                 ["Engineering Demands", f"Downforce: {downforce_str} | Tyre Stress: {tyre_stress_str} | Full Throttle: {throttle_str}"],
             ]
             print_table(["Specification", "Details"], spec_rows)
 
-    def view_circuit_stats(self) -> None:
-        """Guided workflow to view track history, technical specs, and historical winners."""
-        print_header("Circuit History & Track Records", "Venue Specifications & Historical Winners")
-        tracks_cfg = self._load_tracks_registry()
-        sorted_tracks = sorted(tracks_cfg.items(), key=lambda item: item[0])
+    def _get_active_calendar_keys(self, tracks_cfg: Dict[str, Dict[str, Any]]) -> Optional[set[str]]:
+        """Return canonical track keys on the active season calendar, or None if unavailable."""
+        try:
+            from apexgrid.data.calendar_service import CalendarService
 
-        index_map: Dict[str, tuple] = {}
+            events = CalendarService(root_dir=get_runtime_root()).get_season_schedule(get_active_season())
+            if not events:
+                return None
+            keys: set[str] = set()
+            for ev in events:
+                for cand in (
+                    getattr(ev, "circuit_key", None),
+                    getattr(ev, "event_name", None),
+                    getattr(ev, "location", None),
+                ):
+                    if cand:
+                        k = resolve_circuit_key(str(cand))
+                        if k:
+                            keys.add(k)
+                            break
+            return keys or None
+        except Exception:
+            return None
+
+    def _load_circuits_catalog(self) -> List[Dict[str, Any]]:
+        """Load the full 78-circuit F1 World Championship catalog merged with tracks.json specs."""
+        tracks_cfg = self._load_tracks_registry()
+        active_keys = self._get_active_calendar_keys(tracks_cfg)
+        active_year = get_active_season()
+        catalog_path = resolve_config_file("f1_circuits_catalog.json")
+        raw_catalog: List[Dict[str, Any]] = []
+        if catalog_path.exists():
+            try:
+                data = json.loads(catalog_path.read_text(encoding="utf-8"))
+                raw_catalog = list(data.get("circuits", []))
+            except Exception as e:
+                logger.warning(f"Failed to load f1_circuits_catalog.json: {e}")
+
+        # Index configured tracks by ergast_circuit_id and normalized circuit_name for deduplication.
+        by_ergast: Dict[str, tuple[str, Dict[str, Any]]] = {}
+        by_name: Dict[str, tuple[str, Dict[str, Any]]] = {}
+        for key, info in tracks_cfg.items():
+            eid = str(info.get("ergast_circuit_id") or key).strip().lower()
+            by_ergast[eid] = (key, info)
+            cname = str(info.get("circuit_name") or info.get("display_name") or "").strip().lower()
+            if cname:
+                by_name[cname] = (key, info)
+
+        raw_tracks_dir = get_runtime_root() / "data" / "raw" / "tracks"
+        matched_keys: set[str] = set()
+        merged: List[Dict[str, Any]] = []
+
+        def _is_active(track_key: Optional[str], info: Optional[Dict[str, Any]]) -> bool:
+            if info is None or not track_key:
+                return False
+            if active_keys is not None:
+                return track_key in active_keys
+            if info.get("historical_data_available"):
+                return True
+            return int(info.get("first_gp_year") or 0) >= active_year
+
+        def _has_local_records(track_key: Optional[str], info: Optional[Dict[str, Any]]) -> bool:
+            if info and info.get("historical_data_available"):
+                return True
+            if track_key:
+                tdir = raw_tracks_dir / track_key
+                if tdir.exists() and any(tdir.rglob("*.csv")):
+                    return True
+            return False
+
+        for entry in raw_catalog:
+            eid = str(entry.get("ergast_circuit_id") or "").strip().lower()
+            if not eid:
+                continue
+            cname = str(entry.get("circuit_name") or eid).strip()
+            match = by_ergast.get(eid) or by_name.get(cname.lower())
+            canonical_key = match[0] if match else eid
+            track_info = match[1] if match else None
+            if match:
+                matched_keys.add(match[0])
+            merged.append(
+                {
+                    "ergast_id": eid,
+                    "canonical_key": canonical_key,
+                    "circuit_name": str(track_info.get("circuit_name") or cname) if track_info else cname,
+                    "country": str(track_info.get("country") or entry.get("country") or "-") if track_info else str(entry.get("country") or "-"),
+                    "locality": str(entry.get("locality") or "-"),
+                    "track_info": track_info,
+                    "status": "Active" if _is_active(canonical_key, track_info) else "Historic",
+                    "has_records": _has_local_records(canonical_key, track_info),
+                }
+            )
+
+        # Include any configured track missing from the static catalog.
+        for key, info in tracks_cfg.items():
+            if key in matched_keys:
+                continue
+            eid = str(info.get("ergast_circuit_id") or key).strip().lower()
+            merged.append(
+                {
+                    "ergast_id": eid,
+                    "canonical_key": key,
+                    "circuit_name": str(info.get("circuit_name") or info.get("display_name") or key),
+                    "country": str(info.get("country") or "-"),
+                    "locality": "-",
+                    "track_info": info,
+                    "status": "Active" if _is_active(key, info) else "Historic",
+                    "has_records": _has_local_records(key, info),
+                }
+            )
+
+        return sorted(merged, key=lambda c: c["ergast_id"])
+
+    def _render_circuits_catalog_table(
+        self, circuits: List[Dict[str, Any]], title: str
+    ) -> Dict[str, Dict[str, Any]]:
+        """Render the circuit catalog table and return 1-based index mapping."""
+        index_map: Dict[str, Dict[str, Any]] = {}
         dir_rows: List[List[str]] = []
-        for idx, (key, info) in enumerate(sorted_tracks, start=1):
-            index_map[str(idx)] = (key, info)
-            venue = str(info.get("circuit_name") or info.get("display_name") or key)
-            country = str(info.get("country", "-"))
-            ergast_id = str(info.get("ergast_circuit_id") or key)
-            dir_rows.append([str(idx), venue, country, ergast_id])
+        for idx, item in enumerate(circuits, start=1):
+            index_map[str(idx)] = item
+            dir_rows.append(
+                [
+                    str(idx),
+                    item["circuit_name"],
+                    item["country"],
+                    item["ergast_id"],
+                    item["status"],
+                    "Yes" if item["has_records"] else "No",
+                ]
+            )
 
         if dir_rows:
             console = get_console()
             if HAS_RICH and console and _supports_color():
                 from rich.table import Table
-                tbl = Table(title="Configured Championship Circuits", border_style="dim", header_style="bold #00B4D8")
+
+                tbl = Table(title=title, border_style="dim", header_style="bold #00B4D8")
                 tbl.add_column("#", justify="right", style="bold")
                 tbl.add_column("Circuit / Venue")
                 tbl.add_column("Country")
                 tbl.add_column("Ergast ID", style="dim")
+                tbl.add_column("Status")
+                tbl.add_column("Records", justify="center")
                 for row in dir_rows:
                     tbl.add_row(*row)
                 console.print(tbl)
             else:
-                print_table(["#", "Circuit / Venue", "Country", "Ergast ID"], dir_rows, align_right=[True, False, False, False])
+                print_table(
+                    ["#", "Circuit / Venue", "Country", "Ergast ID", "Status", "Records"],
+                    dir_rows,
+                    align_right=[True, False, False, False, False, False],
+                )
+        return index_map
 
-        print("\n  0. Return to Historical Menu\n")
-        circuit_input = prompt_str(
-            "Enter #, Circuit ID, or name (e.g. '22', 'qatar', 'cota', 'nurburgring')",
-            allow_empty=True,
-        )
-        if not circuit_input or circuit_input.strip() == "0":
-            return
+    def view_circuit_stats(self) -> None:
+        """Guided workflow to view track history, technical specs, and historical winners."""
+        print_header("Circuit History & Track Records", "Venue Specifications & Historical Winners")
+        all_circuits = self._load_circuits_catalog()
+        displayed = all_circuits
+        title = f"Formula 1 World Championship Circuits ({len(all_circuits)})"
 
-        cleaned_input = circuit_input.strip()
-        track_info: Optional[Dict[str, Any]] = None
-        if cleaned_input in index_map:
-            canonical_key, track_info = index_map[cleaned_input]
-            ergast_id = str(track_info.get("ergast_circuit_id") or canonical_key).strip().lower()
-        else:
-            ergast_id = resolve_ergast_circuit_id(cleaned_input)
-            canonical_key = resolve_circuit_key(cleaned_input)
-            if canonical_key and canonical_key in tracks_cfg:
-                track_info = tracks_cfg[canonical_key]
-            else:
-                for info in tracks_cfg.values():
-                    if str(info.get("ergast_circuit_id", "")).strip().lower() == ergast_id:
-                        track_info = info
-                        break
+        selected: Optional[Dict[str, Any]] = None
+        while True:
+            index_map = self._render_circuits_catalog_table(displayed, title)
+            print("\n  Filter: 'all' (78) | 'active' | 'historic'  |  0. Return to Historical Menu\n")
+            circuit_input = prompt_str(
+                "Enter #, Circuit ID, name, or filter (e.g. '22', 'qatar', 'nurburgring', 'active')",
+                allow_empty=True,
+            )
+            if not circuit_input or circuit_input.strip() == "0":
+                return
+
+            cleaned_input = circuit_input.strip()
+            low = cleaned_input.lower()
+            if low in {"all", "78"}:
+                displayed = all_circuits
+                title = f"Formula 1 World Championship Circuits ({len(displayed)})"
+                continue
+            if low in {"active", "configured"}:
+                displayed = [c for c in all_circuits if c["status"] == "Active"]
+                title = f"Active / Configured Circuits ({len(displayed)})"
+                continue
+            if low == "historic":
+                displayed = [c for c in all_circuits if c["status"] == "Historic"]
+                title = f"Historic F1 Circuits ({len(displayed)})"
+                continue
+
+            if cleaned_input in index_map:
+                selected = index_map[cleaned_input]
+                break
+
+            resolved_eid = resolve_ergast_circuit_id(cleaned_input)
+            resolved_key = resolve_circuit_key(cleaned_input)
+            exact = next(
+                (
+                    c
+                    for c in all_circuits
+                    if c["ergast_id"] == resolved_eid
+                    or c["ergast_id"] == low
+                    or (resolved_key and c["canonical_key"] == resolved_key)
+                ),
+                None,
+            )
+            if exact is not None:
+                selected = exact
+                break
+
+            matches = [
+                c
+                for c in all_circuits
+                if low in c["circuit_name"].lower()
+                or low in c["ergast_id"].lower()
+                or low in c["country"].lower()
+                or low in c["locality"].lower()
+            ]
+            if len(matches) == 1:
+                selected = matches[0]
+                break
+            if len(matches) > 1:
+                displayed = matches
+                title = f"Matching Circuits for '{cleaned_input}' ({len(matches)})"
+                continue
+
+            ergast_id = resolved_eid or low
+            track_info = None
+            break
+
+        if selected is not None:
+            ergast_id = selected["ergast_id"]
+            track_info = selected["track_info"]
 
         print_info(f"Querying historical statistics for venue '{ergast_id}'...")
         c_stats = self.circuit_service.get_circuit_history(ergast_id)
         if not c_stats:
             if track_info:
                 self._render_circuit_spec_card(track_info)
-                print_info(f"No completed Grand Prix history recorded yet for '{ergast_id}'.")
-            else:
-                print_warning(f"No historical Grand Prix records found for circuit '{circuit_input}'.")
+            elif selected is not None:
+                print_header(
+                    f"Circuit: {selected['circuit_name'].upper()}",
+                    f"Location: {selected.get('locality', '-')}, {selected.get('country', '-')} | Status: {selected.get('status', '-')}",
+                )
+            print_info(
+                f"Local and online race classification records are not loaded yet for '{ergast_id}'."
+            )
             prompt_str("\nPress [Enter] to return", allow_empty=True)
             return
 
@@ -522,6 +714,29 @@ class HistoricalStatsMenu:
 
         if track_info:
             self._render_circuit_spec_card(track_info)
+
+        has_local = selected.get("has_records", True) if selected is not None else True
+        if not has_local:
+            print_info(
+                f"Local race classification CSVs are not cached for '{ergast_id}'; showing provider archive metrics."
+            )
+
+        context_rows: List[List[str]] = [
+            ["Total Races Aggregated", str(c_stats.total_races_hosted)],
+        ]
+        avg_dnf = getattr(c_stats, "avg_dnf_rate", None)
+        if avg_dnf is not None:
+            context_rows.append(["Avg DNF / Retirement Rate", f"{avg_dnf * 100:.1f}%"])
+        pole_win = getattr(c_stats, "pole_to_win_rate", None)
+        if pole_win is not None:
+            context_rows.append(["Pole-to-Win Conversion", f"{pole_win * 100:.1f}%"])
+        if getattr(c_stats, "top_podium_drivers", None):
+            top_p = ", ".join(f"{d} ({n})" for d, n in c_stats.top_podium_drivers[:3])
+            context_rows.append(["Top Podium Finishers", top_p])
+
+        if len(context_rows) > 1 or has_local:
+            print(f"\n{Colors.BOLD}Historical Race Context:{Colors.RESET}")
+            print_table(["Metric", "Value"], context_rows)
 
         if c_stats.top_winning_drivers:
             print(f"\n{Colors.BOLD}Top Winning Drivers:{Colors.RESET}")
@@ -536,9 +751,9 @@ class HistoricalStatsMenu:
             print_table(cw_headers, cw_rows)
 
         if c_stats.recent_winners:
-            print(f"\n{Colors.BOLD}Recent Grand Prix Winners:{Colors.RESET}")
+            print(f"\n{Colors.BOLD}Recent Grand Prix Winners (Last {len(c_stats.recent_winners)}):{Colors.RESET}")
             rec_headers = ["Year", "Winning Driver", "Constructor"]
-            rec_rows = [[str(y), d, c] for y, d, c in c_stats.recent_winners]
+            rec_rows = [[str(y), d, c] for y, d, c in c_stats.recent_winners[:10]]
             print_table(rec_headers, rec_rows)
 
         for n in c_stats.coverage_notes:
@@ -805,14 +1020,15 @@ class HistoricalStatsMenu:
                         print_table(headers, rows)
 
                 elif action == "practice":
-                    print_info(f"Retrieving {stype.upper()} practice timing for {year} Round {round_num}...")
-                    practice_rows = self.session_service.get_practice_classification(year, round_num, session_type=stype)
+                    stype_clean = (stype or "fp1").strip()
+                    print_info(f"Retrieving {stype_clean.upper()} practice timing for {year} Round {round_num}...")
+                    practice_rows = self.session_service.get_practice_classification(year, round_num, session_type=stype_clean)
                     if not practice_rows:
-                        print_warning(f"No {stype.upper()} telemetry available for {year} Round {round_num} (or session not held).")
+                        print_warning(f"No {stype_clean.upper()} telemetry available for {year} Round {round_num} (or session not held).")
                     else:
                         headers = ["Pos", "Driver", "Best Lap", "Gap", "Laps"]
                         table_rows = [[str(r["position"]), r["driver"], r["best_lap_time"], r["gap"], str(r["laps_completed"])] for r in practice_rows]
-                        print_header(f"{year} Round {round_num} — {stype.upper()} Classification", f"{len(practice_rows)} Drivers Recorded")
+                        print_header(f"{year} Round {round_num} — {stype_clean.upper()} Classification", f"{len(practice_rows)} Drivers Recorded")
                         print_table(headers, table_rows)
 
                 prompt_str("\nPress [Enter] to return to Session Selection: ", allow_empty=True)

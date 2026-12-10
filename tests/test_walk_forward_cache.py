@@ -224,3 +224,26 @@ def test_training_features_cache_key_invalidation(isolated_root):
         sessions_by_round=sess,
     )
     assert k_data != k_base
+
+
+def test_disk_cache_prunes_expired_and_evicts_lru_over_bounds(tmp_path):
+    import time
+
+    cache = DiskCacheBackend(tmp_path / "lru_cache", max_bytes=1024 * 1024, max_entries=2)
+    cache.set("expired_key", {"x": 1}, ttl_seconds=-1.0)
+    cache.set("k1", {"x": 1}, ttl_seconds=60.0)
+    time.sleep(0.02)
+    cache.set("k2", {"x": 2}, ttl_seconds=60.0)
+
+    # Touch k1 so k2 becomes least-recently-used.
+    time.sleep(0.02)
+    assert cache.get("k1") == {"x": 1}
+
+    # Adding k3 prunes expired_key and evicts k2 (oldest mtime) to stay within max_entries=2.
+    time.sleep(0.02)
+    cache.set("k3", {"x": 3}, ttl_seconds=60.0)
+
+    assert cache.get("expired_key") is None
+    assert cache.get("k1") == {"x": 1}
+    assert cache.get("k2") is None
+    assert cache.get("k3") == {"x": 3}

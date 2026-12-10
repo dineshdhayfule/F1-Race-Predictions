@@ -164,6 +164,11 @@ class CircuitAnalyticsService:
                     recent_winners.append((y, d_name, c_name))
 
         completed_rounds = set(winner_by_round)
+        total_entries = 0
+        dnf_entries = 0
+        races_with_grid = 0
+        pole_wins = 0
+
         for w_race in winners_raw:
             if not isinstance(w_race, dict):
                 continue
@@ -176,17 +181,41 @@ class CircuitAnalyticsService:
             results = w_race.get("Results")
             if not isinstance(results, list):
                 continue
+            has_pole_grid = False
             for res in results:
                 if not isinstance(res, dict):
                     continue
+                total_entries += 1
+                status_str = str(res.get("status") or "").strip().lower()
+                is_classified_finish = (
+                    status_str == "finished"
+                    or status_str.startswith("+")
+                    or "lap" in status_str
+                )
+                if not is_classified_finish:
+                    dnf_entries += 1
+
                 pos_raw = res.get("position")
                 try:
                     pos_int = int(pos_raw) if pos_raw is not None else None
                 except (ValueError, TypeError):
                     pos_int = None
 
+                grid_raw = res.get("grid")
+                try:
+                    grid_int = int(grid_raw) if grid_raw is not None else None
+                except (ValueError, TypeError):
+                    grid_int = None
+
+                if grid_int == 1:
+                    has_pole_grid = True
+                    if pos_int == 1:
+                        pole_wins += 1
+
                 if pos_int in (2, 3):
                     driver_podiums[_driver_name(res.get("Driver"))] += 1
+            if has_pole_grid:
+                races_with_grid += 1
 
         first_year = min(years_hosted) if years_hosted else None
         last_year = max(years_hosted) if years_hosted else None
@@ -196,8 +225,11 @@ class CircuitAnalyticsService:
         top_constructors = sorted(constructor_wins.items(), key=lambda x: x[1], reverse=True)[:10]
         top_podiums = sorted(driver_podiums.items(), key=lambda x: x[1], reverse=True)[:10]
 
-        # Recent winners in chronological descending order (last 5)
-        recent_sorted = sorted(recent_winners, key=lambda x: x[0], reverse=True)[:5]
+        # Recent winners in chronological descending order (last 10)
+        recent_sorted = sorted(recent_winners, key=lambda x: x[0], reverse=True)[:10]
+
+        avg_dnf_rate = (dnf_entries / total_entries) if total_entries > 0 else None
+        pole_to_win_rate = (pole_wins / races_with_grid) if races_with_grid > 0 else None
 
         coverage_notes = [
             "Venue statistics strictly aggregate official Grand Prix race classifications.",
@@ -219,4 +251,6 @@ class CircuitAnalyticsService:
             top_podium_drivers=top_podiums,
             recent_winners=recent_sorted,
             coverage_notes=coverage_notes,
+            avg_dnf_rate=avg_dnf_rate,
+            pole_to_win_rate=pole_to_win_rate,
         )

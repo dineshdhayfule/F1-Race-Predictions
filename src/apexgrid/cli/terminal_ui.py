@@ -11,7 +11,7 @@ import os
 import re
 import shutil
 import sys
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
 
 from apexgrid.cli.resize_guard import ResizeMonitor
 
@@ -158,8 +158,8 @@ def get_console() -> Optional[Any]:
             no_color=no_color,
             color_system=None if (no_color or not _supports_color()) else "auto",
         )
-        _CONSOLE_INSTANCE._apex_no_color = no_color
-        _CONSOLE_INSTANCE._apex_is_tty = is_tty
+        _CONSOLE_INSTANCE._apex_no_color = no_color  # type: ignore[attr-defined]
+        _CONSOLE_INSTANCE._apex_is_tty = is_tty  # type: ignore[attr-defined]
     return _CONSOLE_INSTANCE
 
 
@@ -286,7 +286,7 @@ def print_success(message: str) -> None:
     """Prints an operation success status line."""
     console = get_console()
     if HAS_RICH and console and _supports_color():
-        console.print(f" [bold #00D084]✓ READY[/]  {rich_escape(str(message))}")
+        console.print(f" [bold #00D084]READY[/]  {rich_escape(str(message))}")
     else:
         print(f" {Colors.GREEN}[OK]{Colors.RESET} {message}")
 
@@ -625,7 +625,7 @@ def print_table(
         _print_stacked_table(headers, str_rows, title=title, term_width=term_width)
         return
 
-    if use_rich:
+    if use_rich and console is not None:
         box_type = box_style or ROUNDED
         table = Table(
             box=box_type,
@@ -635,7 +635,7 @@ def print_table(
             show_lines=show_lines,
         )
         for i, h in enumerate(headers):
-            justify = "right" if (align_right and i < len(align_right) and align_right[i]) else "left"
+            justify: Literal["left", "right"] = "right" if (align_right and i < len(align_right) and align_right[i]) else "left"
             is_numeric = col_widths[i] <= 8 and bool(align_right and i < len(align_right) and align_right[i])
             table.add_column(h, justify=justify, no_wrap=is_numeric, overflow="ellipsis")
         for row in str_rows:

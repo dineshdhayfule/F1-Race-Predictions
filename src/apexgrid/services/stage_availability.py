@@ -84,7 +84,7 @@ class StageAvailabilityService:
         track_key: str,
         is_sprint: bool,
         is_online: bool,
-        base_stages: Optional[List[Tuple[int, str, str]]] = None,
+        base_stages: Optional[List[Tuple[Any, str, str]]] = None,
     ) -> List[StageStatusDTO]:
         stages = base_stages if base_stages is not None else self._default_stages_for_event(year, is_sprint)
         event_name = getattr(selected_event, "event_name", "") if selected_event is not None else ""

@@ -650,10 +650,63 @@ class DataLoader:
         event = self.calendar_service.get_event_by_circuit(year, track_k)
         return int(event.round_number) if event is not None else None
 
-    def load_target_qualifying(self, track_id: Optional[str] = None, year: Optional[int] = None, track_key: Optional[str] = None, **kwargs) -> Optional[pd.DataFrame]:
+    def _fetch_online_session_results(self, year: int, round_num: int, session_code: str) -> Optional[pd.DataFrame]:
+        """Fetch and normalize official session results via FastF1 without writing to disk."""
+        try:
+            import fastf1
+
+            from apexgrid.utils.driver_mapping import normalize_driver
+
+            sess = fastf1.get_session(year, round_num, session_code)
+            sess.load(laps=False, telemetry=False, weather=False, messages=False)
+            results = getattr(sess, "results", None)
+            if results is not None and not results.empty:
+                return normalize_driver(results.copy())
+        except Exception as exc:
+            logger.debug(
+                "FastF1 %s results fallback unavailable for %s R%s: %s",
+                session_code,
+                year,
+                round_num,
+                exc,
+            )
+        return None
+
+    def _fetch_online_race_results(self, year: int, round_num: int) -> Optional[pd.DataFrame]:
+        """Fetch official race results online (FastF1 first, Jolpica/Ergast fallback)."""
+        df = self._fetch_online_session_results(year, round_num, "R")
+        if df is not None and not df.empty:
+            return df
+
+        try:
+            from apexgrid.historical.classification_service import HistoricalClassificationService
+            from apexgrid.utils.driver_mapping import normalize_driver
+
+            entries = HistoricalClassificationService().get_race_classification(year, round_num)
+            if entries:
+                rows = [
+                    {
+                        "FullName": e.driver_name,
+                        "TeamName": e.constructor_name,
+                        "DriverNumber": e.driver_number,
+                        "GridPosition": e.grid_position,
+                        "Position": e.position,
+                        "ClassifiedPosition": e.position_text,
+                        "Status": e.status,
+                        "Points": e.points,
+                        "Laps": e.laps_completed,
+                    }
+                    for e in entries
+                ]
+                return normalize_driver(pd.DataFrame(rows))
+        except Exception as exc:
+            logger.debug("Jolpica race results fallback unavailable for %s R%s: %s", year, round_num, exc)
+        return None
+
+    def load_target_qualifying(self, track_id: Optional[str] = None, year: Optional[int] = None, track_key: Optional[str] = None, allow_online: bool = True, **kwargs) -> Optional[pd.DataFrame]:
         """
         Loads current target qualifying session results.
-        Searches track directory, processed directory, and season directory.
+        Searches local track/processed/season directories first, then falls back to online FastF1 if enabled.
         """
         from apexgrid.utils.season_utils import get_active_season
         year = year or get_active_season()
@@ -676,6 +729,8 @@ class DataLoader:
                 df = self.safe_read_csv(p, normalize=True, strict=True)
                 if df is not None:
                     return df
+        if allow_online and round_num is not None:
+            return self._fetch_online_session_results(year, round_num, "Q")
         return None
 
     def load_target_race(
@@ -683,10 +738,11 @@ class DataLoader:
         track_id: Optional[str] = None,
         year: Optional[int] = None,
         track_key: Optional[str] = None,
+        allow_online: bool = True,
         **kwargs
     ) -> Optional[pd.DataFrame]:
         """
-        Loads current target race session results.
+        Loads current target race session results (local CSV first, online FastF1/Jolpica fallback).
         NOTE: Permitted ONLY for post-race verification and evaluation.
         """
         from apexgrid.utils.season_utils import get_active_season
@@ -710,6 +766,8 @@ class DataLoader:
                 df = self.safe_read_csv(p, normalize=True, strict=True)
                 if df is not None:
                     return df
+        if allow_online and round_num is not None:
+            return self._fetch_online_race_results(year, round_num)
         return None
 
     def load_target_sprint_qualifying(self, track_id: Optional[str] = None, year: Optional[int] = None, track_key: Optional[str] = None, **kwargs) -> Optional[pd.DataFrame]:

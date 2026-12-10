@@ -39,7 +39,7 @@ jobs:
       - name: Lint and type checks
         run: |
           ruff check src tests
-          mypy --follow-imports=silent src/apexgrid/pipeline/contracts.py src/apexgrid/services src/apexgrid/data/schemas.py src/apexgrid/models src/apexgrid/simulation --ignore-missing-imports
+          mypy --follow-imports=silent src/apexgrid/pipeline/contracts.py src/apexgrid/services src/apexgrid/data/schemas.py src/apexgrid/models src/apexgrid/simulation src/apexgrid/cli src/apexgrid/historical --ignore-missing-imports
 
       - name: Run fast test suite with coverage
         run: |

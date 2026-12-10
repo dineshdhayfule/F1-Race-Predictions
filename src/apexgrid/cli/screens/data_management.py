@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Tuple
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Tuple
 
 from apexgrid.cli.terminal_ui import (
     HAS_RICH,
@@ -23,6 +24,14 @@ from apexgrid.utils.season_utils import get_active_season
 
 class DataManagementMixin:
     """Mixin providing data management and deletion workflows for InteractiveMenu."""
+
+    if TYPE_CHECKING:
+        root_dir: Path
+        data_manager: Any
+        calendar_service: Any
+        tracks_cfg: Dict[str, Any]
+
+        def _get_calendar_events_for_year(self, year: int) -> List[Any]: ...
 
     def _render_data_management_menu(self) -> None:
         clear_screen()

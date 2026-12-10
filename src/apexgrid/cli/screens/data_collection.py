@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from apexgrid.cli.terminal_ui import (
     Colors,
@@ -27,6 +27,14 @@ logger = get_logger("menu")
 
 class DataCollectionMixin:
     """Mixin providing data collection, inventory, and availability browsing."""
+
+    if TYPE_CHECKING:
+        loader: Any
+        tracks_cfg: Dict[str, Any]
+        calendar_service: Any
+
+        def _get_default_circuit_for_season(self, year: int) -> Any: ...
+        def _get_pipeline(self) -> Any: ...
 
     def _render_collect_data_menu(self) -> None:
         clear_screen()
@@ -86,40 +94,176 @@ class DataCollectionMixin:
             return "practice_only"
         return "full"
 
+    @staticmethod
+    def _format_bytes(num_bytes: int) -> str:
+        """Format a byte count into a human-readable KB/MB string."""
+        if num_bytes >= 1024 * 1024:
+            return f"{num_bytes / (1024 * 1024):.2f} MB"
+        return f"{max(1, num_bytes // 1024)} KB" if num_bytes > 0 else "0 KB"
+
+    @staticmethod
+    def _summarize_season_dir(season_dir: Path) -> dict[str, Any]:
+        """Summarize rounds, session types, CSV count, and size for a season folder."""
+        csv_files = sorted(season_dir.glob("*.csv"))
+        rounds: set[int] = set()
+        sessions: set[str] = set()
+        total_bytes = 0
+        for f in csv_files:
+            try:
+                total_bytes += f.stat().st_size
+            except OSError:
+                pass
+            m = re.search(r"_round_(\d+)_(.+)\.csv$", f.name)
+            if m:
+                rounds.add(int(m.group(1)))
+                sess = m.group(2).lower()
+                if sess in {"fp1", "fp2", "fp3"}:
+                    sessions.add("FP")
+                elif "sprint" in sess:
+                    sessions.add("Sprint")
+                elif "quali" in sess:
+                    sessions.add("Quali")
+                elif sess == "race":
+                    sessions.add("Race")
+        return {
+            "year": int(season_dir.name),
+            "path": season_dir,
+            "files": csv_files,
+            "rounds": sorted(rounds),
+            "sessions": sorted(sessions),
+            "bytes": total_bytes,
+        }
+
+    def _show_season_rounds_detail(self, summary: dict[str, Any]) -> None:
+        """Render a per-round session breakdown for a single collected season."""
+        import apexgrid.cli.menu as menu_mod
+
+        by_round: dict[int, list[str]] = {}
+        other_files: list[str] = []
+        for f in summary["files"]:
+            m = re.search(r"_round_(\d+)_(.+)\.csv$", f.name)
+            if m:
+                by_round.setdefault(int(m.group(1)), []).append(m.group(2).upper())
+            else:
+                other_files.append(f.name)
+
+        print_header(f"Season {summary['year']} — Round Breakdown")
+        if by_round:
+            rows = [
+                [f"R{rnd:02d}", ", ".join(sorted(sess_list)), str(len(sess_list))]
+                for rnd, sess_list in sorted(by_round.items())
+            ]
+            print_table(["Round", "Sessions", "CSV Files"], rows, align_right=[False, False, True])
+        if other_files:
+            print_info(f"Other CSV files: {len(other_files)}")
+        menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
+
     def _inspect_data_inventory(self) -> None:
-        import pandas as pd
+        import shutil
 
         import apexgrid.cli.menu as menu_mod
 
-        clear_screen()
-        print_header("Dataset Inventory")
-        active_year = get_active_season()
-        raw_season = self.loader.raw_data_dir / "season" / str(active_year)
+        raw_season_root = self.loader.raw_data_dir / "season"
         raw_tracks = self.loader.raw_data_dir / "tracks"
 
-        print(f"{Colors.BOLD}Season {active_year} Files:{Colors.RESET}")
-        if raw_season.exists():
-            s_files = sorted(raw_season.glob("*.csv"))
-            print(f"  Total CSV files: {len(s_files)}")
-            for f in s_files[:15]:
-                try:
-                    df = pd.read_csv(f)
-                    print(f"    - {f.name:<38} ({len(df)} rows, {len(df.columns)} cols)")
-                except Exception:
-                    print(f"    - {f.name}")
-            if len(s_files) > 15:
-                print(f"    ... and {len(s_files)-15} more files.")
-        else:
-            print("  (Season directory not yet created)")
+        while True:
+            clear_screen()
+            print_banner(season=get_active_season(), status_text="Dataset Inventory")
+            print_header("Dataset Inventory")
 
-        print(f"\n{Colors.BOLD}Track-Specific Directories:{Colors.RESET}")
-        if raw_tracks.exists():
-            t_dirs = [d for d in raw_tracks.iterdir() if d.is_dir()]
-            for d in sorted(t_dirs):
-                c_files = list(d.rglob("*.csv"))
-                print(f"    - {d.name:<18} ({len(c_files)} CSV files)")
-        print()
-        menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
+            season_dirs = (
+                sorted(
+                    [d for d in raw_season_root.iterdir() if d.is_dir() and d.name.isdigit()],
+                    key=lambda d: int(d.name),
+                    reverse=True,
+                )
+                if raw_season_root.exists()
+                else []
+            )
+            summaries = {s["year"]: s for s in (self._summarize_season_dir(d) for d in season_dirs)}
+
+            print(f"{Colors.BOLD}Collected Seasons:{Colors.RESET}")
+            if summaries:
+                rows = [
+                    [
+                        str(s["year"]),
+                        str(len(s["rounds"])),
+                        str(len(s["files"])),
+                        ", ".join(s["sessions"]) or "-",
+                        self._format_bytes(s["bytes"]),
+                    ]
+                    for s in summaries.values()
+                ]
+                print_table(
+                    ["Season", "Rounds", "CSV Files", "Sessions", "Size"],
+                    rows,
+                    align_right=[True, True, True, False, True],
+                )
+            else:
+                print("  (No collected season directories found)\n")
+
+            if raw_tracks.exists():
+                non_empty_tracks = []
+                for d in sorted(p for p in raw_tracks.iterdir() if p.is_dir()):
+                    c_files = list(d.rglob("*.csv"))
+                    if c_files:
+                        non_empty_tracks.append((d.name, len(c_files)))
+                if non_empty_tracks:
+                    print(f"{Colors.BOLD}Track-Specific Directories:{Colors.RESET}")
+                    for t_name, count in non_empty_tracks:
+                        print(f"    - {t_name:<18} ({count} CSV files)")
+                    print()
+
+            if not summaries:
+                menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
+                return
+
+            action = menu_mod.prompt_str(
+                "Action — [V] View season rounds, [D] Delete a season, or [Enter] Back",
+                default="",
+                allow_empty=True,
+            ).strip().lower()
+
+            if action in {"", "0", "b", "back"}:
+                return
+            if action == "v":
+                yr = menu_mod.prompt_int(
+                    "Enter season year to inspect",
+                    min_val=1950,
+                    max_val=max(summaries),
+                    default=next(iter(summaries)),
+                )
+                if yr in summaries:
+                    self._show_season_rounds_detail(summaries[yr])
+                else:
+                    print_warning(f"No collected data found for season {yr}.")
+                    menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
+            elif action == "d":
+                yr = menu_mod.prompt_int(
+                    "Enter season year to delete",
+                    min_val=1950,
+                    max_val=max(summaries),
+                    default=next(iter(summaries)),
+                )
+                target = summaries.get(yr)
+                if target is None:
+                    print_warning(f"No collected data found for season {yr}.")
+                    menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
+                    continue
+                n_files = len(target["files"])
+                size_str = self._format_bytes(target["bytes"])
+                if menu_mod.prompt_confirm(
+                    f"Delete all {n_files} CSV files ({size_str}) for season {yr} ({target['path']})?",
+                    default=False,
+                ):
+                    shutil.rmtree(target["path"], ignore_errors=False)
+                    print_success(f"Deleted season {yr} ({n_files} CSV files removed).")
+                else:
+                    print_info("Deletion cancelled.")
+                menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
+            else:
+                print_warning("Invalid option. Enter V, D, or press Enter to go back.")
+                menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
 
     def _run_full_season_collector(self) -> None:
         import apexgrid.cli.menu as menu_mod

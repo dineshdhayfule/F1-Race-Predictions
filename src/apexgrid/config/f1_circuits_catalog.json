@@ -1,0 +1,472 @@
+{
+  "circuits": [
+    {
+      "ergast_circuit_id": "adelaide",
+      "circuit_name": "Adelaide Street Circuit",
+      "country": "Australia",
+      "locality": "Adelaide"
+    },
+    {
+      "ergast_circuit_id": "ain-diab",
+      "circuit_name": "Ain Diab",
+      "country": "Morocco",
+      "locality": "Casablanca"
+    },
+    {
+      "ergast_circuit_id": "aintree",
+      "circuit_name": "Aintree",
+      "country": "UK",
+      "locality": "Liverpool"
+    },
+    {
+      "ergast_circuit_id": "albert_park",
+      "circuit_name": "Albert Park Grand Prix Circuit",
+      "country": "Australia",
+      "locality": "Melbourne"
+    },
+    {
+      "ergast_circuit_id": "americas",
+      "circuit_name": "Circuit of the Americas",
+      "country": "USA",
+      "locality": "Austin"
+    },
+    {
+      "ergast_circuit_id": "anderstorp",
+      "circuit_name": "Scandinavian Raceway",
+      "country": "Sweden",
+      "locality": "Anderstorp"
+    },
+    {
+      "ergast_circuit_id": "avus",
+      "circuit_name": "AVUS",
+      "country": "Germany",
+      "locality": "Berlin"
+    },
+    {
+      "ergast_circuit_id": "bahrain",
+      "circuit_name": "Bahrain International Circuit",
+      "country": "Bahrain",
+      "locality": "Sakhir"
+    },
+    {
+      "ergast_circuit_id": "baku",
+      "circuit_name": "Baku City Circuit",
+      "country": "Azerbaijan",
+      "locality": "Baku"
+    },
+    {
+      "ergast_circuit_id": "boavista",
+      "circuit_name": "Circuito da Boavista",
+      "country": "Portugal",
+      "locality": "Oporto"
+    },
+    {
+      "ergast_circuit_id": "brands_hatch",
+      "circuit_name": "Brands Hatch",
+      "country": "UK",
+      "locality": "Kent"
+    },
+    {
+      "ergast_circuit_id": "bremgarten",
+      "circuit_name": "Circuit Bremgarten",
+      "country": "Switzerland",
+      "locality": "Bern"
+    },
+    {
+      "ergast_circuit_id": "buddh",
+      "circuit_name": "Buddh International Circuit",
+      "country": "India",
+      "locality": "Uttar Pradesh"
+    },
+    {
+      "ergast_circuit_id": "catalunya",
+      "circuit_name": "Circuit de Barcelona-Catalunya",
+      "country": "Spain",
+      "locality": "Barcelona"
+    },
+    {
+      "ergast_circuit_id": "charade",
+      "circuit_name": "Charade Circuit",
+      "country": "France",
+      "locality": "Clermont-Ferrand"
+    },
+    {
+      "ergast_circuit_id": "dallas",
+      "circuit_name": "Fair Park",
+      "country": "USA",
+      "locality": "Dallas"
+    },
+    {
+      "ergast_circuit_id": "detroit",
+      "circuit_name": "Detroit Street Circuit",
+      "country": "USA",
+      "locality": "Detroit"
+    },
+    {
+      "ergast_circuit_id": "dijon",
+      "circuit_name": "Dijon-Prenois",
+      "country": "France",
+      "locality": "Dijon"
+    },
+    {
+      "ergast_circuit_id": "donington",
+      "circuit_name": "Donington Park",
+      "country": "UK",
+      "locality": "Castle Donington"
+    },
+    {
+      "ergast_circuit_id": "essarts",
+      "circuit_name": "Rouen-Les-Essarts",
+      "country": "France",
+      "locality": "Rouen"
+    },
+    {
+      "ergast_circuit_id": "estoril",
+      "circuit_name": "Autódromo do Estoril",
+      "country": "Portugal",
+      "locality": "Estoril"
+    },
+    {
+      "ergast_circuit_id": "fuji",
+      "circuit_name": "Fuji Speedway",
+      "country": "Japan",
+      "locality": "Oyama"
+    },
+    {
+      "ergast_circuit_id": "galvez",
+      "circuit_name": "Autódromo Juan y Oscar Gálvez",
+      "country": "Argentina",
+      "locality": "Buenos Aires"
+    },
+    {
+      "ergast_circuit_id": "george",
+      "circuit_name": "Prince George Circuit",
+      "country": "South Africa",
+      "locality": "Eastern Cape Province"
+    },
+    {
+      "ergast_circuit_id": "hockenheimring",
+      "circuit_name": "Hockenheimring",
+      "country": "Germany",
+      "locality": "Hockenheim"
+    },
+    {
+      "ergast_circuit_id": "hungaroring",
+      "circuit_name": "Hungaroring",
+      "country": "Hungary",
+      "locality": "Budapest"
+    },
+    {
+      "ergast_circuit_id": "imola",
+      "circuit_name": "Autodromo Enzo e Dino Ferrari",
+      "country": "Italy",
+      "locality": "Imola"
+    },
+    {
+      "ergast_circuit_id": "indianapolis",
+      "circuit_name": "Indianapolis Motor Speedway",
+      "country": "USA",
+      "locality": "Indianapolis"
+    },
+    {
+      "ergast_circuit_id": "interlagos",
+      "circuit_name": "Autódromo José Carlos Pace",
+      "country": "Brazil",
+      "locality": "São Paulo"
+    },
+    {
+      "ergast_circuit_id": "istanbul",
+      "circuit_name": "Istanbul Park",
+      "country": "Turkey",
+      "locality": "Istanbul"
+    },
+    {
+      "ergast_circuit_id": "jacarepagua",
+      "circuit_name": "Autódromo Internacional Nelson Piquet",
+      "country": "Brazil",
+      "locality": "Rio de Janeiro"
+    },
+    {
+      "ergast_circuit_id": "jarama",
+      "circuit_name": "Jarama",
+      "country": "Spain",
+      "locality": "Madrid"
+    },
+    {
+      "ergast_circuit_id": "jeddah",
+      "circuit_name": "Jeddah Corniche Circuit",
+      "country": "Saudi Arabia",
+      "locality": "Jeddah"
+    },
+    {
+      "ergast_circuit_id": "jerez",
+      "circuit_name": "Circuito de Jerez",
+      "country": "Spain",
+      "locality": "Jerez de la Frontera"
+    },
+    {
+      "ergast_circuit_id": "kyalami",
+      "circuit_name": "Kyalami",
+      "country": "South Africa",
+      "locality": "Midrand"
+    },
+    {
+      "ergast_circuit_id": "las_vegas",
+      "circuit_name": "Las Vegas Street Circuit",
+      "country": "USA",
+      "locality": "Nevada"
+    },
+    {
+      "ergast_circuit_id": "lemans",
+      "circuit_name": "Le Mans",
+      "country": "France",
+      "locality": "Le Mans"
+    },
+    {
+      "ergast_circuit_id": "long_beach",
+      "circuit_name": "Long Beach",
+      "country": "USA",
+      "locality": "California"
+    },
+    {
+      "ergast_circuit_id": "losail",
+      "circuit_name": "Lusail International Circuit",
+      "country": "Qatar",
+      "locality": "Lusail"
+    },
+    {
+      "ergast_circuit_id": "madring",
+      "circuit_name": "Madring",
+      "country": "Spain",
+      "locality": "Madrid"
+    },
+    {
+      "ergast_circuit_id": "magny_cours",
+      "circuit_name": "Circuit de Nevers Magny-Cours",
+      "country": "France",
+      "locality": "Magny Cours"
+    },
+    {
+      "ergast_circuit_id": "marina_bay",
+      "circuit_name": "Marina Bay Street Circuit",
+      "country": "Singapore",
+      "locality": "Marina Bay"
+    },
+    {
+      "ergast_circuit_id": "miami",
+      "circuit_name": "Miami International Autodrome",
+      "country": "USA",
+      "locality": "Miami"
+    },
+    {
+      "ergast_circuit_id": "monaco",
+      "circuit_name": "Circuit de Monaco",
+      "country": "Monaco",
+      "locality": "Monte Carlo"
+    },
+    {
+      "ergast_circuit_id": "monsanto",
+      "circuit_name": "Monsanto Park Circuit",
+      "country": "Portugal",
+      "locality": "Lisbon"
+    },
+    {
+      "ergast_circuit_id": "montjuic",
+      "circuit_name": "Montjuïc",
+      "country": "Spain",
+      "locality": "Barcelona"
+    },
+    {
+      "ergast_circuit_id": "monza",
+      "circuit_name": "Autodromo Nazionale di Monza",
+      "country": "Italy",
+      "locality": "Monza"
+    },
+    {
+      "ergast_circuit_id": "mosport",
+      "circuit_name": "Mosport International Raceway",
+      "country": "Canada",
+      "locality": "Ontario"
+    },
+    {
+      "ergast_circuit_id": "mugello",
+      "circuit_name": "Autodromo Internazionale del Mugello",
+      "country": "Italy",
+      "locality": "Mugello"
+    },
+    {
+      "ergast_circuit_id": "nivelles",
+      "circuit_name": "Nivelles-Baulers",
+      "country": "Belgium",
+      "locality": "Brussels"
+    },
+    {
+      "ergast_circuit_id": "nurburgring",
+      "circuit_name": "Nürburgring",
+      "country": "Germany",
+      "locality": "Nürburg"
+    },
+    {
+      "ergast_circuit_id": "okayama",
+      "circuit_name": "Okayama International Circuit",
+      "country": "Japan",
+      "locality": "Okayama"
+    },
+    {
+      "ergast_circuit_id": "pedralbes",
+      "circuit_name": "Circuit de Pedralbes",
+      "country": "Spain",
+      "locality": "Barcelona"
+    },
+    {
+      "ergast_circuit_id": "pescara",
+      "circuit_name": "Pescara Circuit",
+      "country": "Italy",
+      "locality": "Pescara"
+    },
+    {
+      "ergast_circuit_id": "phoenix",
+      "circuit_name": "Phoenix street circuit",
+      "country": "USA",
+      "locality": "Phoenix"
+    },
+    {
+      "ergast_circuit_id": "portimao",
+      "circuit_name": "Autódromo Internacional do Algarve",
+      "country": "Portugal",
+      "locality": "Portimão"
+    },
+    {
+      "ergast_circuit_id": "red_bull_ring",
+      "circuit_name": "Red Bull Ring",
+      "country": "Austria",
+      "locality": "Spielberg"
+    },
+    {
+      "ergast_circuit_id": "reims",
+      "circuit_name": "Reims-Gueux",
+      "country": "France",
+      "locality": "Reims"
+    },
+    {
+      "ergast_circuit_id": "ricard",
+      "circuit_name": "Circuit Paul Ricard",
+      "country": "France",
+      "locality": "Le Castellet"
+    },
+    {
+      "ergast_circuit_id": "riverside",
+      "circuit_name": "Riverside International Raceway",
+      "country": "USA",
+      "locality": "California"
+    },
+    {
+      "ergast_circuit_id": "rodriguez",
+      "circuit_name": "Autódromo Hermanos Rodríguez",
+      "country": "Mexico",
+      "locality": "Mexico City"
+    },
+    {
+      "ergast_circuit_id": "sebring",
+      "circuit_name": "Sebring International Raceway",
+      "country": "USA",
+      "locality": "Florida"
+    },
+    {
+      "ergast_circuit_id": "sepang",
+      "circuit_name": "Sepang International Circuit",
+      "country": "Malaysia",
+      "locality": "Kuala Lumpur"
+    },
+    {
+      "ergast_circuit_id": "shanghai",
+      "circuit_name": "Shanghai International Circuit",
+      "country": "China",
+      "locality": "Shanghai"
+    },
+    {
+      "ergast_circuit_id": "silverstone",
+      "circuit_name": "Silverstone Circuit",
+      "country": "UK",
+      "locality": "Silverstone"
+    },
+    {
+      "ergast_circuit_id": "sochi",
+      "circuit_name": "Sochi Autodrom",
+      "country": "Russia",
+      "locality": "Sochi"
+    },
+    {
+      "ergast_circuit_id": "spa",
+      "circuit_name": "Circuit de Spa-Francorchamps",
+      "country": "Belgium",
+      "locality": "Spa"
+    },
+    {
+      "ergast_circuit_id": "suzuka",
+      "circuit_name": "Suzuka Circuit",
+      "country": "Japan",
+      "locality": "Suzuka"
+    },
+    {
+      "ergast_circuit_id": "tremblant",
+      "circuit_name": "Circuit Mont-Tremblant",
+      "country": "Canada",
+      "locality": "Quebec"
+    },
+    {
+      "ergast_circuit_id": "valencia",
+      "circuit_name": "Valencia Street Circuit",
+      "country": "Spain",
+      "locality": "Valencia"
+    },
+    {
+      "ergast_circuit_id": "vegas",
+      "circuit_name": "Las Vegas Strip Street Circuit",
+      "country": "USA",
+      "locality": "Las Vegas"
+    },
+    {
+      "ergast_circuit_id": "villeneuve",
+      "circuit_name": "Circuit Gilles Villeneuve",
+      "country": "Canada",
+      "locality": "Montreal"
+    },
+    {
+      "ergast_circuit_id": "watkins_glen",
+      "circuit_name": "Watkins Glen",
+      "country": "USA",
+      "locality": "New York State"
+    },
+    {
+      "ergast_circuit_id": "yas_marina",
+      "circuit_name": "Yas Marina Circuit",
+      "country": "UAE",
+      "locality": "Abu Dhabi"
+    },
+    {
+      "ergast_circuit_id": "yeongam",
+      "circuit_name": "Korean International Circuit",
+      "country": "Korea",
+      "locality": "Yeongam County"
+    },
+    {
+      "ergast_circuit_id": "zandvoort",
+      "circuit_name": "Circuit Park Zandvoort",
+      "country": "Netherlands",
+      "locality": "Zandvoort"
+    },
+    {
+      "ergast_circuit_id": "zeltweg",
+      "circuit_name": "Zeltweg",
+      "country": "Austria",
+      "locality": "Styria"
+    },
+    {
+      "ergast_circuit_id": "zolder",
+      "circuit_name": "Zolder",
+      "country": "Belgium",
+      "locality": "Heusden-Zolder"
+    }
+  ]
+}

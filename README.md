@@ -7,7 +7,7 @@
 [![PyPI Version](https://img.shields.io/pypi/v/apexgrid.svg?color=blue)](https://pypi.org/project/apexgrid/)
 [![Python](https://img.shields.io/badge/python-3.10%20%7C%203.11%20%7C%203.12%20%7C%203.13-blue.svg)](https://www.python.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-128%20total-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-139%20total-brightgreen.svg)](tests/)
 
 </div>
 
@@ -16,8 +16,9 @@
 ApexGrid is an open-source Formula 1 race predictor and Python CLI that forecasts finishing positions, win probabilities, and podium chances across all 24 F1 championship rounds. It ingests practice and qualifying telemetry via FastF1 and OpenF1, builds 32 configured race-pace and degradation features (stage-gated from 13 at `pre_fp1` up to 32 at `after_qualifying`), blends a 3-way ML ensemble (Random Forest, XGBoost, Ridge), and runs vectorized Monte Carlo race simulations (`10,000` default draws / `25,000` precision mode) under strict stage-gated temporal cutoffs.
 
 ```
-FastF1 / OpenF1 ──► Feature Engineering ──► ML Ensemble ──► Vectorized Monte Carlo ──► Predictions
-  (FP1–Quali)       (32 features, gated)   (RF+XGB+Ridge)    (10k–25k: DNF, SC)       (Win%, Podium%, EF)
+FastF1 / OpenF1 ─► Features (32, gated) ─► Ensemble (RF+XGB+Ridge)
+                                                  │
+ Predictions (Win%, Podium%, EF) ◄─ Monte Carlo (10k–25k: DNF, SC)
 ```
 
 ---
@@ -123,7 +124,7 @@ apexgrid clean --cache --force
 Disposable caches live under the configured `paths.cache_dir` (default: `data/cache`).
 Calendar schedules, starting-grid retrievals, FastF1 HTTP responses, built training
 feature datasets, and walk-forward OOF cross-validation results use separate
-`calendar/`, `grids/`, `fastf1/`, `features/`, and `walk_forward/` namespaces (bypass
+`calendar/`, `grids/`, `fastf1/`, `features/`, `tracks_auto/`, and `walk_forward/` namespaces (bypass
 the caches with `APEXGRID_NO_FEATURE_CACHE=1` and `APEXGRID_NO_WF_CACHE=1`). Collected
 session CSVs remain durable datasets under `data/raw`; cleaning the cache does not delete
 those datasets or official starting-grid manifests.
@@ -205,7 +206,8 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 | File | Purpose |
 |------|---------|
 | [`src/apexgrid/config/model_config.json`](src/apexgrid/config/model_config.json) | Ensemble weights, hyperparameters, feature sets, topology blending |
-| [`src/apexgrid/config/tracks.json`](src/apexgrid/config/tracks.json) | 24 championship circuits, lengths, types, calendar rounds |
+| [`src/apexgrid/config/tracks.json`](src/apexgrid/config/tracks.json) | Configured championship circuits, lengths, types, lap records |
+| [`src/apexgrid/config/f1_circuits_catalog.json`](src/apexgrid/config/f1_circuits_catalog.json) | Full 78-circuit F1 World Championship venue catalog |
 | [`src/apexgrid/config/strategy_config.json`](src/apexgrid/config/strategy_config.json) | Tire compounds, pit loss times, 30 circuit strategy priors |
 | [`src/apexgrid/config/settings.json`](src/apexgrid/config/settings.json) | Raw/processed data paths, cache directory, and output directory |
 | [`src/apexgrid/config/climate_defaults.json`](src/apexgrid/config/climate_defaults.json) | Externalized circuit climate defaults (temperature, rain probability, humidity) |
@@ -214,7 +216,7 @@ Sparse grids ($n < 20$) scale $\sigma$ proportionally down to a `1.20` floor, an
 
 ## Testing
 
-**128 tests** across the test suite (`123` fast tests + `5` `@pytest.mark.slow` tests):
+**139 tests** across the test suite (`134` fast tests + `5` `@pytest.mark.slow` tests):
 
 ```bash
 pytest -m "not slow" -q   # fast inner-loop suite

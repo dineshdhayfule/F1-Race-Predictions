@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-from typing import List
+from typing import TYPE_CHECKING, Any, Dict, List
 
 from apexgrid.cli.terminal_ui import (
     HAS_RICH,
@@ -29,6 +29,16 @@ from apexgrid.utils.season_utils import get_active_season
 class EvaluationOutputsMixin:
     """Mixin providing saved-output browsing, evaluation, health, and config screens."""
 
+    if TYPE_CHECKING:
+        root_dir: Path
+        tracks_cfg: Dict[str, Any]
+        model_cfg: Dict[str, Any]
+        data_manager: Any
+        loader: Any
+        calendar_service: Any
+
+        def _get_pipeline(self) -> Any: ...
+
     def _view_markdown_file(self, path: Path) -> None:
         import apexgrid.cli.menu as menu_mod
 
@@ -47,70 +57,210 @@ class EvaluationOutputsMixin:
             print_header(f"File Preview: {path.name}")
             paginate_text(content)
 
-    def menu_view_outputs(self) -> None:
+    def _resolve_round_map(self, year: int) -> dict[str, int]:
+        """Map canonical track keys to championship round numbers for a season."""
+        round_map: dict[str, int] = {}
+        cal_svc = getattr(self, "calendar_service", None)
+        if cal_svc is None:
+            return round_map
+        try:
+            events = cal_svc.get_season_schedule(year)
+        except Exception:
+            return round_map
+
+        from apexgrid.utils.circuit_mapping import resolve_circuit_key
+
+        for ev in events or []:
+            rnd = getattr(ev, "round_number", None)
+            if rnd is None:
+                continue
+            for cand in (getattr(ev, "circuit_key", None), getattr(ev, "event_name", None), getattr(ev, "location", None)):
+                if cand:
+                    key = resolve_circuit_key(str(cand))
+                    if key:
+                        round_map.setdefault(key, int(rnd))
+                        break
+        return round_map
+
+    @staticmethod
+    def _extract_file_years(files: List[Path]) -> List[int]:
+        """Extract sorted unique 4-digit season years from artifact filenames."""
+        years: set[int] = set()
+        for f in files:
+            for m in re.findall(r"(?:^|_)(19\d{2}|20\d{2})(?:_|$)", f.stem):
+                years.add(int(m))
+        return sorted(years)
+
+    @staticmethod
+    def _format_bytes(num_bytes: int) -> str:
+        """Format a byte count into a human-readable KB/MB string."""
+        if num_bytes >= 1024 * 1024:
+            return f"{num_bytes / (1024 * 1024):.2f} MB"
+        return f"{max(1, num_bytes // 1024)} KB" if num_bytes > 0 else "0 KB"
+
+    def _collect_outputs_by_season(self, out_root: Path) -> dict[int, dict[str, list[Path]]]:
+        """Group saved output files under outputs/<track>/ by season year and track."""
+        by_season: dict[int, dict[str, list[Path]]] = {}
+        if not out_root.exists():
+            return by_season
+        for track_dir in sorted(p for p in out_root.iterdir() if p.is_dir()):
+            for f in track_dir.glob("*.*"):
+                years = self._extract_file_years([f])
+                yr = years[-1] if years else 0
+                by_season.setdefault(yr, {}).setdefault(track_dir.name, []).append(f)
+        return by_season
+
+    def _browse_season_circuits(self, out_root: Path, year: int, tracks_map: dict[str, list[Path]]) -> None:
+        """Show round-sorted circuits that have saved artifacts for a given season."""
+        from datetime import datetime
+
         import apexgrid.cli.menu as menu_mod
 
-        while True:
+        round_map = self._resolve_round_map(year) if year > 0 else {}
+        track_names = sorted(tracks_map.keys(), key=lambda td: (round_map.get(td, 999), td))
+
+        def _render_season_circuits() -> None:
             clear_screen()
+            label = f"Season {year}" if year > 0 else "Unscoped"
             print_banner(season=get_active_season())
-            print_header("Inspect Saved Predictions & Reports")
-            out_root = self.data_manager.outputs_dir
-            if not out_root.exists():
-                print_warning("No outputs/ directory detected.")
-                menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
-                return
+            print_header(f"Saved Predictions & Reports — {label}")
+            rows = []
+            for i, td in enumerate(track_names, start=1):
+                files = tracks_map[td]
+                rnd = round_map.get(td)
+                rnd_str = f"R{rnd:02d}" if rnd is not None else "-"
+                latest = max((f.stat().st_mtime for f in files), default=0.0)
+                updated = datetime.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M") if latest else "-"
+                rows.append([str(i), rnd_str, td.replace("_", " ").title(), str(len(files)), updated])
+            print_table(
+                ["#", "Round", "Circuit", "Artifacts", "Last Updated"],
+                rows,
+                align_right=[True, False, False, True, False],
+            )
+            print("  0. Back to Seasons\n")
 
-            track_dirs = sorted([d.name for d in out_root.iterdir() if d.is_dir()])
-            if not track_dirs:
-                print_info("No track-specific output folders found in outputs/.")
-                menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
-                return
-
-            def _render_outputs_menu(
-                track_dirs: List[str] = track_dirs,
-                out_root: Path = out_root,
-            ) -> None:
-                clear_screen()
-                print_banner(season=get_active_season())
-                print_header("Inspect Saved Predictions & Reports")
-                for i, td in enumerate(track_dirs, start=1):
-                    cnt = len(list((out_root / td).glob("*.*")))
-                    print(f"  {i}. {td.upper():<16} ({cnt} generated artifacts)")
-                print("\n  0. Back to Main Menu\n")
-
-            _render_outputs_menu()
-
+        while True:
+            _render_season_circuits()
             c = menu_mod.prompt_choice(
                 "Select circuit folder",
-                [str(i) for i in range(1, len(track_dirs) + 1)] + ["0"],
+                [str(i) for i in range(1, len(track_names) + 1)] + ["0"],
                 default="1",
-                on_resize=lambda _sz: _render_outputs_menu(),
+                on_resize=lambda _sz: _render_season_circuits(),
             )
             if c == "0":
-                break
+                return
+            selected_track = track_names[int(c) - 1]
+            self._browse_track_outputs(out_root / selected_track, year_filter=year)
 
-            selected_track = track_dirs[int(c) - 1]
-            self._browse_track_outputs(out_root / selected_track)
+    def menu_view_outputs(self) -> None:
+        from datetime import datetime
 
-    def _browse_track_outputs(self, track_dir: Path) -> None:
         import apexgrid.cli.menu as menu_mod
 
         while True:
+            active_year = get_active_season()
+            out_root = self.data_manager.outputs_dir
+            by_season = self._collect_outputs_by_season(out_root)
+
             clear_screen()
-            print_header(f"Artifacts: {track_dir.name.upper()}", str(track_dir))
-            files = sorted(track_dir.glob("*.*"), key=lambda p: (-p.stat().st_mtime, p.name))
-            if not files:
+            print_banner(season=active_year)
+            print_header("Inspect Saved Predictions & Reports")
+
+            if not by_season:
+                print_info("No saved prediction artifacts found in outputs/.")
+                menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
+                return
+
+            sorted_years = sorted(by_season.keys(), reverse=True)
+            rows = []
+            for yr in sorted_years:
+                tracks_map = by_season[yr]
+                all_files = [f for flist in tracks_map.values() for f in flist]
+                total_bytes = sum(f.stat().st_size for f in all_files if f.exists())
+                latest = max((f.stat().st_mtime for f in all_files), default=0.0)
+                updated = datetime.fromtimestamp(latest).strftime("%Y-%m-%d %H:%M") if latest else "-"
+                rows.append([
+                    str(yr) if yr > 0 else "-",
+                    str(len(tracks_map)),
+                    str(len(all_files)),
+                    self._format_bytes(total_bytes),
+                    updated,
+                ])
+
+            print(f"{Colors.BOLD}Saved Output Seasons:{Colors.RESET}")
+            print_table(
+                ["Season", "Circuits", "Artifacts", "Size", "Last Updated"],
+                rows,
+                align_right=[True, True, True, True, False],
+            )
+
+            action = menu_mod.prompt_str(
+                "Action — [V] View season circuits, or [Enter] Back",
+                default="",
+                allow_empty=True,
+            ).strip().lower()
+
+            if action in {"", "0", "b", "back"}:
+                return
+            valid_years = [y for y in sorted_years if y > 0]
+            default_yr = valid_years[0] if valid_years else sorted_years[0]
+            if action == "v":
+                yr_opt = (
+                    menu_mod.prompt_int(
+                        "Enter season year to view",
+                        min_val=1950,
+                        max_val=max(valid_years),
+                        default=default_yr,
+                    )
+                    if valid_years
+                    else 0
+                )
+                if yr_opt is not None and yr_opt in by_season:
+                    self._browse_season_circuits(out_root, yr_opt, by_season[yr_opt])
+                else:
+                    print_warning(f"No saved outputs found for season {yr_opt}.")
+                    menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
+            else:
+                print_warning("Invalid option. Enter V or press Enter to go back.")
+                menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
+
+    def _browse_track_outputs(self, track_dir: Path, year_filter: int | None = None) -> None:
+        import apexgrid.cli.menu as menu_mod
+
+        while True:
+            raw_files = list(track_dir.glob("*.*"))
+            if year_filter is not None and year_filter > 0:
+                raw_files = [f for f in raw_files if year_filter in self._extract_file_years([f])]
+            if not raw_files:
+                clear_screen()
+                print_header(f"Artifacts: {track_dir.name.upper()}", str(track_dir))
                 print("  (Empty directory)\n")
                 menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
                 return
 
+            def _file_sort_key(p: Path) -> tuple[int, float, str]:
+                years = self._extract_file_years([p])
+                yr = years[-1] if years else 0
+                return (-yr, -p.stat().st_mtime, p.name)
+
+            files = sorted(raw_files, key=_file_sort_key)
+
             def _render_track_files(files: List[Path] = files) -> None:
                 clear_screen()
-                print_header(f"Artifacts: {track_dir.name.upper()}", str(track_dir))
+                title = (
+                    f"Artifacts: {track_dir.name.upper()} ({year_filter})"
+                    if year_filter and year_filter > 0
+                    else f"Artifacts: {track_dir.name.upper()}"
+                )
+                print_header(title, str(track_dir))
+                rows = []
                 for i, f in enumerate(files, start=1):
+                    years = self._extract_file_years([f])
+                    yr_str = str(years[-1]) if years else "-"
                     sz = f"{f.stat().st_size / 1024:.1f} KB"
-                    print(f"  {i:>2}. {f.name:<45} [{sz}]")
-                print("\n   0. Back\n")
+                    rows.append([str(i), yr_str, f.name, sz])
+                print_table(["#", "Season", "File", "Size"], rows, align_right=[True, True, False, True])
+                print("   0. Back\n")
 
             _render_track_files()
 
@@ -165,25 +315,56 @@ class EvaluationOutputsMixin:
             print_error(f"Could not load CSV: {e}")
         menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
 
+    @staticmethod
+    def _parse_prediction_filename(pf: Path) -> tuple[str, str, str]:
+        """Extract (track, year, stage) display labels from a prediction CSV filename."""
+        stem = pf.stem
+        year_m = re.search(r"(?:^|_)(19\d{2}|20\d{2})(?:_|$)", stem)
+        year = year_m.group(1) if year_m else "-"
+        track = pf.parent.name.replace("_", " ").title()
+        stage = "-"
+        if year_m:
+            after_year = stem[year_m.end():].removesuffix("_predictions").strip("_")
+            if after_year:
+                stage = after_year.upper()
+        return track, year, stage
+
     def menu_evaluate_prediction(self) -> None:
+        from datetime import datetime
+
         import apexgrid.cli.menu as menu_mod
 
         clear_screen()
         print_banner(season=get_active_season())
         print_header("Out-of-Sample Race Prediction Evaluation")
-        print("Select a previously generated prediction CSV to evaluate against official race results.\n")
+        print("Select a previously generated race prediction CSV to evaluate against official race results.\n")
 
         out_root = self.root_dir / "outputs"
-        pred_files = sorted(out_root.rglob("*_predictions.csv"))
+        pred_files = sorted(
+            (
+                p
+                for p in out_root.rglob("*_predictions.csv")
+                if not p.name.endswith("_qualifying_predictions.csv")
+            ),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         if not pred_files:
-            print_warning("No saved prediction CSV files found in outputs/.")
+            print_warning("No saved race prediction CSV files found in outputs/.")
             menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
             return
 
+        rows = []
         for idx, pf in enumerate(pred_files, start=1):
-            rel = pf.relative_to(out_root)
-            print(f"  {idx:>2}. {str(rel)}")
-        print("\n   0. Cancel / Back\n")
+            track, year, stage = self._parse_prediction_filename(pf)
+            mtime = datetime.fromtimestamp(pf.stat().st_mtime).strftime("%Y-%m-%d %H:%M")
+            rows.append([str(idx), track, year, stage, mtime])
+        print_table(
+            ["#", "Track", "Year", "Stage", "Saved"],
+            rows,
+            align_right=[True, False, True, False, False],
+        )
+        print("   0. Cancel / Back\n")
 
         c = menu_mod.prompt_choice("Select prediction file to evaluate", [str(i) for i in range(1, len(pred_files) + 1)] + ["0"], default="1")
         if c == "0":

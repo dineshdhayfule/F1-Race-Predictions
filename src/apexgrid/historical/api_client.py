@@ -252,7 +252,7 @@ class HistoricalAPIClient:
                     f"Malformed pagination response for {endpoint}: missing MRData object."
                 )
             raw_total = mrdata.get("total")
-            if isinstance(raw_total, bool):
+            if raw_total is None or isinstance(raw_total, bool):
                 raise HistoricalAPIError(
                     f"Malformed pagination response for {endpoint}: invalid total {raw_total!r}."
                 )
@@ -289,7 +289,7 @@ class HistoricalAPIClient:
                     f"Malformed pagination response for {endpoint}: total is zero but records were returned."
                 )
             raw_limit = mrdata.get("limit")
-            if isinstance(raw_limit, bool):
+            if raw_limit is None or isinstance(raw_limit, bool):
                 raise HistoricalAPIError(
                     f"Malformed pagination response for {endpoint}: invalid limit {raw_limit!r}."
                 )

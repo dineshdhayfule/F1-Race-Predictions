@@ -91,19 +91,54 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           PREV_TAG=$(git describe --tags --abbrev=0 "${GITHUB_REF_NAME}^" 2>/dev/null || true)
-          {
-            echo "## What's Changed"
-            echo ""
-            if [ -n "$PREV_TAG" ]; then
-              git log "${PREV_TAG}..HEAD" --no-merges --pretty=format:"- %s (%h)"
-              echo ""
-              echo ""
-              echo "**Full Changelog**: https://github.com/${{ github.repository }}/compare/${PREV_TAG}...${GITHUB_REF_NAME}"
-            else
-              git log -n 20 --no-merges --pretty=format:"- %s (%h)"
-              echo ""
-            fi
-          } > RELEASE_NOTES.md
+          export PREV_TAG
+          python - << 'PYEOF'
+          import os, subprocess
+          from pathlib import Path
+
+          prev_tag = os.environ.get("PREV_TAG", "").strip()
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          repo = os.environ.get("GITHUB_REPOSITORY", "")
+          rev_range = f"{prev_tag}..HEAD" if prev_tag else "-n 20"
+          cmd = ["git", "log", *(rev_range.split()), "--no-merges", "--format=%H%x1f%s%x1f%b%x1e"]
+          raw = subprocess.check_output(cmd, text=True, encoding="utf-8", errors="replace")
+
+          groups = {"Features": [], "Bug Fixes": [], "Docs & CI": [], "Other Changes": []}
+          for rec in raw.split("\x1e"):
+              rec = rec.strip()
+              if not rec:
+                  continue
+              parts = rec.split("\x1f", 2)
+              if len(parts) < 2:
+                  continue
+              sha, subj = parts[0][:7], parts[1].strip()
+              body = parts[2].strip() if len(parts) > 2 else ""
+              low = subj.lower()
+              if low.startswith("feat"):
+                  cat = "Features"
+              elif low.startswith("fix"):
+                  cat = "Bug Fixes"
+              elif low.startswith(("docs", "ci", "chore", "build")):
+                  cat = "Docs & CI"
+              else:
+                  cat = "Other Changes"
+
+              entry = f"- {subj} ({sha})"
+              if body:
+                  indented = "\n".join(f"  {line}" if line.strip() else "" for line in body.splitlines())
+                  entry = f"{entry}\n{indented}"
+              groups[cat].append(entry)
+
+          lines = ["## What's Changed", ""]
+          for title, items in groups.items():
+              if items:
+                  lines.append(f"### {title}")
+                  lines.extend(items)
+                  lines.append("")
+          if prev_tag and repo:
+              lines.append(f"**Full Changelog**: https://github.com/{repo}/compare/{prev_tag}...{ref_name}")
+          Path("RELEASE_NOTES.md").write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
+          PYEOF
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

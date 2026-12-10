@@ -32,7 +32,7 @@ from apexgrid.features.grid_features import (
 from apexgrid.features.track_profile_resolver import TrackProfileResolver
 from apexgrid.models.dnf_hazard import DNFHazardModel
 from apexgrid.models.evaluate import ModelEvaluator
-from apexgrid.models.predict import Predictor
+from apexgrid.models.predict import Predictor, resolve_stage_ensemble_weights
 from apexgrid.models.train import ModelTrainer
 from apexgrid.pipeline.contracts import CapabilitiesSpec, RunExecutionSpec
 from apexgrid.pipeline.post_race_evaluator import PostRaceEvaluator
@@ -296,6 +296,8 @@ class RacePredictionPipeline:
         track_profile = TrackProfileResolver.get_profile(
             track_key,
             root_dir=self.root_dir,
+            allow_online=True,
+            year=year,
         )
         track_key = track_profile.track_key
         track_info = {
@@ -869,17 +871,9 @@ class RacePredictionPipeline:
                 selection_method = "User Selected (Ridge Regression)"
                 residuals = eval_results.get("ridge_residuals", eval_results.get("selected_residuals", np.array([])))
             elif model_choice in {"ensemble", "multi"}:
-                promoted = sel_cfg.get("promoted_ensemble", {})
-                selected_rf_weight = float(promoted.get("rf_weight", 0.40))
-                selected_xgb_weight = float(promoted.get("xgb_weight", 0.30))
-                selected_ridge_weight = float(promoted.get("ridge_weight", 0.30))
-                tot_w = selected_rf_weight + selected_xgb_weight + selected_ridge_weight
-                if tot_w > 0:
-                    selected_rf_weight /= tot_w
-                    selected_xgb_weight /= tot_w
-                    selected_ridge_weight /= tot_w
-                else:
-                    selected_rf_weight, selected_xgb_weight, selected_ridge_weight = 0.40, 0.30, 0.30
+                selected_rf_weight, selected_xgb_weight, selected_ridge_weight = resolve_stage_ensemble_weights(
+                    self.model_config, stage=stage
+                )
                 selected_model_name = (
                     f"Validated Multi-Model Ensemble ({int(round(selected_rf_weight * 100))}% RF / "
                     f"{int(round(selected_xgb_weight * 100))}% XGB / {int(round(selected_ridge_weight * 100))}% Ridge)"

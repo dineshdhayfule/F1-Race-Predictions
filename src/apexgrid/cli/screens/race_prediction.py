@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import pandas as pd
+if TYPE_CHECKING:
+    import pandas as pd
 
 from apexgrid.cli.menu_helpers import (
     format_grid_display,
@@ -39,7 +40,23 @@ logger = get_logger("menu")
 class RacePredictionMixin:
     """Mixin providing the guided race prediction wizard and result screens."""
 
-    def _get_default_circuit_for_season(self, year: int) -> Tuple[Optional[str], Optional[int]]:
+    if TYPE_CHECKING:
+        calendar_service: Any
+        loader: Any
+        tracks_cfg: Dict[str, Any]
+        model_cfg: Dict[str, Any]
+
+        def _get_stage_availability_metadata(self, *args: Any, **kwargs: Any) -> Any: ...
+        def _audit_prediction_readiness(self, *args: Any, **kwargs: Any) -> Any: ...
+        def _run_data_collection_wizard(self, *args: Any, **kwargs: Any) -> Any: ...
+        def _get_pipeline(self) -> Any: ...
+        def _view_markdown_file(self, path: Path) -> None: ...
+        root_dir: Path
+        _loader: Any
+
+    def _get_default_circuit_for_season(
+        self, year: int, calendar: Optional[List[Any]] = None
+    ) -> Tuple[Optional[str], Optional[int]]:
         """
         Calculates the dynamic default circuit for a season:
         Finds the first uncompleted round in chronological order.
@@ -47,15 +64,24 @@ class RacePredictionMixin:
         """
         from apexgrid.data.calendar_service import CalendarUnavailableError
 
-        try:
-            calendar = self.calendar_service.get_season_schedule(year)
-        except CalendarUnavailableError as exc:
-            print_warning(f"Calendar unavailable for {year}; cannot choose a default event: {exc}")
-            calendar = []
+        if calendar is None:
+            try:
+                calendar = self.calendar_service.get_season_schedule(year)
+            except CalendarUnavailableError as exc:
+                print_warning(f"Calendar unavailable for {year}; cannot choose a default event: {exc}")
+                calendar = []
 
         if calendar:
-            season_raw = self.loader.raw_data_dir / "season" / str(year)
-            season_proc = self.loader.processed_data_dir / "season" / str(year)
+            existing_loader = getattr(self, "_loader", None)
+            if existing_loader is not None:
+                raw_dir = existing_loader.raw_data_dir
+                proc_dir = existing_loader.processed_data_dir
+            else:
+                base_root = getattr(self, "root_dir", Path.cwd())
+                raw_dir = base_root / "data" / "raw"
+                proc_dir = base_root / "data" / "processed"
+            season_raw = raw_dir / "season" / str(year)
+            season_proc = proc_dir / "season" / str(year)
 
             for ev in calendar:
                 r_num = ev.round_number
@@ -63,7 +89,7 @@ class RacePredictionMixin:
                 has_race = (
                     (season_raw / f"{year}_round_{r_num}_race.csv").exists()
                     or (season_proc / f"{year}_round_{r_num}_race.csv").exists()
-                    or (k and (self.loader.raw_data_dir / "tracks" / k / str(year) / "race.csv").exists())
+                    or (k and (raw_dir / "tracks" / k / str(year) / "race.csv").exists())
                 )
                 if not has_race:
                     return k, r_num
@@ -198,7 +224,7 @@ class RacePredictionMixin:
         selected_custom_rf = None
         selected_custom_xgb = None
         caps = None
-        top_n = 10
+        top_n: Optional[int] = 10
 
         while step <= 7:
             if step == 1:
@@ -206,9 +232,10 @@ class RacePredictionMixin:
                 print_banner(season=default, status_text="Prediction Wizard")
                 print_header("Step 1: Select Season & Championship Year")
                 print("  0. Back\n")
-                year = menu_mod.prompt_int("Enter Season Year", min_val=1950, max_val=default, default=default, allow_zero_back=True)
-                if year is None or year == 0:
+                year_opt = menu_mod.prompt_int("Enter Season Year", min_val=1950, max_val=default, default=default, allow_zero_back=True)
+                if year_opt is None or year_opt == 0:
                     return
+                year = year_opt
                 if year < 1950:
                     print_warning("Please enter a valid championship year (1950 or later).")
                     menu_mod.prompt_str("Press [Enter] to continue", allow_empty=True)
@@ -233,7 +260,7 @@ class RacePredictionMixin:
                 print_header("Step 2: Select Grand Prix Event", f"Championship Season: {year}")
                 print(f"\n{Colors.BOLD}Available Grand Prix events:{Colors.RESET}\n")
 
-                _, default_round = self._get_default_circuit_for_season(year)
+                _, default_round = self._get_default_circuit_for_season(year, calendar=calendar_events)
                 default_choice = "1"
                 rows = []
                 key_map = {}
@@ -370,9 +397,10 @@ class RacePredictionMixin:
 
                 stage = chosen_item["key"]
                 selected_weekend_only = False
-                forecast_mode = self._prompt_forecast_mode(year, round_num, track_display, stage)
-                if forecast_mode is None:
+                forecast_mode_opt = self._prompt_forecast_mode(year, round_num, track_display, stage)
+                if forecast_mode_opt is None:
                     continue
+                forecast_mode = forecast_mode_opt
                 step = 7 if forecast_mode == "quali_only" else 4
 
             elif step == 4:
@@ -513,9 +541,10 @@ class RacePredictionMixin:
                 elif model_choice_input == "4":
                     selected_model_opt = "hybrid"
                 elif model_choice_input == "5":
-                    selected_model_opt, selected_custom_rf, selected_custom_xgb = prompt_custom_weights_only()
-                    if selected_model_opt is None:
+                    model_opt, selected_custom_rf, selected_custom_xgb = prompt_custom_weights_only()
+                    if model_opt is None:
                         continue
+                    selected_model_opt = model_opt
                 elif model_choice_input == "6":
                     selected_model_opt = "ensemble"
                 elif model_choice_input == "7":
@@ -900,10 +929,14 @@ class RacePredictionMixin:
             return
 
         act_lookup: Dict[str, pd_local.Series] = {}
+        act_name_lookup: Dict[str, pd_local.Series] = {}
         for _, arow in actual_df.iterrows():
             abbr = str(arow.get("Abbreviation", "")).strip().upper()
             if abbr:
                 act_lookup[abbr] = arow
+            full_name = str(arow.get("FullName", "")).strip().upper()
+            if full_name:
+                act_name_lookup[full_name] = arow
 
         grid_df = results.get("starting_grid_df")
         if grid_df is None or (isinstance(grid_df, pd_local.DataFrame) and grid_df.empty):
@@ -917,11 +950,15 @@ class RacePredictionMixin:
                 grid_df = None
 
         grid_lookup: Dict[str, pd_local.Series] = {}
+        grid_name_lookup: Dict[str, pd_local.Series] = {}
         if grid_df is not None and not grid_df.empty:
             for _, grow in grid_df.iterrows():
                 abbr = str(grow.get("Abbreviation", "")).strip().upper()
                 if abbr:
                     grid_lookup[abbr] = grow
+                full_name = str(grow.get("FullName", "")).strip().upper()
+                if full_name:
+                    grid_name_lookup[full_name] = grow
 
         pos_col = "Position" if "Position" in actual_df.columns else "ActualFinish"
 
@@ -943,11 +980,12 @@ class RacePredictionMixin:
 
         for _, r in df_pred.iterrows():
             abbr = str(r.get("Abbreviation", "")).strip().upper()
+            full_name = str(r.get("FullName", "")).strip().upper()
             team = str(r.get("TeamName", ""))[:20]
             pred_pos = _parse_pos(r.get("PredictedPosition"))
             pred_finish_str = f"P{pred_pos}" if pred_pos is not None else "-"
 
-            arow = act_lookup.get(abbr)
+            arow = act_lookup.get(abbr) or (act_name_lookup.get(full_name) if full_name else None)
             act_grid_num = None
             act_finish_num = None
             act_grid_str = "-"
@@ -971,7 +1009,7 @@ class RacePredictionMixin:
                     act_finish_str = "DNF"
 
             if act_grid_str == "-":
-                grow = grid_lookup.get(abbr)
+                grow = grid_lookup.get(abbr) or (grid_name_lookup.get(full_name) if full_name else None)
                 if grow is not None:
                     raw_g_pit = grow.get("is_pit_lane_start", 0)
                     if pd_local.notna(raw_g_pit) and int(round(float(raw_g_pit))) == 1:

@@ -81,7 +81,7 @@ class InteractiveMenu(
         self.pipeline: Optional[RacePredictionPipeline] = None
         self._data_manager: Optional[DataManager] = None
         self._calendar_service: Optional[CalendarService] = None
-        self._update_check_result = None
+        self._update_check_result: Any = None
         self._update_checked = False
         self._update_thread_started = False
         self._prewarm_started = False

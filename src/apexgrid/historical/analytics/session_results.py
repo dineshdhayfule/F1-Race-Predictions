@@ -246,11 +246,11 @@ class SessionResultsService:
                             position_text=pos_text,
                             driver_id=driver_id,
                             driver_name=driver_name,
-                            constructor_name=constructor_name,
+                            constructor_name=constructor_name or "Unknown",
                             grid_position=grid,
                             laps_completed=laps,
                             points=points,
-                            status=status,
+                            status=status or "Finished",
                             race_time_or_gap=time_str,
                         )
                     )
@@ -445,11 +445,11 @@ class SessionResultsService:
                 raw_num = row.get("DriverNumber")
                 numeric_num = pd.to_numeric(raw_num, errors="coerce")
                 if pd.notna(numeric_num) and math.isfinite(float(numeric_num)) and float(numeric_num).is_integer():
-                    num = str(int(numeric_num))
+                    num: Optional[str] = str(int(numeric_num))
                 else:
                     num = _clean_csv_text(raw_num)
                 team_id = _clean_csv_text(row.get("TeamId"))
-                c_name = _clean_csv_text(row.get("TeamName"), "Unknown")
+                c_name = _clean_csv_text(row.get("TeamName"), "Unknown") or "Unknown"
                 c_id = (team_id or c_name or "unknown").lower()
                 grid = _optional_csv_int(row.get("GridPosition"))
                 raw_grid = str(grid) if grid is not None else ""
@@ -462,12 +462,12 @@ class SessionResultsService:
                         pts = 0.0
                 except (ValueError, TypeError, OverflowError):
                     pts = 0.0
-                status = _clean_csv_text(row.get("Status"), "Finished")
+                status = _clean_csv_text(row.get("Status"), "Finished") or "Finished"
 
                 entries.append(
                     RaceResultEntry(
                         position=pos,
-                        position_text=pos_text,
+                        position_text=pos_text or "DNF",
                         driver_id=drv_id,
                         driver_name=drv_name,
                         driver_number=num,
@@ -498,10 +498,10 @@ class SessionResultsService:
             entries: List[SprintResultEntry] = []
             for idx, row in df.iterrows():
                 pos = _optional_csv_int(row.get("Position"))
-                pos_text = str(pos) if pos is not None else _clean_csv_text(row.get("ClassifiedPosition"), "DNF")
+                pos_text = str(pos) if pos is not None else (_clean_csv_text(row.get("ClassifiedPosition"), "DNF") or "DNF")
                 drv_id = (_clean_csv_text(row.get("DriverId")) or _clean_csv_text(row.get("Abbreviation")) or "unknown").lower()
                 drv_name = _clean_csv_text(row.get("FullName")) or _clean_csv_text(row.get("BroadcastName")) or drv_id
-                c_name = _clean_csv_text(row.get("TeamName"), "Unknown")
+                c_name = _clean_csv_text(row.get("TeamName"), "Unknown") or "Unknown"
                 grid = _optional_csv_int(row.get("GridPosition"))
                 laps = _optional_csv_int(row.get("Laps")) or 0
                 try:
@@ -510,7 +510,7 @@ class SessionResultsService:
                         pts = 0.0
                 except (ValueError, TypeError, OverflowError):
                     pts = 0.0
-                status = _clean_csv_text(row.get("Status"), "Finished")
+                status = _clean_csv_text(row.get("Status"), "Finished") or "Finished"
                 t_str = _clean_csv_text(row.get("Time"))
 
                 entries.append(
@@ -550,7 +550,7 @@ class SessionResultsService:
                 drv_name = _clean_csv_text(row.get("FullName")) or _clean_csv_text(row.get("BroadcastName")) or drv_id
                 drv_code = _clean_csv_text(row.get("Abbreviation"), "")
                 team_id = _clean_csv_text(row.get("TeamId"))
-                c_name = _clean_csv_text(row.get("TeamName"), "Unknown")
+                c_name = _clean_csv_text(row.get("TeamName"), "Unknown") or "Unknown"
                 c_id = (team_id or c_name or "unknown").lower()
 
                 q1 = _format_lap_str(row.get("Q1"))

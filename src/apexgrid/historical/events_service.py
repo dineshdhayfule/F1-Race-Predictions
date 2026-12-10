@@ -155,8 +155,11 @@ class HistoricalEventsService:
             for s in seasons_raw:
                 if not isinstance(s, dict):
                     continue
+                raw_season = s.get("season")
+                if raw_season is None:
+                    continue
                 try:
-                    years.append(int(s.get("season")))
+                    years.append(int(raw_season))
                 except (ValueError, TypeError):
                     continue
             return sorted(years)
