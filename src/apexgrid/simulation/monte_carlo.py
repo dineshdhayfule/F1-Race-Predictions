@@ -105,6 +105,9 @@ class MonteCarloSimulator:
         use_weather = self.enable_weather if enable_weather is None else bool(enable_weather)
         use_pit_strategy = self.enable_pit_strategy if enable_pit_strategy is None else bool(enable_pit_strategy)
 
+        if "Abbreviation" not in target_df.columns and "Driver" in target_df.columns:
+            target_df = target_df.assign(Abbreviation=target_df["Driver"])
+
         if n_simulations is None:
             raise ValueError("n_simulations must be a positive integer; got None.")
         requested_simulations = (
@@ -124,7 +127,8 @@ class MonteCarloSimulator:
             raise ValueError("n_simulations must be a positive integer.") from exc
         if num_sims <= 0 or not np.isfinite(requested_as_float) or num_sims != requested_as_float:
             raise ValueError("n_simulations must be greater than zero.")
-        max_simulations = int(self.config.get("simulation", {}).get("max_simulations", 250_000))
+        mc_cfg = self.config.get("monte_carlo") or self.config.get("simulation") or {}
+        max_simulations = int(mc_cfg.get("max_simulations", 250_000))
         if num_sims > max_simulations:
             raise ValueError(f"n_simulations ({num_sims}) exceeds configured max_simulations ({max_simulations}).")
 
@@ -246,8 +250,10 @@ class MonteCarloSimulator:
                 grid_val = np.nan
                 for gcol in ("simulation_start_rank", "GridPosition", "provisional_grid_position"):
                     if gcol in active_df.columns and pd.notna(row.get(gcol)):
-                        grid_val = float(row.get(gcol))
-                        break
+                        num_g = pd.to_numeric(row.get(gcol), errors="coerce")
+                        if pd.notna(num_g) and np.isfinite(num_g):
+                            grid_val = float(num_g)
+                            break
                 if np.isfinite(grid_val):
                     if grid_val <= 4.0:
                         mult = 1.0 - 0.5 * scale
@@ -383,42 +389,48 @@ class MonteCarloSimulator:
             # Convert scores to finishing ranks (1 to n)
             sim_finishes = np.argsort(np.argsort(sim_scores, axis=1), axis=1) + 1
 
+        def _to_finite_float(val: Any) -> Optional[float]:
+            num = pd.to_numeric(val, errors="coerce")
+            if pd.notna(num) and np.isfinite(num):
+                return float(num)
+            return None
+
         rows = []
         for idx, row in active_df.iterrows():
             finishes = sim_finishes[:, idx]
 
             # Robust handling of stage-masked or unobserved fields:
-            raw_q = row.get("QualifyingPosition")
-            q_pos_out = int(round(float(raw_q))) if pd.notna(raw_q) else np.nan
+            q_num = _to_finite_float(row.get("QualifyingPosition"))
+            q_pos_out = int(round(q_num)) if q_num is not None else np.nan
 
-            raw_act = row.get("ActualStartingGrid")
-            actual_grid = float(raw_act) if pd.notna(raw_act) else np.nan
+            actual_grid = _to_finite_float(row.get("ActualStartingGrid"))
+            if actual_grid is None:
+                actual_grid = np.nan
 
-            raw_sim = row.get("simulation_start_rank")
-            if pd.isna(raw_sim):
-                raw_sim = row.get("ActualStartingGrid")
-            if pd.isna(raw_sim):
-                raw_sim = row.get("GridPosition")
-            if pd.isna(raw_sim):
-                raw_sim = row.get("provisional_grid_position")
-            sim_rank_out = int(round(float(raw_sim))) if pd.notna(raw_sim) else (idx + 1)
+            sim_num = None
+            for scol in ("simulation_start_rank", "ActualStartingGrid", "GridPosition", "provisional_grid_position"):
+                sim_num = _to_finite_float(row.get(scol))
+                if sim_num is not None:
+                    break
+            sim_rank_out = int(round(sim_num)) if sim_num is not None else (idx + 1)
 
-            raw_pit = row.get("is_pit_lane_start")
-            is_pit = int(round(float(raw_pit))) if pd.notna(raw_pit) else 0
+            pit_num = _to_finite_float(row.get("is_pit_lane_start"))
+            is_pit = int(round(pit_num)) if pit_num is not None else 0
 
-            raw_pen = row.get("grid_penalty_places")
-            if pd.isna(raw_pen):
-                raw_pen = row.get("GridPenalty")
-            assessed_penalty = int(round(float(raw_pen))) if pd.notna(raw_pen) else 0
+            pen_num = _to_finite_float(row.get("grid_penalty_places"))
+            if pen_num is None:
+                pen_num = _to_finite_float(row.get("GridPenalty"))
+            assessed_penalty = int(round(pen_num)) if pen_num is not None else 0
 
             grid_pos_out = np.nan if (is_pit == 1 or pd.isna(actual_grid)) else int(round(float(actual_grid)))
             ref_pos = grid_pos_out if pd.notna(grid_pos_out) else sim_rank_out
             delta = int(ref_pos - q_pos_out) if (pd.notna(ref_pos) and pd.notna(q_pos_out)) else 0
-            raw_prov = row.get("provisional_grid_position")
-            prov_pos_out = int(round(float(raw_prov))) if pd.notna(raw_prov) else np.nan
+            prov_num = _to_finite_float(row.get("provisional_grid_position"))
+            prov_pos_out = int(round(prov_num)) if prov_num is not None else np.nan
 
+            abbr_val = row.get("Abbreviation", row.get("Driver", ""))
             rec_dict = {
-                "Abbreviation": str(row["Abbreviation"]),
+                "Abbreviation": str(abbr_val),
                 "TeamName": str(row.get("TeamName", "Unknown")),
                 "QualifyingPosition": q_pos_out,
                 "GridPenalty": assessed_penalty,
@@ -487,30 +499,31 @@ class MonteCarloSimulator:
         if not active_mask.all():
             excluded_df = target_df[~active_mask].reset_index(drop=True)
             for _, ex_row in excluded_df.iterrows():
-                q_pos_raw = ex_row.get("QualifyingPosition")
-                q_pos_out = int(round(float(q_pos_raw))) if pd.notna(q_pos_raw) else np.nan
+                q_num = _to_finite_float(ex_row.get("QualifyingPosition"))
+                q_pos_out = int(round(q_num)) if q_num is not None else np.nan
 
-                sim_rank_raw = ex_row.get("simulation_start_rank")
-                sim_rank_out = int(round(float(sim_rank_raw))) if pd.notna(sim_rank_raw) else np.nan
+                sim_num = _to_finite_float(ex_row.get("simulation_start_rank"))
+                sim_rank_out = int(round(sim_num)) if sim_num is not None else np.nan
 
-                actual_grid = ex_row.get("ActualStartingGrid")
-                raw_pit = ex_row.get("is_pit_lane_start")
-                is_pit = int(round(float(raw_pit))) if pd.notna(raw_pit) else 0
+                actual_grid = _to_finite_float(ex_row.get("ActualStartingGrid"))
+                pit_num = _to_finite_float(ex_row.get("is_pit_lane_start"))
+                is_pit = int(round(pit_num)) if pit_num is not None else 0
 
-                raw_pen = ex_row.get("grid_penalty_places")
-                if pd.isna(raw_pen):
-                    raw_pen = ex_row.get("GridPenalty")
-                assessed_penalty = int(round(float(raw_pen))) if pd.notna(raw_pen) else 0
+                pen_num = _to_finite_float(ex_row.get("grid_penalty_places"))
+                if pen_num is None:
+                    pen_num = _to_finite_float(ex_row.get("GridPenalty"))
+                assessed_penalty = int(round(pen_num)) if pen_num is not None else 0
 
-                grid_pos_out = np.nan if (is_pit == 1 or pd.isna(actual_grid)) else int(round(float(actual_grid)))
+                grid_pos_out = np.nan if (is_pit == 1 or actual_grid is None) else int(round(actual_grid))
                 ref_pos = grid_pos_out if pd.notna(grid_pos_out) else sim_rank_out
                 delta = int(ref_pos - q_pos_out) if (pd.notna(ref_pos) and pd.notna(q_pos_out)) else 0
                 status_val = str(ex_row.get("StartingGridStatus", "NON_STARTER"))
-                raw_prov = ex_row.get("provisional_grid_position")
-                prov_pos_out = int(round(float(raw_prov))) if pd.notna(raw_prov) else np.nan
+                prov_num = _to_finite_float(ex_row.get("provisional_grid_position"))
+                prov_pos_out = int(round(prov_num)) if prov_num is not None else np.nan
 
+                ex_abbr = ex_row.get("Abbreviation", ex_row.get("Driver", ""))
                 ex_dict = {
-                    "Abbreviation": str(ex_row["Abbreviation"]),
+                    "Abbreviation": str(ex_abbr),
                     "TeamName": str(ex_row.get("TeamName", "Unknown")),
                     "QualifyingPosition": q_pos_out,
                     "GridPenalty": assessed_penalty,

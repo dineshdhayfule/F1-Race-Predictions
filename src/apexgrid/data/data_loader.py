@@ -726,7 +726,11 @@ class DataLoader:
             ])
         for p in candidates:
             if p.exists():
-                df = self.safe_read_csv(p, normalize=True, strict=True)
+                try:
+                    df = self.safe_read_csv(p, normalize=True, strict=True)
+                except ValueError as exc:
+                    logger.warning(f"Skipping unreadable/empty qualifying CSV {p}: {exc}")
+                    continue
                 if df is not None:
                     return df
         if allow_online and round_num is not None:
@@ -763,7 +767,11 @@ class DataLoader:
             ])
         for p in candidates:
             if p.exists():
-                df = self.safe_read_csv(p, normalize=True, strict=True)
+                try:
+                    df = self.safe_read_csv(p, normalize=True, strict=True)
+                except ValueError as exc:
+                    logger.warning(f"Skipping unreadable/empty race CSV {p}: {exc}")
+                    continue
                 if df is not None:
                     return df
         if allow_online and round_num is not None:

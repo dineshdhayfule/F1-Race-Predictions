@@ -119,6 +119,12 @@ class Predictor:
         """
         if custom_grid_weight is not None and custom_ml_weight is not None:
             return float(custom_ml_weight), float(custom_grid_weight)
+        if custom_grid_weight is not None:
+            gw = float(np.clip(float(custom_grid_weight), 0.0, 1.0))
+            return 1.0 - gw, gw
+        if custom_ml_weight is not None:
+            mw = float(np.clip(float(custom_ml_weight), 0.0, 1.0))
+            return mw, 1.0 - mw
 
         base_grid_w = float(self.grid_weight)
         if self.circuit_aware and circuit_type:
@@ -138,8 +144,17 @@ class Predictor:
             grid_w = base_grid_w * discount
             return 1.0 - grid_w, grid_w
 
-        if overtaking_ease is not None and np.isfinite(float(overtaking_ease)):
-            ot_delta = (0.50 - float(overtaking_ease)) * 0.15
+        ot_val = None
+        if overtaking_ease is not None:
+            try:
+                cand = float(overtaking_ease)
+                if np.isfinite(cand):
+                    ot_val = cand
+            except (TypeError, ValueError):
+                ot_val = None
+
+        if ot_val is not None:
+            ot_delta = (0.50 - ot_val) * 0.15
             grid_w = float(np.clip(base_grid_w + ot_delta, 0.20, 0.55))
         else:
             grid_w = base_grid_w

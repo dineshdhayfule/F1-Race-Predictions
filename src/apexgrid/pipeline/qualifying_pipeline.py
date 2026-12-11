@@ -343,7 +343,12 @@ class QualifyingPredictor:
                 f"(Round {target_round}): no target roster rows were resolved."
             )
 
-        val_rounds = [r for r in train_rounds if r >= 4]
+        min_train_rounds = int(self.model_config.get("validation", {}).get("min_train_rounds", 3))
+        sorted_train_rounds = sorted(train_rounds)
+        val_rounds = [
+            r for r in sorted_train_rounds
+            if sum(1 for pr in sorted_train_rounds if pr < r) >= min_train_rounds
+        ]
         rf_res, xgb_res, ridge_res, actuals, oof_teams = [], [], [], [], []
         valid_folds = 0
 

@@ -46,6 +46,15 @@ class EvaluationService:
         if actual_df is None or actual_df.empty:
             raise FileNotFoundError(f"Official race results unavailable for {track_key} {year}.")
 
+        if "Abbreviation" not in pred_df.columns and "Driver" in pred_df.columns:
+            pred_df = pred_df.rename(columns={"Driver": "Abbreviation"})
+        if "Abbreviation" not in actual_df.columns and "Driver" in actual_df.columns:
+            actual_df = actual_df.rename(columns={"Driver": "Abbreviation"})
+        if "Abbreviation" not in pred_df.columns:
+            raise ValueError(f"Forecast CSV '{pred_csv_path.name}' is missing required 'Abbreviation' column.")
+        if "Abbreviation" not in actual_df.columns:
+            raise ValueError(f"Actual race results for {track_key} {year} are missing required 'Abbreviation' column.")
+
         if pred_df["Abbreviation"].duplicated().any():
             dups = list(pred_df.loc[pred_df["Abbreviation"].duplicated(), "Abbreviation"].unique())
             warnings.append(f"Deduplicated forecast drivers: {dups}")

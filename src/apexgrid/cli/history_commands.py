@@ -716,7 +716,13 @@ def history_records(
                     "points": "consecutive_points",
                     "starts": "consecutive_starts",
                 }
-                st_key = streak_map.get(streak_type.strip().lower(), "consecutive_wins")
+                st_clean = streak_type.strip().lower()
+                if st_clean not in streak_map:
+                    _print_error(
+                        f"Unknown streak type: '{streak_type}'. Choose from wins, podiums, points, starts."
+                    )
+                    raise typer.Exit(code=2)
+                st_key = streak_map[st_clean]
                 streaks = svc.get_consecutive_records(st_key)[:top]
                 title = st_key.replace("_", " ").title()
                 table = Table(title=f"All-Time Streaks: {title}", border_style="dim", header_style=f"bold {TITANIUM_WHITE}")

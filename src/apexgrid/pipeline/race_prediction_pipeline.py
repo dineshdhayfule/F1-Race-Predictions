@@ -1184,6 +1184,7 @@ class RacePredictionPipeline:
             comp_df=comp_df,
             sim_meta=sim_meta
         )
+        self.artifact_store.put_bytes(f"{track_key}/{report_path.name}", report_path.read_bytes())
         logger.info(f"Saved markdown report to: {report_path}")
 
         top3_race_report_path = track_output_dir / f"{track_key}_{year}_race_top3_report.md"
@@ -1198,6 +1199,7 @@ class RacePredictionPipeline:
             comp_df=comp_df,
             sim_meta=sim_meta
         )
+        self.artifact_store.put_bytes(f"{track_key}/{top3_race_report_path.name}", top3_race_report_path.read_bytes())
         logger.info(f"Saved Top 3 race report to: {top3_race_report_path}")
 
         top10_race_report_path = track_output_dir / f"{track_key}_{year}_race_top10_report.md"
@@ -1212,12 +1214,13 @@ class RacePredictionPipeline:
             comp_df=comp_df,
             sim_meta=sim_meta
         )
+        self.artifact_store.put_bytes(f"{track_key}/{top10_race_report_path.name}", top10_race_report_path.read_bytes())
         logger.info(f"Saved Top 10 race report to: {top10_race_report_path}")
 
         actual_race_df = None
         post_race_metrics = None
         if stage == "post_race":
-            actual_race_df = self.data_loader.load_target_race(track_key, year, historical_tracks=tracks)
+            actual_race_df = self.data_loader.load_target_race(track_key, year, round_num=target_round)
             if actual_race_df is not None and not actual_race_df.empty:
                 logger.info(f"Target race results successfully loaded for {track_name} ({len(actual_race_df)} drivers).")
                 post_race_metrics = self._evaluate_race_predictions(sim_results, actual_race_df)
@@ -1233,6 +1236,7 @@ class RacePredictionPipeline:
                     is_provisional_quali=is_provisional_quali,
                     walk_forward_mae=selected_mae if is_oos else None,
                 )
+                self.artifact_store.put_bytes(f"{track_key}/{eval_report_path.name}", eval_report_path.read_bytes())
                 logger.info(f"Saved post-race evaluation report to: {eval_report_path}")
             else:
                 logger.warning(
@@ -1534,7 +1538,26 @@ class RacePredictionPipeline:
                 stage=stage,
                 capabilities=caps_spec,
             )
-            wf = self.model_evaluator.evaluate_walk_forward(training_features, stage=stage)
+            base_cols = list(self.model_config.get("features", []))
+            cap_extra_cols: List[str] = []
+            if caps_spec.tire_degradation_modeling:
+                cap_extra_cols.extend([
+                    "soft_tyre_deg_rate", "medium_tyre_deg_rate", "hard_tyre_deg_rate",
+                    "estimated_tyre_deg_rate", "fp_tyre_deg_slope",
+                ])
+            if caps_spec.pit_strategy_simulator:
+                cap_extra_cols.extend(["strategy_time_loss_sec"])
+            if caps_spec.weather_aware_prediction:
+                cap_extra_cols.extend([
+                    "air_temperature", "track_temperature", "humidity",
+                    "rain_probability", "wet_conditions_indicator", "driver_wet_skill_bonus",
+                ])
+            ablation_cols = list(dict.fromkeys(
+                base_cols + [c for c in cap_extra_cols if c in training_features.columns]
+            ))
+            wf = self.model_evaluator.evaluate_walk_forward(
+                training_features, stage=stage, feature_cols=ablation_cols
+            )
             results.append({
                 "profile": name,
                 "capabilities": dict(caps),

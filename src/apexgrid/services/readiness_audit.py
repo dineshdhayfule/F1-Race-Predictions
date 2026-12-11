@@ -216,7 +216,7 @@ class ReadinessAuditService:
                 is_ready = False
 
         if stage == "post_race":
-            target_r = self.data_loader.load_target_race(track_key, year)
+            target_r = self.data_loader.load_target_race(track_key, year, round_num=round_num)
             if target_r is not None and not target_r.empty:
                 pos_col = "Position" if "Position" in target_r.columns else "ActualFinish"
                 if pos_col in target_r.columns and target_r[pos_col].notna().sum() > 0:
@@ -279,10 +279,10 @@ class ReadinessAuditService:
             self.data_loader, year, round_num
         )
         weekend_sessions = self.data_loader.load_weekend_sessions(
-            track_key=track_key, year=year, stage=stage, round_num=round_num, historical_rounds=tracks_config
+            track_key=track_key, year=year, stage=stage, round_num=round_num
         )
         target_q = (
-            self.data_loader.load_target_qualifying(track_key, year, round_num=round_num, historical_tracks=tracks_config)
+            self.data_loader.load_target_qualifying(track_key, year, round_num=round_num)
             if stage in ("after_qualifying", "before_race", "post_race")
             else None
         )

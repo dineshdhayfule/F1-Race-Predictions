@@ -141,6 +141,13 @@ def test_post_race_evaluator_metrics_and_validation():
     assert metrics["dnf_brier_score"] == pytest.approx(0.01)
     assert metrics["dnf_accuracy"] == pytest.approx(1.0)
 
+    # Omitting ExpectedFinish and PredictedPosition should not raise KeyError
+    minimal_sim = pd.DataFrame([{"Abbreviation": "VER", "Top3Probability": 80.0}])
+    minimal_metrics = evaluator.evaluate(minimal_sim, actual.iloc[:1])
+    assert np.isnan(minimal_metrics["mae_expected"])
+    assert np.isnan(minimal_metrics["mae_predicted"])
+    assert minimal_metrics["top1_overlap"] == 0
+
 
 def test_report_formatter_and_markdown_output(isolated_root):
     assert format_optional_metric(1.23456) == "1.235"

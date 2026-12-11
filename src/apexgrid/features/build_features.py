@@ -873,7 +873,8 @@ class FeatureEngineer:
             dform, tform = build_season_form(
                 r, races_df, qualis_df, alpha=self.ewma_alpha, target_year=year_val
             )
-            prior_races = races_df[races_df["Round"] < r]
+            races_round_num = pd.to_numeric(races_df["Round"], errors="coerce") if "Round" in races_df.columns else pd.Series(dtype=float)
+            prior_races = races_df[races_round_num < r] if "Round" in races_df.columns else races_df.iloc[:0]
             grid_conv_map = compute_grid_conversion_map(prior_races, expected_grid_size=round_grid_size)
 
             # Teammate features
@@ -932,7 +933,11 @@ class FeatureEngineer:
                 stage=stage,
                 stage_clean=stage_clean,
                 caps_resolved=caps_resolved,
-                prior_races_df=races_df[races_df["Round"] < r] if "Round" in races_df.columns else None,
+                prior_races_df=(
+                    races_df[pd.to_numeric(races_df["Round"], errors="coerce") < r]
+                    if "Round" in races_df.columns
+                    else None
+                ),
                 td_warning_tracker=td_warning_tracker,
             )
             rp_feats = _ensure_driver_feature_schema(rp_feats, "Race pace")
@@ -1084,7 +1089,11 @@ class FeatureEngineer:
         if caps_resolved["pit_strategy_simulator"]:
             for rnd_val, rnd_group in df.groupby("Round"):
                 try:
-                    rnd_race = races_df[races_df["Round"] == rnd_val] if "Round" in races_df.columns else pd.DataFrame()
+                    rnd_race = (
+                        races_df[pd.to_numeric(races_df["Round"], errors="coerce") == float(rnd_val)]
+                        if "Round" in races_df.columns
+                        else pd.DataFrame()
+                    )
                     rnd_ckey = None
                     if not rnd_race.empty:
                         for c in ("Circuit", "Track", "EventName", "Race"):
@@ -1252,6 +1261,12 @@ class FeatureEngineer:
             if not driver_best:
                 raise ValueError(f"Target qualifying or starting grid data is required for {track_name}.")
             ordered = sorted(driver_best.items(), key=lambda kv: (kv[1][0], kv[0]))
+            if len(ordered) > effective_expected_size:
+                logger.warning(
+                    f"Weekend-only practice sessions contain {len(ordered)} drivers (> expected {effective_expected_size}); "
+                    f"trimming to {effective_expected_size} fastest drivers."
+                )
+                ordered = ordered[:effective_expected_size]
             q_sess = pd.DataFrame([
                 {
                     "Abbreviation": abbr,
@@ -1339,7 +1354,11 @@ class FeatureEngineer:
                 alpha=self.ewma_alpha,
                 target_year=target_year_val,
             )
-            prior_target_races = season_races_df[season_races_df["Round"] < target_round]
+            prior_target_races = (
+                season_races_df[pd.to_numeric(season_races_df["Round"], errors="coerce") < target_round]
+                if "Round" in season_races_df.columns
+                else pd.DataFrame()
+            )
             target_conv_map = compute_grid_conversion_map(prior_target_races, expected_grid_size=effective_expected_size)
         else:
             dform, tform = {}, {}
@@ -1430,7 +1449,7 @@ class FeatureEngineer:
             stage_clean=stage_clean,
             caps_resolved=caps_resolved,
             prior_races_df=(
-                season_races_df[season_races_df["Round"] < target_round]
+                season_races_df[pd.to_numeric(season_races_df["Round"], errors="coerce") < target_round]
                 if season_races_df is not None and not season_races_df.empty and "Round" in season_races_df.columns
                 else season_races_df
             ),
@@ -1591,12 +1610,18 @@ class FeatureEngineer:
         # (Preserves strict temporal stage mask on official GridPosition and QualifyingPosition)
         stage_clean = str(stage).lower().strip() if stage else ""
         if stage_clean in _PRE_QUALIFYING_STAGES:
-            # Never leak actual qualifying session results (with Q1/Q2/Q3) into pre-qualifying stages;
-            # only accept provisional predictions or weekend-only practice rankings.
+            # Never leak actual qualifying session results (with Q1/Q2/Q3 or without explicit provisional/predicted columns)
+            # into pre-qualifying stages; only accept provisional predictions or weekend-only practice rankings.
             has_real_quali_cols = (
                 quali_df is not None
                 and not quali_df.empty
-                and any(c in quali_df.columns for c in ("Q1", "Q2", "Q3"))
+                and (
+                    any(c in quali_df.columns for c in ("Q1", "Q2", "Q3"))
+                    or not any(
+                        c in quali_df.columns
+                        for c in ("provisional_grid_position", "PredictedPosition", "ExpectedQualifyingPosition")
+                    )
+                )
             )
             prov_src = (
                 quali_df

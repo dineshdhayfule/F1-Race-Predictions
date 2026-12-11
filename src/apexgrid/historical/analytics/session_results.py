@@ -433,7 +433,9 @@ class SessionResultsService:
         try:
             df = pd.read_csv(path)
             if "Position" in df.columns:
-                df = df.sort_values("Position").reset_index(drop=True)
+                df = df.assign(_pos_sort=pd.to_numeric(df["Position"], errors="coerce")).sort_values(
+                    "_pos_sort", na_position="last"
+                ).drop(columns=["_pos_sort"]).reset_index(drop=True)
             else:
                 df = df.reset_index(drop=True)
             entries: List[RaceResultEntry] = []
@@ -492,7 +494,9 @@ class SessionResultsService:
         try:
             df = pd.read_csv(path)
             if "Position" in df.columns:
-                df = df.sort_values("Position").reset_index(drop=True)
+                df = df.assign(_pos_sort=pd.to_numeric(df["Position"], errors="coerce")).sort_values(
+                    "_pos_sort", na_position="last"
+                ).drop(columns=["_pos_sort"]).reset_index(drop=True)
             else:
                 df = df.reset_index(drop=True)
             entries: List[SprintResultEntry] = []
@@ -537,7 +541,9 @@ class SessionResultsService:
         try:
             df = pd.read_csv(path)
             if "Position" in df.columns:
-                df = df.sort_values("Position").reset_index(drop=True)
+                df = df.assign(_pos_sort=pd.to_numeric(df["Position"], errors="coerce")).sort_values(
+                    "_pos_sort", na_position="last"
+                ).drop(columns=["_pos_sort"]).reset_index(drop=True)
             else:
                 df = df.reset_index(drop=True)
             entries: List[QualifyingResultEntry] = []

@@ -787,17 +787,24 @@ def render_probability_bar(
     podium_pct: Optional[float] = None,
 ) -> str:
     """Renders a sub-block precision probability bar with optional team colors and podium depth."""
-    if pct < 0.0:
-        pct = 0.0
-    if pct > 100.0:
-        pct = 100.0
-
     if width == 10:
         tw = get_terminal_width()
         if tw < 50:
             width = 4
         elif tw < 75:
             width = 6
+
+    try:
+        pct = float(pct)
+    except (TypeError, ValueError):
+        return f"{' ' * width}   N/A"
+    if not math.isfinite(pct):
+        return f"{' ' * width}   N/A"
+
+    if pct < 0.0:
+        pct = 0.0
+    if pct > 100.0:
+        pct = 100.0
 
     effective_max = scale_max if scale_max > 0.0 else 100.0
     linear_ratio = min(1.0, max(0.0, pct / effective_max))

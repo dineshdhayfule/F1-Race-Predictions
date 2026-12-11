@@ -887,9 +887,12 @@ class ModelEvaluator:
         actuals = eval_base.get("actuals", np.array([]))
         if len(actuals) == 0:
             return {}
-        grids = eval_base["grid_positions"]
-        if not np.isfinite(grids).all():
+        grids = np.asarray(eval_base["grid_positions"], dtype=float)
+        finite_mask = np.isfinite(grids) & np.isfinite(actuals)
+        if not finite_mask.any():
             return {}
+        actuals = actuals[finite_mask]
+        grids = grids[finite_mask]
         round_preds = eval_base["round_predictions"]
 
         if ml_models is None:
@@ -898,6 +901,8 @@ class ModelEvaluator:
                 "75% RF / 25% XGB": (0.75, 0.25),
                 "60% RF / 40% XGB": (0.60, 0.40),
             }
+            if "40% RF / 30% XGB / 30% Ridge" in round_preds:
+                ml_models["40% RF / 30% XGB / 30% Ridge"] = (0.40, 0.30)
 
         if grid_weights is None:
             grid_weights = [0.00, 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.35, 0.40, 0.45, 0.50]
@@ -906,10 +911,10 @@ class ModelEvaluator:
 
         for m_name, (w_rf, w_xgb) in ml_models.items():
             if m_name in round_preds:
-                ml_pred = np.array(round_preds[m_name])
+                ml_pred = np.asarray(round_preds[m_name], dtype=float)[finite_mask]
             else:
-                rf_p = np.array(round_preds["100% RF"])
-                xgb_p = np.array(round_preds["100% XGB"])
+                rf_p = np.asarray(round_preds["100% RF"], dtype=float)[finite_mask]
+                xgb_p = np.asarray(round_preds["100% XGB"], dtype=float)[finite_mask]
                 ml_pred = w_rf * rf_p + w_xgb * xgb_p
 
             pure_ml_mae = float(mean_absolute_error(actuals, ml_pred))
@@ -1177,9 +1182,9 @@ class ModelEvaluator:
             "status": "CHRONOLOGICAL_WALK_FORWARD",
             "validation_rounds": completed_cal_rounds,
             "sample_count": sum(len(raw_df[raw_df["Round"] == r]) for r in completed_cal_rounds),
-            "win_brier_score": round(float(np.mean(win_briers)), 4),
-            "top3_brier_score": round(float(np.mean(top3_briers)), 4),
-            "points_brier_score": round(float(np.mean(points_briers)), 4),
+            "win_brier_score": round(float(np.mean(win_briers)), 4) if win_briers else None,
+            "top3_brier_score": round(float(np.mean(top3_briers)), 4) if top3_briers else None,
+            "points_brier_score": round(float(np.mean(points_briers)), 4) if points_briers else None,
             "ranked_probability_score": round(float(np.mean(rps_scores)), 4) if rps_scores else None,
             "folds": fold_summaries,
         }

@@ -426,7 +426,8 @@ class RosterResolver:
         prior_qualis = pd.DataFrame()
         if season_qualis_df is not None and not season_qualis_df.empty:
             if "Round" in season_qualis_df.columns:
-                prior_qualis = season_qualis_df[season_qualis_df["Round"] < round_num].copy()
+                q_rnd = pd.to_numeric(season_qualis_df["Round"], errors="coerce")
+                prior_qualis = season_qualis_df[q_rnd < round_num].copy()
             else:
                 prior_qualis = season_qualis_df.copy()
 
@@ -434,7 +435,8 @@ class RosterResolver:
         prior_races = pd.DataFrame()
         if season_races_df is not None and not season_races_df.empty:
             if "Round" in season_races_df.columns:
-                prior_races = season_races_df[season_races_df["Round"] < round_num].copy()
+                r_rnd = pd.to_numeric(season_races_df["Round"], errors="coerce")
+                prior_races = season_races_df[r_rnd < round_num].copy()
             else:
                 prior_races = season_races_df.copy()
 
@@ -553,11 +555,12 @@ class RosterResolver:
 
         clean_races = filter_competing_drivers(season_races_df.copy())
         if "Round" in clean_races.columns:
-            prior_races = clean_races[clean_races["Round"] < round_num]
+            clean_rounds = pd.to_numeric(clean_races["Round"], errors="coerce")
+            prior_races = clean_races[clean_rounds < round_num]
             if prior_races.empty:
                 return None
-            latest_r = prior_races["Round"].max()
-            latest_race = prior_races[prior_races["Round"] == latest_r]
+            latest_r = pd.to_numeric(prior_races["Round"], errors="coerce").max()
+            latest_race = prior_races[pd.to_numeric(prior_races["Round"], errors="coerce") == latest_r]
         else:
             latest_race = clean_races
 

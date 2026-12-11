@@ -185,7 +185,21 @@ def fit_xgb_estimator(
             objective="rank:ndcg",
         )
         logger.info(f"Fitting XGBoost Ranker ({n_est} estimators) on {len(X_train)} samples...")
-        model_xgb.fit(X_tr_r, y_rel, group=grp_counts.tolist())
+        if sample_weight is not None:
+            sw_sorted = np.asarray(sample_weight, dtype=float)[sort_idx]
+            group_weights = []
+            offset = 0
+            for cnt in grp_counts:
+                group_weights.append(float(np.mean(sw_sorted[offset : offset + int(cnt)])))
+                offset += int(cnt)
+            model_xgb.fit(
+                X_tr_r,
+                y_rel,
+                group=grp_counts.tolist(),
+                sample_weight=np.asarray(group_weights, dtype=float),
+            )
+        else:
+            model_xgb.fit(X_tr_r, y_rel, group=grp_counts.tolist())
         return model_xgb, True
 
     n_est = xgb_cfg.get("final_n_estimators", xgb_cfg.get("n_estimators", 300))

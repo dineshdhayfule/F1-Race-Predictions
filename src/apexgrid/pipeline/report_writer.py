@@ -197,9 +197,13 @@ class PredictionReportWriter:
                 "|:------:|:--------------------:|:-----:|:----------------:|",
             ])
             for _, r in sim_results.head(10).iterrows():
+                strat_val = r.get("RecommendedStrategy")
+                strat_str = str(strat_val) if pd.notna(strat_val) else "N/A"
+                stops_num = pd.to_numeric(r.get("OptimalStops"), errors="coerce")
+                stops_str = str(int(stops_num)) if pd.notna(stops_num) else "-"
                 lines.append(
-                    f"| **{r['Abbreviation']}** | {r.get('RecommendedStrategy', '1-Stop')} | "
-                    f"{r.get('OptimalStops', 1)} | "
+                    f"| **{r['Abbreviation']}** | {strat_str} | "
+                    f"{stops_str} | "
                     f"{format_optional_metric(r.get('StrategyDeltaSec', 0.0), 1)}s |"
                 )
 
@@ -249,14 +253,18 @@ class PredictionReportWriter:
             "|:---:|:------:|:-----|:------------------:|:------:|:-------:|:-------:|:--------------:|",
         ]
         for _, row in top3_df.iterrows():
-            pos = int(row["PredictedPosition"])
+            raw_pos = pd.to_numeric(row.get("PredictedPosition"), errors="coerce")
+            pos = str(int(raw_pos)) if pd.notna(raw_pos) else "-"
             drv = row["Abbreviation"]
             team = row["TeamName"]
-            exp = f"{row['ExpectedQualifyingPosition']:.2f}"
+            raw_exp = pd.to_numeric(row.get("ExpectedQualifyingPosition"), errors="coerce")
+            exp = f"{float(raw_exp):.2f}" if pd.notna(raw_exp) else "-"
             pole = f"{row['PoleProbability']:.1f}%" if pd.notna(row.get("PoleProbability")) else "N/A"
             top3 = f"{row['Top3Probability']:.1f}%" if pd.notna(row.get("Top3Probability")) else "N/A"
             top5 = f"{row['Top5Probability']:.1f}%" if pd.notna(row.get("Top5Probability")) else "N/A"
-            rng = f"P{int(row['P5'])}-P{int(row['P95'])}"
+            raw_p5 = pd.to_numeric(row.get("P5"), errors="coerce")
+            raw_p95 = pd.to_numeric(row.get("P95"), errors="coerce")
+            rng = f"P{int(raw_p5)}-P{int(raw_p95)}" if (pd.notna(raw_p5) and pd.notna(raw_p95)) else "-"
             lines.append(f"| {pos} | **{drv}** | {team} | {exp} | {pole} | {top3} | {top5} | {rng} |")
 
         lines.extend([
@@ -444,7 +452,8 @@ class PredictionReportWriter:
             pts_p = f"{r['PointsProbability']:.1f}%" if pd.notna(r.get("PointsProbability")) else "N/A"
             dnf_p = f"{r['DNFProbability']:.1f}%" if pd.notna(r.get("DNFProbability")) else "-"
             status = str(r.get("Status", "Finished"))
-            pts = int(r.get("Points", 0)) if pd.notna(r.get("Points")) else 0
+            pts_num = pd.to_numeric(r.get("Points"), errors="coerce")
+            pts = f"{float(pts_num):g}" if pd.notna(pts_num) else "0"
 
             if pd.notna(r["NumericFinish"]):
                 act_p = int(r["NumericFinish"])

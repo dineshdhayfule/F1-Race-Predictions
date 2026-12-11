@@ -42,6 +42,14 @@ def test_monte_carlo_defaults_and_input_validation(fast_mc_config, synthetic_gri
             n_simulations=10,
         )
 
+    # Non-numeric grid strings ("PL") and Driver-only DataFrame should not crash
+    driver_only = pd.DataFrame([
+        {"Driver": "VER", "TeamName": "Red Bull", "GridPosition": "PL", "is_pit_lane_start": 1},
+        {"Driver": "NOR", "TeamName": "McLaren", "GridPosition": "1", "is_pit_lane_start": 0},
+    ])
+    res_pl, _ = sim.simulate(driver_only, np.array([2.0, 1.0]), n_simulations=20)
+    assert set(res_pl["Abbreviation"]) == {"VER", "NOR"}
+
 
 def test_probability_conservation_monotonicity_and_determinism(fast_mc_config, synthetic_grid_20):
     scores = np.linspace(1.0, 20.0, 20)

@@ -56,9 +56,13 @@ class PostRaceEvaluator:
         retirements = merged[merged["IsDNF"]].copy()
         dns_drivers = merged[merged["IsDNS"]].copy()
 
-        expected_finish = pd.to_numeric(classified["ExpectedFinish"], errors="coerce")
-        valid_expected = classified[np.isfinite(expected_finish)].copy()
-        valid_expected["ExpectedFinish"] = expected_finish.loc[valid_expected.index]
+        if "ExpectedFinish" in classified.columns:
+            expected_finish = pd.to_numeric(classified["ExpectedFinish"], errors="coerce")
+            valid_expected = classified[np.isfinite(expected_finish)].copy()
+            valid_expected["ExpectedFinish"] = expected_finish.loc[valid_expected.index]
+        else:
+            valid_expected = classified.iloc[:0].copy()
+
         if not valid_expected.empty:
             expected_values = pd.to_numeric(valid_expected["ExpectedFinish"], errors="coerce")
             mae_exp = float(np.mean(np.abs(expected_values - valid_expected["NumericFinish"])))
@@ -66,8 +70,12 @@ class PostRaceEvaluator:
             mae_exp = np.nan
 
         if not classified.empty:
-            pred_pos_vals = pd.to_numeric(classified["PredictedPosition"], errors="coerce")
-            valid_pred = classified[np.isfinite(pred_pos_vals)].copy()
+            if "PredictedPosition" in classified.columns:
+                pred_pos_vals = pd.to_numeric(classified["PredictedPosition"], errors="coerce")
+                valid_pred = classified[np.isfinite(pred_pos_vals)].copy()
+            else:
+                pred_pos_vals = pd.Series(dtype=float)
+                valid_pred = classified.iloc[:0].copy()
             if not valid_pred.empty:
                 mae_pred = float(np.mean(np.abs(pred_pos_vals.loc[valid_pred.index] - valid_pred["NumericFinish"])))
             else:

@@ -946,8 +946,8 @@ class HistoricalStatsMenu:
                             pos = str(getattr(r, "position", None) or getattr(r, "position_text", "-"))
                             grid = str(getattr(r, "grid_position", getattr(r, "grid", None)) or "-")
                             time_disp = getattr(r, "race_time_or_gap", getattr(r, "time_str", None)) or ("Leader" if pos == "1" else "")
-                            d_name = getattr(r, "driver_name", getattr(r, "driver_id", "Unknown"))
-                            c_name = getattr(r, "constructor_name", "Unknown")[:18]
+                            d_name = getattr(r, "driver_name", None) or getattr(r, "driver_id", None) or "Unknown"
+                            c_name = (getattr(r, "constructor_name", None) or "Unknown")[:18]
                             laps = str(getattr(r, "laps_completed", getattr(r, "laps", 0)))
                             status = str(getattr(r, "status", "Finished"))[:14]
                             pts = f"{getattr(r, 'points', 0.0):g}"
@@ -968,13 +968,13 @@ class HistoricalStatsMenu:
                         has_q2 = any(getattr(q, "q2", None) for q in quali_results)
                         if has_q3:
                             headers = ["Pos", "Driver", "Constructor", "Q1", "Q2", "Q3"]
-                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", "Unknown"), getattr(q, "constructor_name", "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-", getattr(q, "q3", None) or "-"] for q in quali_results]
+                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", None) or "Unknown", (getattr(q, "constructor_name", None) or "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-", getattr(q, "q3", None) or "-"] for q in quali_results]
                         elif has_q2:
                             headers = ["Pos", "Driver", "Constructor", "Q1", "Q2"]
-                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", "Unknown"), getattr(q, "constructor_name", "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-"] for q in quali_results]
+                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", None) or "Unknown", (getattr(q, "constructor_name", None) or "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-"] for q in quali_results]
                         else:
                             headers = ["Pos", "Driver", "Constructor", "Time"]
-                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", "Unknown"), getattr(q, "constructor_name", "Unknown")[:16], getattr(q, "best_lap_time", None) or getattr(q, "q1", None) or "-"] for q in quali_results]
+                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", None) or "Unknown", (getattr(q, "constructor_name", None) or "Unknown")[:16], getattr(q, "best_lap_time", None) or getattr(q, "q1", None) or "-"] for q in quali_results]
                         print_header(f"{year} Round {round_num} — Official Qualifying Results", f"{len(quali_results)} Classified Entries")
                         print_table(headers, rows)
 
@@ -990,8 +990,8 @@ class HistoricalStatsMenu:
                             pos = str(getattr(s, "position", None) or getattr(s, "position_text", "-"))
                             grid = str(getattr(s, "grid_position", getattr(s, "grid", None)) or "-")
                             time_disp = getattr(s, "race_time_or_gap", getattr(s, "time_str", None)) or ("Leader" if pos == "1" else "")
-                            d_name = getattr(s, "driver_name", getattr(s, "driver_id", "Unknown"))
-                            c_name = getattr(s, "constructor_name", "Unknown")[:18]
+                            d_name = getattr(s, "driver_name", None) or getattr(s, "driver_id", None) or "Unknown"
+                            c_name = (getattr(s, "constructor_name", None) or "Unknown")[:18]
                             laps = str(getattr(s, "laps_completed", getattr(s, "laps", 0)))
                             status = str(getattr(s, "status", "Finished"))[:14]
                             pts = f"{getattr(s, 'points', 0.0):g}"
@@ -1009,13 +1009,13 @@ class HistoricalStatsMenu:
                         has_q2 = any(getattr(q, "q2", None) for q in sq_results)
                         if has_q3:
                             headers = ["Pos", "Driver", "Constructor", "SQ1", "SQ2", "SQ3"]
-                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", "Unknown"), getattr(q, "constructor_name", "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-", getattr(q, "q3", None) or "-"] for q in sq_results]
+                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", None) or "Unknown", (getattr(q, "constructor_name", None) or "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-", getattr(q, "q3", None) or "-"] for q in sq_results]
                         elif has_q2:
                             headers = ["Pos", "Driver", "Constructor", "SQ1", "SQ2"]
-                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", "Unknown"), getattr(q, "constructor_name", "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-"] for q in sq_results]
+                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", None) or "Unknown", (getattr(q, "constructor_name", None) or "Unknown")[:16], getattr(q, "q1", None) or "-", getattr(q, "q2", None) or "-"] for q in sq_results]
                         else:
                             headers = ["Pos", "Driver", "Constructor", "Time"]
-                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", "Unknown"), getattr(q, "constructor_name", "Unknown")[:16], getattr(q, "best_lap_time", None) or getattr(q, "q1", None) or "-"] for q in sq_results]
+                            rows = [[str(getattr(q, "position", "-")), getattr(q, "driver_name", None) or "Unknown", (getattr(q, "constructor_name", None) or "Unknown")[:16], getattr(q, "best_lap_time", None) or getattr(q, "q1", None) or "-"] for q in sq_results]
                         print_header(f"{year} Round {round_num} — Sprint Qualifying (SQ) Results", f"{len(sq_results)} Drivers Classified")
                         print_table(headers, rows)
 

@@ -107,7 +107,10 @@ class WeatherModel:
 
         df["_pos"] = pd.to_numeric(df[pos_col], errors="coerce")
         df["_grid"] = pd.to_numeric(df[grid_col], errors="coerce")
-        df["_wet"] = pd.to_numeric(df[wet_col], errors="coerce").fillna(0.0) > 0.25
+        raw_wet = df[wet_col].replace(
+            {True: 1.0, False: 0.0, "True": 1.0, "true": 1.0, "False": 0.0, "false": 0.0, "yes": 1.0, "no": 0.0}
+        )
+        df["_wet"] = pd.to_numeric(raw_wet, errors="coerce").fillna(0.0) > 0.25
         df = df.dropna(subset=["_pos", "_grid"]).copy()
         if df.empty or not df["_wet"].any():
             return {}

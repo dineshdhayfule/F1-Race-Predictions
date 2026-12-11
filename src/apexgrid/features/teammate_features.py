@@ -201,9 +201,16 @@ def compute_rolling_teammate_h2h(
     pdf = prior_races_df.copy()
     if "Abbreviation" not in pdf.columns and "Driver" in pdf.columns:
         pdf["Abbreviation"] = pdf["Driver"]
+    if "Abbreviation" not in pdf.columns:
+        return {drv: 0.50 for drv in all_drivers}
     pdf["Abbreviation"] = normalize_driver_series(pdf["Abbreviation"])
     if "Round" in pdf.columns:
-        pdf = pdf.drop_duplicates(subset=["Round", "Abbreviation"])
+        pdf["Round"] = pd.to_numeric(pdf["Round"], errors="coerce")
+    if "Year" in pdf.columns:
+        pdf["Year"] = pd.to_numeric(pdf["Year"], errors="coerce")
+    merge_keys = [c for c in ("Year", "Round") if c in pdf.columns]
+    if merge_keys:
+        pdf = pdf.drop_duplicates(subset=merge_keys + ["Abbreviation"])
     p_team_col = "TeamName" if "TeamName" in pdf.columns else ("Team" if "Team" in pdf.columns else None)
 
     for drv in all_drivers:
@@ -215,12 +222,12 @@ def compute_rolling_teammate_h2h(
         drv_races = pdf[pdf["Abbreviation"] == drv]
         tm_races = pdf[pdf["Abbreviation"] == teammate]
 
-        if drv_races.empty or tm_races.empty:
+        if drv_races.empty or tm_races.empty or not merge_keys:
             h2h_results[drv] = 0.50
             continue
 
-        # Common rounds on the same team
-        merged = drv_races.merge(tm_races, on="Round", suffixes=("_drv", "_tm"))
+        # Common rounds (and seasons when Year is present) on the same team
+        merged = drv_races.merge(tm_races, on=merge_keys, suffixes=("_drv", "_tm"))
         if p_team_col:
             # Ensure both raced for the same team in that prior round
             t_col_drv = f"{p_team_col}_drv"

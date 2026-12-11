@@ -178,6 +178,9 @@ def build_qualifying_features(
                 "q3_gap_pct": np.nan,
             }
             for d in drivers
+        ], columns=[
+            "Abbreviation", "QualifyingPosition", "quali_pos_norm", "quali_gap_pct",
+            "quali_no_time", "q1_gap_pct", "q2_gap_pct", "q3_gap_pct",
         ])
     q["Position"] = pd.to_numeric(q[pos_col], errors="coerce")
 

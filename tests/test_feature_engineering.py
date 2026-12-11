@@ -202,6 +202,56 @@ def test_weekend_only_provisional_grid_parses_laptimes_filters_deleted_and_norma
     assert target.loc[target["Abbreviation"] == "VER", "provisional_grid_position"].iloc[0] == 1.0
     assert target.loc[target["Abbreviation"] == "NOR", "provisional_grid_position"].iloc[0] == 2.0
 
+    # Extra FP1 rookie driver (> expected_grid_size) should trim cleanly in weekend_only mode
+    fp1_with_rookie = pd.concat([
+        fp1,
+        pd.DataFrame([{"Abbreviation": "BEA", "TeamName": "Haas F1 Team", "LapTime": "1:22.000", "Compound": "MEDIUM", "Deleted": False}]),
+    ], ignore_index=True)
+    trimmed = engineer.build_target_dataset(
+        target_round=1,
+        track_name="Bahrain",
+        quali_df=None,
+        practice_sessions={"fp1": fp1_with_rookie},
+        stage="after_fp1",
+        expected_grid_size=2,
+        weekend_only=True,
+    )
+    assert len(trimmed) == 2
+
+    # Pre-qualifying stages must not leak Position-only actual qualifying (without Q1/Q2/Q3)
+    leak_quali = pd.DataFrame([
+        {"Abbreviation": "VER", "TeamName": "Red Bull", "Position": 2},
+        {"Abbreviation": "NOR", "TeamName": "McLaren", "Position": 1},
+    ])
+    no_leak = engineer.build_target_dataset(
+        target_round=1,
+        track_name="Bahrain",
+        quali_df=leak_quali,
+        practice_sessions={"fp1": fp1},
+        stage="after_fp1",
+        expected_grid_size=2,
+        weekend_only=True,
+    )
+    assert "provisional_grid_position" not in no_leak.columns or no_leak["provisional_grid_position"].isna().all()
+
+
+def test_rolling_teammate_h2h_separates_years_on_same_round():
+    from apexgrid.features.teammate_features import compute_rolling_teammate_h2h
+
+    prior_races = pd.DataFrame([
+        {"Year": 2025, "Round": 1, "Abbreviation": "VER", "TeamName": "Red Bull", "Position": 1, "Status": "Finished"},
+        {"Year": 2025, "Round": 1, "Abbreviation": "LAW", "TeamName": "Red Bull", "Position": 10, "Status": "Finished"},
+        {"Year": 2026, "Round": 1, "Abbreviation": "VER", "TeamName": "Red Bull", "Position": 5, "Status": "Finished"},
+        {"Year": 2026, "Round": 1, "Abbreviation": "LAW", "TeamName": "Red Bull", "Position": 2, "Status": "Finished"},
+    ])
+    lineup = pd.DataFrame([
+        {"Abbreviation": "VER", "TeamName": "Red Bull"},
+        {"Abbreviation": "LAW", "TeamName": "Red Bull"},
+    ])
+    h2h = compute_rolling_teammate_h2h(prior_races, lineup, prior_weight=2.0)
+    # 1 win in 2025 R1 + 0 wins in 2026 R1 -> 1 / 2 raw -> (1 + 1.0) / (2 + 2.0) = 0.50
+    assert h2h["VER"] == pytest.approx(0.50)
+
 
 def test_weather_tire_and_race_pace_subsystems(isolated_root):
     # Tire degradation empty & partial driver coverage

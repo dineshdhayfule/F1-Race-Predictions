@@ -69,8 +69,9 @@ def get_config_path(filename: str) -> Path:
             with resources.as_file(traversable) as tmp_path:
                 if tmp_path.exists():
                     cached_cfg = Path.home() / ".apexgrid" / "config" / filename
-                    cached_cfg.parent.mkdir(parents=True, exist_ok=True)
-                    cached_cfg.write_bytes(tmp_path.read_bytes())
+                    if not cached_cfg.exists():
+                        cached_cfg.parent.mkdir(parents=True, exist_ok=True)
+                        cached_cfg.write_bytes(tmp_path.read_bytes())
                     return cached_cfg
     except (ModuleNotFoundError, TypeError, OSError, FileNotFoundError):
         pass

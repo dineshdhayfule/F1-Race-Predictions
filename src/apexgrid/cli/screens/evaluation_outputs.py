@@ -396,25 +396,42 @@ class EvaluationOutputsMixin:
         year_match = re.search(r"(?:^|_)(19\d{2}|20\d{2})(?:_|$)", pred_csv_path.stem)
         year = int(year_match.group(1)) if year_match else get_active_season()
 
-        actual_df = self.loader.load_target_race(track_folder, year=year)
+        resolved_round = None
+        try:
+            event = self.calendar_service.get_event_by_circuit(year, track_folder)
+            resolved_round = getattr(event, "round_number", None) if event is not None else None
+        except CalendarUnavailableError:
+            event = None
+
+        actual_df = self.loader.load_target_race(track_folder, year=year, round_num=resolved_round)
         if actual_df is None or actual_df.empty:
             print_warning(f"Official race results not found for {track_folder.title()} {year}.")
             if menu_mod.prompt_confirm("Attempt to collect official race results via FastF1?", default=True):
-                try:
-                    event = self.calendar_service.get_event_by_circuit(year, track_folder)
-                except CalendarUnavailableError as exc:
-                    print_error(f"Calendar unavailable for {year}; cannot resolve the event: {exc}")
-                    event = None
+                if event is None:
+                    try:
+                        event = self.calendar_service.get_event_by_circuit(year, track_folder)
+                    except CalendarUnavailableError as exc:
+                        print_error(f"Calendar unavailable for {year}; cannot resolve the event: {exc}")
+                        event = None
                 if event is not None:
                     from apexgrid.data.collect_season import collect_season_data
 
                     collect_season_data(year=year, rounds=[event.round_number])
-                    actual_df = self.loader.load_target_race(track_folder, year=year)
+                    actual_df = self.loader.load_target_race(track_folder, year=year, round_num=event.round_number)
                 else:
                     print_error(f"Could not resolve {track_folder} to a round in the {year} calendar.")
 
         if actual_df is None or actual_df.empty:
             print_error(f"Cannot evaluate: official race results unavailable for {track_folder.title()}.")
+            menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
+            return
+
+        if "Abbreviation" not in pred_df.columns and "Driver" in pred_df.columns:
+            pred_df = pred_df.rename(columns={"Driver": "Abbreviation"})
+        if "Abbreviation" not in actual_df.columns and "Driver" in actual_df.columns:
+            actual_df = actual_df.rename(columns={"Driver": "Abbreviation"})
+        if "Abbreviation" not in pred_df.columns or "Abbreviation" not in actual_df.columns:
+            print_error("Cannot evaluate: 'Abbreviation' column is missing from forecast or actual race results.")
             menu_mod.prompt_str("Press [Enter] to return", allow_empty=True)
             return
 

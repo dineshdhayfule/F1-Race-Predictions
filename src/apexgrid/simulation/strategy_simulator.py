@@ -354,6 +354,10 @@ class PitStrategySimulator:
                 alt_name = "2-Stop (S-M-H)"
                 strat_loss_sec = 0.0
 
+            stage_clean = str(stage).lower().strip() if stage else ""
+            if stage_clean == "pre_fp1":
+                conf = round(float(conf * 0.60), 2)
+
             results.append({
                 "Abbreviation": drv,
                 "optimal_strategy_stops": best_stop_count,

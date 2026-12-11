@@ -192,15 +192,21 @@ class RacePredictionMixin:
         rows = []
         for idx, r in sub_df.iterrows():
             pos_val = int(r["PredictedPosition"]) if "PredictedPosition" in r and pd_local.notna(r["PredictedPosition"]) else (idx + 1)
+            exp_num = pd_local.to_numeric(r.get("ExpectedQualifyingPosition"), errors="coerce")
+            pole_num = pd_local.to_numeric(r.get("PoleProbability"), errors="coerce")
+            top3_num = pd_local.to_numeric(r.get("Top3Probability"), errors="coerce")
+            top5_num = pd_local.to_numeric(r.get("Top5Probability"), errors="coerce")
+            p5_num = pd_local.to_numeric(r.get("P5"), errors="coerce")
+            p95_num = pd_local.to_numeric(r.get("P95"), errors="coerce")
             rows.append([
                 f"P{pos_val}",
                 str(r.get("Abbreviation", "")),
                 str(r.get("TeamName", ""))[:20],
-                f"{float(r['ExpectedQualifyingPosition']):.2f}",
-                f"{float(r['PoleProbability']):.1f}%",
-                f"{float(r['Top3Probability']):.1f}%",
-                f"{float(r['Top5Probability']):.1f}%",
-                f"P{int(r['P5'])}-P{int(r['P95'])}",
+                f"{float(exp_num):.2f}" if pd_local.notna(exp_num) else "-",
+                f"{float(pole_num):.1f}%" if pd_local.notna(pole_num) else "N/A",
+                f"{float(top3_num):.1f}%" if pd_local.notna(top3_num) else "N/A",
+                f"{float(top5_num):.1f}%" if pd_local.notna(top5_num) else "N/A",
+                f"P{int(p5_num)}-P{int(p95_num)}" if (pd_local.notna(p5_num) and pd_local.notna(p95_num)) else "-",
             ])
         print_table(headers, rows, align_right=[True, False, False, True, True, True, True, False])
 
@@ -568,12 +574,12 @@ class RacePredictionMixin:
                 print_table(["Active", "Capability Module", "Computational Role"], cap_rows)
                 enable_enhanced = menu_mod.prompt_confirm("Enable Five Major ML Capabilities?", default=True)
                 caps = {
-                    "race_pace_intelligence": True,
-                    "tire_degradation_modeling": True,
-                    "pit_strategy_simulator": True,
-                    "race_control_model": True,
-                    "weather_aware_prediction": True,
-                } if enable_enhanced else None
+                    "race_pace_intelligence": enable_enhanced,
+                    "tire_degradation_modeling": enable_enhanced,
+                    "pit_strategy_simulator": enable_enhanced,
+                    "race_control_model": enable_enhanced,
+                    "weather_aware_prediction": enable_enhanced,
+                }
                 step = 7
 
             elif step == 7:
@@ -921,7 +927,7 @@ class RacePredictionMixin:
             actual_df = self.loader.load_target_race(
                 results["track_key"],
                 results["year"],
-                historical_tracks=self.tracks_cfg,
+                round_num=results.get("round_num"),
             )
 
         if actual_df is None or actual_df.empty:

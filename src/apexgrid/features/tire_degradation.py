@@ -246,8 +246,10 @@ class TireDegradationModel:
         df = df[pd.to_numeric(df.get("LapTimeSeconds"), errors="coerce") > 50.0].copy()
 
         # Build driver stint degradation measurements
+        norm_drivers_list = normalize_driver_series(pd.Series(drivers)).tolist() if drivers else []
+        norm_driver_map = dict(zip(drivers, norm_drivers_list))
         driver_comp_deg: Dict[str, Dict[str, List[Tuple[float, int]]]] = {
-            d: {"SOFT": [], "MEDIUM": [], "HARD": []} for d in drivers
+            nd: {"SOFT": [], "MEDIUM": [], "HARD": []} for nd in norm_drivers_list
         }
 
         if not df.empty and "Stint" in df.columns and "Compound" in df.columns:
@@ -289,12 +291,13 @@ class TireDegradationModel:
                     team_comp_deg[team][c].extend(runs)
 
         for drv in drivers:
-            team = team_map.get(drv, "Unknown") if team_map else "Unknown"
+            norm_drv = norm_driver_map[drv]
+            team = (team_map.get(norm_drv) or team_map.get(drv) or "Unknown") if team_map else "Unknown"
             comp_rates = {}
             total_stint_laps = 0
 
             for comp, base_prior in [("SOFT", base_soft), ("MEDIUM", base_med), ("HARD", base_hard)]:
-                runs = driver_comp_deg[drv][comp]
+                runs = driver_comp_deg[norm_drv][comp]
                 if runs:
                     # Weighted average across driver's stints
                     driver_laps = sum(r[1] for r in runs)
